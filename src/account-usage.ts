@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { readFile, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, extname, join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -138,6 +138,14 @@ async function readCodex(executable: string, env: NodeJS.ProcessEnv, cwd: string
 }
 
 export const claudeQuotaFile = '.xdev-quota.json';
+/** The text of the last reading and the second it was taken, which the status line command reads to skip starting node (media/claude-quota.cjs). */
+export const claudeQuotaTextFile = '.xdev-quota.txt';
+export const claudeQuotaStampFile = '.xdev-quota.stamp';
+
+/** Removes the quota snapshot and the two files of the status line command, for example before a sign-in. */
+export async function clearClaudeQuota(configDir: string): Promise<void> {
+  await Promise.all([claudeQuotaFile, claudeQuotaTextFile, claudeQuotaStampFile].map(file => unlink(join(configDir, file)).catch(() => undefined)));
+}
 
 /**
  * A Claude Team seat reports subscriptionType team either way; a Premium seat carries a Max rate-limit tier

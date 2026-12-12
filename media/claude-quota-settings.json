@@ -1,6 +1,6 @@
 {
   "statusLine": {
     "type": "command",
-    "command": "node -e \"require(process.env.XDEV_AI_QUOTA_HOOK)\""
+    "command": "d=\"$CLAUDE_CONFIG_DIR\"; if read -r t 2>/dev/null < \"$d/.xdev-quota.stamp\" && read -r x 2>/dev/null < \"$d/.xdev-quota.txt\" && [ -n \"$x\" ] && printf -v n '%(%s)T' -1 && [[ $t =~ ^[0-9]{1,10}$ ]] && [ \"$t\" -gt \"$((n - 30))\" ] && [ \"$t\" -le \"$n\" ]; then printf %s \"$x\"; else node -e \"require(process.env.XDEV_AI_QUOTA_HOOK)\"; fi"
   }
 }
