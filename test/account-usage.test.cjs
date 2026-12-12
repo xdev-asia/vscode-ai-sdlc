@@ -124,6 +124,30 @@ test('Claude Team seat comes from rateLimitTier only: a Max tier is Premium, ano
   assert.equal(await claudeTeamSeat(root, 'max'), undefined);
 });
 
+test('highestUse and planLabel, and mcp-accounts, load without vscode', () => {
+  const Module = require('node:module');
+  const load = Module._load;
+  Module._load = function (request, ...rest) {
+    if (request === 'vscode') throw new Error('vscode must not load');
+    return load.call(this, request, ...rest);
+  };
+  const drop = () => { for (const name of ['mcp-accounts', 'account-usage', 'usage-status']) delete require.cache[require.resolve(`../dist/${name}.js`)]; };
+  drop();
+  try {
+    const { highestUse, planLabel } = require('../dist/account-usage.js');
+    require('../dist/mcp-accounts.js');
+    const now = 1_000_000;
+    assert.equal(highestUse(undefined, now), undefined);
+    assert.equal(highestUse({ windows: [{ label: 'a', used: 10 }, { label: 'b', used: 40, resetsAt: now + 1 }, { label: 'c', used: 90, resetsAt: now - 1 }] }, now), 40);
+    assert.equal(planLabel('claude_max'), 'Claude Max');
+    assert.equal(planLabel('team', 'premium'), 'Team · Premium seat');
+    assert.equal(planLabel(undefined), undefined);
+  } finally {
+    Module._load = load;
+    drop();
+  }
+});
+
 test('a sign-in clears the quota snapshot, its text, and its stamp, and leaves other files', async t => {
   const { clearClaudeQuota, claudeQuotaTextFile, claudeQuotaStampFile } = require('../dist/account-usage.js');
   const root = await mkdtemp(join(tmpdir(), 'xdev-clear-'));

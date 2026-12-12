@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { DefaultSkill } from './default-skills';
-import type { Memento } from 'vscode';
+import type { Memento } from './host-types';
 import { workflowText } from './workflow';
 
 export const squadTools = {

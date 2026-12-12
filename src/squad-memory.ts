@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Memento } from 'vscode';
+import type { Memento } from './host-types';
 
 export interface MemoryNote {
   id: string;

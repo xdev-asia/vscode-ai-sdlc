@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
-import { readAccountUsage, readClaudeQuota, type AccountUsage, type UsageWindow } from './account-usage';
+import type { Host } from './host';
+import { highestUse, planLabel, readAccountUsage, readClaudeQuota, type AccountUsage, type UsageWindow } from './account-usage';
 import { quotaCaptureLimit, quotaHint, quotaHintText, slotOf } from './quota-slots';
 import { terminalProfileId, terminalProviders, type TerminalProfile, type TerminalProfiles } from './terminal-profiles';
 
@@ -21,12 +22,6 @@ function appendWindow(tip: vscode.MarkdownString, window: UsageWindow): void {
   tip.appendMarkdown(`  \n\`${'█'.repeat(filled)}${'░'.repeat(10 - filled)}\`  \n`);
 }
 
-export function planLabel(plan: string | undefined, seat?: AccountUsage['seat']): string | undefined {
-  if (!plan) return undefined;
-  const name = plan.replace(/[_-]+/g, ' ').replace(/\b\p{L}/gu, letter => letter.toUpperCase());
-  return seat ? `${name} · ${seat === 'premium' ? 'Premium' : 'Standard'} seat` : name;
-}
-
 export interface UsageStatus {
   /** Latest known plan and sign-in state for each terminal account, keyed by profile id. */
   usage(id: string): AccountUsage | undefined;
@@ -37,14 +32,9 @@ export interface UsageStatus {
 
 const alertedKey = 'quotaAlerts.v1';
 
-/** Highest used share across an account's current windows, or undefined when no reading is known. */
-export function highestUse(usage: AccountUsage | undefined, now = Date.now()): number | undefined {
-  const windows = usage?.windows.filter(window => !window.resetsAt || window.resetsAt > now) ?? [];
-  return windows.length ? Math.max(...windows.map(window => window.used)) : undefined;
-}
-
 export function registerUsageStatus(
   context: vscode.ExtensionContext,
+  host: Host,
   status: vscode.StatusBarItem,
   profiles: TerminalProfiles,
   onProfilesChanged: vscode.Event<void>
@@ -62,9 +52,9 @@ export function registerUsageStatus(
 
   /** Warns once per account window and reset time when its use reaches `xdevAi.quotaAlertPercent`. */
   function alert(snapshots: Map<string, AccountUsage>): void {
-    const threshold = vscode.workspace.getConfiguration('xdevAi').get<number>('quotaAlertPercent', 90);
+    const threshold = host.settings.get<number>('xdevAi.quotaAlertPercent', 90);
     if (!(threshold > 0)) return;
-    const seen = new Set(context.globalState.get<string[]>(alertedKey, []));
+    const seen = new Set(host.store.globalState.get<string[]>(alertedKey, []));
     const fresh: string[] = [];
     for (const [id, usage] of snapshots) {
       if (usage.signedOut) continue;
@@ -77,8 +67,8 @@ export function registerUsageStatus(
       }
     }
     if (!fresh.length) return;
-    void context.globalState.update(alertedKey, [...seen].slice(-200));
-    void vscode.window.showWarningMessage(`xDev AI quota is almost used: ${fresh.join(', ')}.`, 'Check Accounts').then(choice => {
+    void host.store.globalState.update(alertedKey, [...seen].slice(-200));
+    void host.ui.notify('warning', `xDev AI quota is almost used: ${fresh.join(', ')}.`, { buttons: ['Check Accounts'] }).then(choice => {
       if (choice) void vscode.commands.executeCommand('xdevAi.checkAccountHealth');
     });
   }
@@ -124,15 +114,15 @@ export function registerUsageStatus(
           tip.appendMarkdown('  \n');
         }
         // Only some terminals of an account report the quota (xdevAi.quotaCapture.terminalsPerAccount), so the reading can be old while the account works elsewhere.
-        const limit = quotaCaptureLimit(vscode.workspace.getConfiguration('xdevAi').get('quotaCapture.terminalsPerAccount'));
-        const open = profile.provider === 'claude' ? vscode.window.terminals.filter(terminal => slotOf(terminal.creationOptions).configDir === profile.configDir).length : 0;
+        const limit = quotaCaptureLimit(host.settings.get('xdevAi.quotaCapture.terminalsPerAccount'));
+        const open = profile.provider === 'claude' ? host.terminals.list().filter(terminal => slotOf({ env: terminal.env }).configDir === profile.configDir).length : 0;
         if (quotaHint({ openClaudeTerminals: open, limit, observedAt: usage?.observedAt, now: Date.now() })) {
           tip.appendText(quotaHintText(limit));
           tip.appendMarkdown('  \n');
         }
       } else {
         tip.appendText(usage?.signedOut ? 'Sign-in required' : refreshing && !usage && profile.provider !== 'gemini' ? 'Checking quota…' :
-          profile.provider === 'claude' && !usage?.unavailable && vscode.workspace.isTrusted ? 'Waiting for a quota sample from Claude Code' : 'Check quota in the terminal');
+          profile.provider === 'claude' && !usage?.unavailable && host.workspace.trusted() ? 'Waiting for a quota sample from Claude Code' : 'Check quota in the terminal');
         tip.appendMarkdown('  \n');
       }
       tip.appendMarkdown(`${commandLink(`Open terminal for ${provider.usage}`, usageCommand, [id])}\n\n`);
@@ -166,7 +156,7 @@ export function registerUsageStatus(
         if (usage) snapshots.set(terminalProfileId(profile), usage);
       }));
       if (controller.signal.aborted) return;
-      const trusted = vscode.workspace.isTrusted;
+      const trusted = host.workspace.trusted();
       const due = trusted ? accounts.filter(profile => {
         if (profile.provider === 'gemini') return false;
         const cached = cache.get(terminalProfileId(profile));
@@ -176,7 +166,7 @@ export function registerUsageStatus(
       render(accounts, snapshots, Boolean(due.length));
       for (const [index, profile] of due.entries()) {
         const id = terminalProfileId(profile);
-        const preferred = vscode.workspace.getConfiguration('xdevAi').get<string>(`${profile.provider}Executable`, '').trim();
+        const preferred = host.settings.get<string>(`xdevAi.${profile.provider}Executable`, '').trim();
         const version = context.extension.packageJSON.version as string;
         const next = await readAccountUsage(profile, preferred, version, controller.signal);
         if (controller.signal.aborted) return;
@@ -213,7 +203,8 @@ export function registerUsageStatus(
     vscode.commands.registerCommand(refreshCommand, () => refresh(true)),
     onProfilesChanged(() => void refresh()),
     vscode.window.onDidChangeWindowState(state => { if (state.focused) void refresh(); }),
-    vscode.workspace.onDidGrantWorkspaceTrust(() => void refresh())
+    // Folders added or removed, or trust granted.
+    host.workspace.onDidChange(() => void refresh())
   );
   void refresh();
   return { usage: id => latest.get(id), refresh, onDidChange: changed.event };

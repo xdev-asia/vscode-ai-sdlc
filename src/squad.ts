@@ -1,4 +1,4 @@
-import type { Memento } from 'vscode';
+import type { Memento } from './host-types';
 
 export const roles = ['Lead', 'Implement', 'Review', 'Tests'] as const;
 export type Role = typeof roles[number];
