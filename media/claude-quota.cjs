@@ -11,7 +11,24 @@ process.stdin.on('data', chunk => {
 process.stdin.on('end', () => {
   const directory = process.env.CLAUDE_CONFIG_DIR;
   if (!directory || !isAbsolute(directory)) return;
-  const temporary = join(directory, `.xdev-quota-${randomUUID()}.tmp`);
+  // Each file is written to a temporary file and renamed. Order: the snapshot, then the text, then the stamp, so a stamp that is
+  // fresh means the text is at least as new (the status line command reads both; see docs/specs/2026-12-12-ai-terminal-hang-design.md).
+  const temporaries = [];
+  const write = (name, content) => {
+    const temporary = join(directory, `.xdev-quota-${randomUUID()}.tmp`);
+    temporaries.push(temporary);
+    writeFileSync(temporary, content, { mode: 0o600, flag: 'wx' });
+    // On Windows a rename onto a file that another process has open (the status line command reads these files) is refused for a moment.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        renameSync(temporary, join(directory, name));
+        return;
+      } catch (error) {
+        if (attempt === 5 || !['EPERM', 'EBUSY', 'EACCES'].includes(error?.code)) throw error;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+      }
+    }
+  };
   try {
     const limits = JSON.parse(input).rate_limits;
     const windows = {};
@@ -24,13 +41,18 @@ process.stdin.on('end', () => {
       if (typeof reset === 'number' && reset > 0 && reset < 253402300800) windows[id].resets_at = reset;
     }
     if (!Object.keys(windows).length) return;
-    writeFileSync(temporary, JSON.stringify({ observedAt: Date.now(), rate_limits: windows }), { mode: 0o600, flag: 'wx' });
-    renameSync(temporary, join(directory, '.xdev-quota.json'));
-    process.stdout.write(Object.entries(windows).map(([id, window]) => {
+    const observedAt = Date.now();
+    const text = Object.entries(windows).map(([id, window]) => {
       const label = { five_hour: '5h', seven_day: '7d', spend_limit: 'Spend' }[id];
       return `${label} ${Math.round(window.used_percentage)}%`;
-    }).join(' · '));
+    }).join(' · ');
+    write('.xdev-quota.json', JSON.stringify({ observedAt, rate_limits: windows }));
+    write('.xdev-quota.txt', `${text}\n`);
+    write('.xdev-quota.stamp', `${Math.floor(observedAt / 1000)}\n`);
+    process.stdout.write(text);
   } catch {
-    try { unlinkSync(temporary); } catch { /* The snapshot may not have been written. */ }
+    for (const temporary of temporaries) {
+      try { unlinkSync(temporary); } catch { /* The file may have been renamed or not written. */ }
+    }
   }
 });

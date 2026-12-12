@@ -34,6 +34,8 @@
 
 ### Fixed
 
+- **Many Claude Code terminals no longer start a shell for every status line update.** The quota status line (what xDev AI reads usage from) used to run `node` in every Claude Code terminal after each update; with many busy terminals that was a steady load on the machine. Now the status line skips starting node when its last reading is under 30 seconds old, and it runs in at most two terminals per account in a window. The new setting `xdevAi.quotaCapture.terminalsPerAccount` sets that number (`0` for none, `-1` for every terminal, as before). A terminal keeps what it was started with: when the terminals that report are closed, the quota is read again only after a new terminal of that account opens, and the usage tooltip says when a reading is old.
+
 - **The README names the right VS Code version.** xDev AI needs VS Code 1.104 or later, or a code-server release built on it; the README said 1.95.
 
 - **Squad workers keep the knowledge repository unchanged.** The folders a worker is only given to read, the team's knowledge repository among them, are now closed to its tools by rules, not only by its instructions. A step also compares the knowledge repository before and after it ran and tells you when it changed. A knowledge repository that the rules cannot protect is not given to the worker, and Squad says why. A program started by an allowed command is still only detected, not stopped.

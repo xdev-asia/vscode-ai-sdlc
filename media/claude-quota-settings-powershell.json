@@ -1,0 +1,6 @@
+{
+  "statusLine": {
+    "type": "command",
+    "command": "$d=$env:CLAUDE_CONFIG_DIR; $n=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); $s=Get-Content -TotalCount 1 \"$d/.xdev-quota.stamp\" -ErrorAction SilentlyContinue; $x=Get-Content -TotalCount 1 \"$d/.xdev-quota.txt\" -ErrorAction SilentlyContinue; if ($s -match '^[0-9]{1,10}$' -and $x -and [long]$s -gt ($n - 30) -and [long]$s -le $n) { $x } else { node -e \"require(process.env.XDEV_AI_QUOTA_HOOK)\" }"
+  }
+}

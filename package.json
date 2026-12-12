@@ -823,6 +823,13 @@
           "scope": "application",
           "markdownDescription": "On Windows, keep one idle Git Bash process (`bash.exe`) running while a trusted window is open. Git Bash can stop starting for minutes after one of its programs was ended while it started (`fatal error - add_item … errno 1`); with one of them already running, this does not happen. The process uses no processor time and ends with the window. **xDev AI: Check Setup** and `xdev_overview` show when it could not start. Set only in user settings, not by a workspace."
         },
+        "xdevAi.quotaCapture.terminalsPerAccount": {
+          "type": "number",
+          "default": 2,
+          "minimum": -1,
+          "scope": "application",
+          "markdownDescription": "How many Claude Code terminals of one account, in one window, run the quota status line that xDev AI reads usage from. Each run starts a shell, so many busy terminals cost processor time. Set `0` for none and `-1` for every terminal. A terminal keeps what it was started with: when the terminals that report are closed, the quota is not read again until a new terminal of the account opens. Set only in user settings, not by a workspace."
+        },
         "xdevAi.quotaAlertPercent": {
           "type": "number",
           "default": 90,

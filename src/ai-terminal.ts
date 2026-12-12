@@ -1,11 +1,13 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, extname, join } from 'node:path';
 import * as vscode from 'vscode';
 import { exportAccounts, importAccounts, readAccountFile, validPassphrase } from './account-transfer';
 import { transferTermsNote } from './terms';
-import { canCaptureClaudeQuota, claudeQuotaFile, type AccountUsage, type UsageWindow } from './account-usage';
+import { canCaptureClaudeQuota, clearClaudeQuota, type AccountUsage, type UsageWindow } from './account-usage';
+import { QuotaSlots, captureDecision, launchSettingsName, quotaCaptureLimit, quotaSettingsFile, quotaSlotVariable, slotOf } from './quota-slots';
+import { workerBash } from './squad-worker';
 import { claudeLoginScript } from './claude-login';
 import {
   findTerminalExecutable, normalizeNote, normalizeTags, terminalArguments, terminalFolderChoices, terminalProfileEnv, terminalProfileId, terminalProviderIds, terminalProviders,
@@ -178,6 +180,10 @@ export function registerAiTerminals(context: vscode.ExtensionContext, profiles: 
   // AI terminals are transient: VS Code does not restore them. xDev AI opens them again itself, with their sessions.
   let openTerminals = readOpenTerminals(context.workspaceState.get(openTerminalsKey));
   const pending = new Map<string, OpenTerminal>();
+  // Which terminals run the quota status line (at most xdevAi.quotaCapture.terminalsPerAccount per account in this window).
+  const quotaSlots = new QuotaSlots({ now: Date.now, live: () => vscode.window.terminals.map(terminal => slotOf(terminal.creationOptions)) });
+  // After an extension host restart the terminals, and so their slots, are still there.
+  quotaSlots.rebuild();
   const restoreEnabled = () => vscode.workspace.getConfiguration('xdevAi').get<boolean>('restoreTerminals', true);
   const saveOpenTerminals = (next: OpenTerminal[]) => {
     openTerminals = readOpenTerminals(next);
@@ -346,18 +352,26 @@ ${record.cwd ?? ''}`;
       : reopen ? (reopen.record.cwd ? { uri: vscode.Uri.parse(reopen.record.cwd, true) } : undefined)
         : await pickWorkspaceFolder('Open the AI terminal in which folder?', token);
     if (!extra && folder === null) return;
-    if (provider === 'claude' && signIn) await unlink(join(profile.configDir, claudeQuotaFile)).catch(() => undefined);
+    if (provider === 'claude' && signIn) await clearClaudeQuota(profile.configDir);
     let settingsFile: string | undefined;
-    if (provider === 'claude' && vscode.workspace.isTrusted && await canCaptureClaudeQuota(profile.configDir, folder?.uri.fsPath ?? homedir())) {
-      settingsFile = context.asAbsolutePath('media/claude-quota-settings.json');
+    // A slot is reserved at once after the await below, with no further await before it is taken (reopenTerminals opens in a loop).
+    const canCapture = provider === 'claude' && vscode.workspace.isTrusted && await canCaptureClaudeQuota(profile.configDir, folder?.uri.fsPath ?? homedir());
+    const limit = quotaCaptureLimit(vscode.workspace.getConfiguration('xdevAi').get('quotaCapture.terminalsPerAccount'));
+    const capture = captureDecision({
+      provider, trusted: vscode.workspace.isTrusted, canCapture, signIn, platform: process.platform, limit,
+      reserve: () => quotaSlots.reserve(profile.configDir, limit)
+    });
+    if (capture.capture && capture.slot) {
+      settingsFile = context.asAbsolutePath(quotaSettingsFile(process.platform, workerBash(process.env)));
       env.XDEV_AI_QUOTA_HOOK = context.asAbsolutePath('media/claude-quota.cjs');
+      env[quotaSlotVariable] = capture.slot;
       if (signIn && process.platform !== 'win32') env.XDEV_AI_CLAUDE_QUOTA_SETTINGS = settingsFile;
     }
     if (extra?.settings) {
       // One --settings file: the quota status line, when there is one, plus what the launching feature needs.
       const base = settingsFile ? JSON.parse(await readFile(settingsFile, 'utf8')) as Record<string, unknown> : {};
       const file = join(context.globalStorageUri.fsPath, 'launch-settings',
-        `${createHash('sha256').update(profile.configDir).digest('hex').slice(0, 16)}.json`);
+        launchSettingsName(profile.configDir, Boolean(settingsFile)));
       await mkdir(dirname(file), { recursive: true });
       await writeFile(file, JSON.stringify({ ...base, ...extra.settings }, null, 2));
       settingsFile = file;
@@ -634,6 +648,8 @@ ${record.cwd ?? ''}`;
       if (state.focused && view.visible) accountsChanged.fire();
     }),
     vscode.window.onDidOpenTerminal(terminal => {
+      const { slot, configDir } = slotOf(terminal.creationOptions);
+      if (slot && configDir) quotaSlots.adopt(slot, configDir);
       const id = terminalId(terminal);
       const record = id && pending.get(id);
       if (!record) return;
@@ -641,6 +657,8 @@ ${record.cwd ?? ''}`;
       saveOpenTerminals([...openTerminals.filter(candidate => candidate.id !== record.id), record]);
     }),
     vscode.window.onDidCloseTerminal(terminal => {
+      const { slot } = slotOf(terminal.creationOptions);
+      if (slot) quotaSlots.release(slot);
       const id = terminalId(terminal);
       const reason = terminal.exitStatus?.reason;
       // A terminal that VS Code closes on shutdown stays remembered; one that the user or its CLI ended does not.

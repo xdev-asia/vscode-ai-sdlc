@@ -17,8 +17,8 @@
 // With XDEV_E2E_LOAD (and XDEV_E2E_STAY) an interactive session behaves like a busy one for the load suite
 // (`node e2e/run.cjs load`): it redraws a TUI-like screen every 100 ms, and after simulated message events (debounced
 // at 300 ms, an unfinished run is killed when the next is due) it runs the statusLine command of its --settings file
-// with a rate_limits JSON on standard input, as Claude Code does. XDEV_E2E_LOAD_MODE picks the variant: quota, off,
-// precheck, cap2, both. Each run adds one line to XDEV_E2E_LOAD_LOG. Without --settings it runs none.
+// with a rate_limits JSON on standard input, as Claude Code does. XDEV_E2E_LOAD_MODE picks the variant: shipped, off,
+// precheck, cap2, both, shipped. Each run adds one line to XDEV_E2E_LOAD_LOG. Without --settings it runs none.
 // `--help` prints the options xDev AI looks for.
 const { spawn } = require('node:child_process');
 const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs');
@@ -50,8 +50,16 @@ if (!process.argv.includes('-p')) {
   process.exit(0);
 }
 
+/** The environment of a status line run: a `node` that logs its start and runs the real one comes first on the PATH, so starts of node are counted. */
+function withShim(env) {
+  const shim = process.env.XDEV_E2E_NODE_SHIM;
+  if (!shim) return env;
+  const key = Object.keys(env).find(name => name.toUpperCase() === 'PATH') ?? 'PATH';
+  return { ...env, [key]: `${shim}${process.platform === 'win32' ? ';' : ':'}${env[key] ?? ''}` };
+}
+
 function load() {
-  const mode = process.env.XDEV_E2E_LOAD_MODE ?? 'quota';
+  const mode = process.env.XDEV_E2E_LOAD_MODE ?? 'both';
   const log = entry => appendFileSync(process.env.XDEV_E2E_LOAD_LOG, `${JSON.stringify({ pid: process.pid, ...entry })}\n`);
   let command;
   try {
@@ -60,22 +68,12 @@ function load() {
   } catch {
     // No readable settings: no status line.
   }
-  // Every run of node is counted: the shell appends a line to the load log just before it starts node (a built-in, no extra process).
-  const count = 'printf \'{"event":"node","at":%(%s)T000}\\n\' -1 >> "$XDEV_E2E_LOAD_LOG"; ';
-  // The pre-check of the proposed fix, in the harness only. It uses bash built-ins only: it prints the text of the last run and does not start
-  // node while the stamp (the seconds of that run) is a number of at most 10 digits, not in the future, and under 30 s old, and the text file
-  // can be read; any other stamp starts node. After node, the text is written first and the stamp
-  // second, as the proposed hook would (here from the shell, since the real hook is not changed in this branch). A skipped run writes nothing.
-  const precheck = /precheck|both/.test(mode);
-  if (command && precheck) {
-    command = 'd="$CLAUDE_CONFIG_DIR"; if read -r t 2>/dev/null < "$d/.xdev-quota.stamp" && read -r x 2>/dev/null < "$d/.xdev-quota.txt" && printf -v n \'%(%s)T\' -1 && [[ $t =~ ^[0-9]{1,10}$ ]] && [ "$t" -gt "$((n - 30))" ] && [ "$t" -le "$n" ]; then printf %s "$x"; else '
-      + count + command + '; printf \'5h 10%%\\n\' > "$d/.xdev-quota.txt"; printf \'%(%s)T\\n\' -1 > "$d/.xdev-quota.stamp"; fi';
-  } else if (command) command = count + command;
-  // The proposed limit, in the harness only: the first two sessions to start run the status line, the others do not.
-  if (command && /cap2|both/.test(mode)) {
-    const starts = existsSync(process.env.XDEV_E2E_TERMINAL_LOG) ? readFileSync(process.env.XDEV_E2E_TERMINAL_LOG, 'utf8').split('\n').filter(Boolean).length : 1;
-    if (starts > 2) command = undefined;
-  }
+  // The modes pick what the extension is set to (e2e/run.cjs: the limit of capturing terminals) and which command runs. The terminals that get
+  // `--settings` are decided by the extension, not here. `shipped` and `cap2` run the command that media/claude-quota-settings.json had
+  // before the pre-check (the old hook alone) so the cost of the earlier behaviour can still be compared; the other modes run the command
+  // of the settings file the extension gave, as Claude Code would.
+  const shippedCommand = 'node -e "require(process.env.XDEV_AI_QUOTA_HOOK)"';
+  if (command && /^(shipped|cap2)$/.test(mode)) command = shippedCommand;
   // Claude Code on Windows runs the status line with Git Bash.
   const bash = process.platform === 'win32'
     ? [process.env.CLAUDE_CODE_GIT_BASH_PATH, 'C:\\Program Files\\Git\\bin\\bash.exe'].find(path => path && existsSync(path))
@@ -102,7 +100,7 @@ function load() {
       running.kill();
     }
     const started = Date.now();
-    const child = spawn(bash, ['-c', command], { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true });
+    const child = spawn(bash, ['-c', command], { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true, env: withShim(process.env) });
     running = child;
     // The Git Bash start fault of the holder spec (docs/specs/2026-12-10-git-bash-holder-design.md) prints add_item on standard error.
     let errors = '';
