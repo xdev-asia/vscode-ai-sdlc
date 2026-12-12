@@ -8,7 +8,7 @@ import { transferTermsNote } from './terms';
 import { canCaptureClaudeQuota, clearClaudeQuota, highestUse, planLabel, type AccountUsage, type UsageWindow } from './account-usage';
 import { QuotaSlots, holdSlot, liveSlots, quotaCaptureLimit, quotaSettingsFile, reserveCapture, terminalClosed, terminalOpened } from './quota-slots';
 import { workerBash } from './squad-worker';
-import type { Host, TerminalHandle } from './host';
+import type { Host, TerminalHandle, TerminalOptions } from './host';
 import {
   findTerminalExecutable, normalizeNote, normalizeTags, terminalFolderChoices, terminalProfileEnv, terminalProfileId, terminalProviderIds, terminalProviders,
   validTerminalProfileName, type TerminalProfile, type TerminalProfiles, type TerminalProvider
@@ -35,8 +35,9 @@ function vscodeOptions({ launch, cwd }: Prepared): vscode.TerminalOptions {
   return { ...launch, cwd, isTransient: true };
 }
 
-function hostOptions({ launch }: Prepared) {
-  return { ...launch, transient: true };
+function hostOptions({ launch, cwd }: Prepared): TerminalOptions {
+  // The Uri VS Code was given before the ports, as a string; `launch.cwd` is its path, for a host without uris.
+  return { ...launch, ...(cwd ? { cwdUri: cwd.toString() } : {}), transient: true };
 }
 
 type Action = 'add' | 'open' | 'bypass' | 'signIn' | 'usage' | 'rename' | 'remove' | 'edit';

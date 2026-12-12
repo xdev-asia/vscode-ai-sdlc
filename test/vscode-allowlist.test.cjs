@@ -61,3 +61,31 @@ test('the pattern catches each way to import vscode', () => {
   }
   assert.ok(!pattern.test("{ from: 'vscode', auto: true }"));
 });
+
+// Spec check 0a.3: every compiled module whose source is not on the list loads with require('vscode') made to throw. This catches
+// only what loads at start; a require inside a function is caught by the source check above.
+test('every module of dist/ that is not on the list loads without vscode', () => {
+  const Module = require('node:module');
+  const dist = join(__dirname, '..', 'dist');
+  const compiled = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
+    entry.isDirectory() ? compiled(join(dir, entry.name)).map(file => join(entry.name, file)) : entry.name.endsWith('.js') ? [entry.name] : []);
+  const modules = compiled(dist).map(file => file.replace(/\\/g, '/')).filter(file => !allowed.has(file.replace(/\.js$/, '.ts')));
+  assert.ok(modules.length > 50, `expected many modules, found ${modules.length}`);
+  const original = Module._load;
+  Module._load = function (request, ...rest) {
+    if (request === 'vscode') throw new Error("require('vscode') while loading a module that is not on the allowlist");
+    return original.call(this, request, ...rest);
+  };
+  const failures = [];
+  try {
+    for (const file of modules) {
+      // A fresh load per module, so a module that an earlier one loaded is checked too.
+      for (const key of Object.keys(require.cache)) if (key.startsWith(dist)) delete require.cache[key];
+      try { require(join(dist, file)); } catch (error) { failures.push(`${file}: ${error.message}`); }
+    }
+  } finally {
+    Module._load = original;
+    for (const key of Object.keys(require.cache)) if (key.startsWith(dist)) delete require.cache[key];
+  }
+  assert.deepEqual(failures, []);
+});

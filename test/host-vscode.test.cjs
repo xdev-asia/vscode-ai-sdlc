@@ -10,7 +10,7 @@ function stub(t) {
   const vscode = {
     ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
     TerminalExitReason: { Unknown: 0, Shutdown: 1, Process: 2, User: 3, Extension: 4 },
-    Uri: { parse: value => ({ parsed: value }) },
+    Uri: { parse: (value, strict) => (strict === undefined ? { parsed: value } : { parsed: value, strict }) },
     window: {
       terminals: [],
       createTerminal(options) {
@@ -198,4 +198,24 @@ test('terminals: an exited terminal that VS Code still lists stays listed, handl
   assert.deepEqual(shown, [true]);
   assert.equal(terminals.closeWhere(env => env.A === '1'), 1);
   assert.equal(vscode.window.terminals[0].disposed, true);
+});
+
+test('terminals: cwdUri reaches createTerminal as a Uri parsed strictly, and wins over cwd', t => {
+  const { calls, load } = stub(t);
+  const { terminals } = load().createVscodeHost(context);
+  terminals.open({ name: 'a', cwd: '/x', cwdUri: 'file:///x' });
+  assert.deepEqual(calls[0][1].cwd, { parsed: 'file:///x', strict: true });
+  terminals.open({ name: 'b', cwd: '/y' });
+  assert.equal(calls[1][1].cwd, '/y');
+});
+
+test('terminals: show, sendText, and find work for a terminal that window.terminals does not list yet', t => {
+  const { vscode, calls, load } = stub(t);
+  const { terminals } = load().createVscodeHost(context);
+  const handle = terminals.open({ name: 'late' });
+  vscode.window.terminals.length = 0; // VS Code has not listed it
+  terminals.show(handle.id);
+  terminals.sendText(handle.id, 'hi');
+  assert.deepEqual(calls.slice(-2), [['show', 'late'], ['sendText', 'late', 'hi']]);
+  assert.equal(terminals.find(handle.id).name, 'late');
 });

@@ -72,10 +72,14 @@ function exitReason(reason: vscode.TerminalExitReason | undefined): TerminalExit
 
 function terminals(): HostTerminals {
   const ids = new WeakMap<vscode.Terminal, string>();
+  // The terminal of each handle given out, so show, sendText, and find do not depend on `window.terminals` listing it right after
+  // `createTerminal`. An entry goes when its terminal is closed (the close event, or a pass over a list that no longer has it).
+  const byId = new Map<string, vscode.Terminal>();
   let counter = 0;
   const handleOf = (terminal: vscode.Terminal): TerminalHandle => {
     let id = ids.get(terminal);
     if (!id) { id = `terminal-${++counter}`; ids.set(terminal, id); }
+    byId.set(id, terminal);
     return { id, name: terminal.name, env: envOf(terminal) };
   };
   const envOf = (terminal: vscode.Terminal): TerminalEnv | undefined => {
@@ -84,13 +88,18 @@ function terminals(): HostTerminals {
   };
   // Every terminal VS Code lists, an exited one that is still open included: the quota slots and the restore check counted them so.
   const live = () => vscode.window.terminals;
-  const lookup = (id: string) => live().find(terminal => handleOf(terminal).id === id);
+  const lookup = (id: string) => byId.get(id);
+  const forget = () => {
+    const listed = new Set(live());
+    for (const [id, terminal] of byId) if (terminal.exitStatus !== undefined && !listed.has(terminal)) byId.delete(id);
+  };
   return {
     open: options => handleOf(vscode.window.createTerminal({
-      name: options.name, shellPath: options.shellPath, shellArgs: options.shellArgs, cwd: options.cwd, env: options.env,
+      name: options.name, shellPath: options.shellPath, shellArgs: options.shellArgs,
+      cwd: options.cwdUri ? vscode.Uri.parse(options.cwdUri, true) : options.cwd, env: options.env,
       ...(options.transient ? { isTransient: true } : {})
     })),
-    list: () => live().map(handleOf),
+    list: () => { forget(); return live().map(handleOf); },
     find: id => { const terminal = lookup(id); return terminal && handleOf(terminal); },
     envOf: id => { const terminal = lookup(id); return terminal && envOf(terminal); },
     closeWhere(match) {
@@ -106,7 +115,9 @@ function terminals(): HostTerminals {
     onDidOpen: listener => vscode.window.onDidOpenTerminal(terminal => listener(handleOf(terminal))),
     onDidClose: listener => vscode.window.onDidCloseTerminal(terminal => {
       const status = terminal.exitStatus;
-      listener({ handle: handleOf(terminal), exit: { code: status?.code, reason: exitReason(status?.reason) } });
+      const handle = handleOf(terminal);
+      byId.delete(handle.id);
+      listener({ handle, exit: { code: status?.code, reason: exitReason(status?.reason) } });
     })
   };
 }

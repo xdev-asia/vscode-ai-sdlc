@@ -200,11 +200,13 @@ async function run(spec, dir, workdir, mcpEnv) {
       name: name.replace(/^[0-9a-f]{16}/, '<HASH>'), content: JSON.parse(readFileSync(join(launchFolder, name), 'utf8'))
     })) : [];
     rmSync(join(dir, 'global'), { recursive: true, force: true });
-    return normalize({
+    const cwd = options.cwd === undefined ? undefined : { isUri: typeof options.cwd === 'object', uri: String(options.cwd) };
+    const launch = normalize({
       name: options.name, shellPath: options.shellPath, shellArgs: options.shellArgs,
       cwd: options.cwd && typeof options.cwd === 'object' ? options.cwd.fsPath : options.cwd,
       env: options.env, isTransient: options.isTransient, launchSettings: launchFiles
     }, { dir, workdir, profile: profile.configDir });
+    return { launch, cwd };
   } finally {
     Module._load = originalLoad;
     Object.defineProperty(process, 'platform', platformDescriptor);
@@ -236,7 +238,8 @@ test('the shellPath, shellArgs, cwd, and env of an AI terminal are what they wer
   mkdirSync(workdir);
   const mcpEnv = { XDEV_AI_MCP_URL: 'http://127.0.0.1:1/mcp', XDEV_AI_MCP_TOKEN: 'token' };
   const actual = {};
-  for (const spec of cases) actual[spec.id] = await run(spec, dir, workdir, mcpEnv);
+  const cwds = {};
+  for (const spec of cases) ({ launch: actual[spec.id], cwd: cwds[spec.id] } = await run(spec, dir, workdir, mcpEnv));
   if (process.env.UPDATE_GOLDEN) {
     mkdirSync(join(__dirname, 'fixtures'), { recursive: true });
     writeFileSync(goldenFile, `${JSON.stringify(actual, null, 2)}\n`);
@@ -245,6 +248,11 @@ test('the shellPath, shellArgs, cwd, and env of an AI terminal are what they wer
   const golden = JSON.parse(readFileSync(goldenFile, 'utf8'));
   assert.deepEqual(Object.keys(actual), Object.keys(golden));
   for (const id of Object.keys(golden)) assert.deepEqual(actual[id], golden[id], id);
+  // createTerminal got the folder's Uri before the ports (folder.uri, or the extra launch's cwd), not a path string: the same Uri string now.
+  for (const spec of cases) {
+    const expected = spec.folder === false ? undefined : { isUri: true, uri: fakeUri(workdir).toString() };
+    assert.deepEqual(cwds[spec.id], expected, `${spec.id}: cwd`);
+  }
 });
 
 test('terminalLaunch is pure: it loads without vscode and builds the options from its input alone', () => {

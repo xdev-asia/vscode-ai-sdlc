@@ -76,6 +76,8 @@ export interface TerminalOptions {
   shellPath?: string;
   shellArgs?: string[];
   cwd?: string;
+  /** The folder as a uri string. A host that has uris passes it on as a uri (VS Code: `Uri.parse(uri, true)`) and ignores `cwd`; the daemon uses `cwd`. */
+  cwdUri?: string;
   /** A `null` value removes the variable from the terminal's environment. */
   env?: Record<string, string | null>;
   /** The host does not bring the terminal back after a restart (`isTransient` in VS Code); the core reopens it itself. */
