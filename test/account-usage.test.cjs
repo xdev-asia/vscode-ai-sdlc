@@ -147,3 +147,15 @@ test('highestUse and planLabel, and mcp-accounts, load without vscode', () => {
     drop();
   }
 });
+
+test('a sign-in clears the quota snapshot, its text, and its stamp, and leaves other files', async t => {
+  const { clearClaudeQuota, claudeQuotaTextFile, claudeQuotaStampFile } = require('../dist/account-usage.js');
+  const root = await mkdtemp(join(tmpdir(), 'xdev-clear-'));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  for (const file of [claudeQuotaFile, claudeQuotaTextFile, claudeQuotaStampFile, 'settings.json']) await writeFile(join(root, file), '1\n');
+  await clearClaudeQuota(root);
+  const { readdir } = require('node:fs/promises');
+  assert.deepEqual(await readdir(root), ['settings.json']);
+  await clearClaudeQuota(root);
+  await clearClaudeQuota(join(root, 'missing'));
+});
