@@ -132,7 +132,7 @@ test('both settings files parse, and the Git Bash command as parsed is the one t
   assert.match(readFileSync(join(media, 'claude-quota-settings.json'), 'utf8'), /\\"\$CLAUDE_CONFIG_DIR\\"/);
 });
 
-test('the hook writes .xdev-quota.json, then the text file, then the stamp, each by a rename, and prints the text', t => {
+test('the hook renames the stamp first, then .xdev-quota.json, then the text file, and prints the text', t => {
   const dir = mkdtempSync(join(tmpdir(), 'xdev-hook-'));
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
   const log = join(dir, 'renames');
@@ -153,17 +153,18 @@ test('the hook writes .xdev-quota.json, then the text file, then the stamp, each
     encoding: 'utf8', timeout: 10_000
   });
   assert.equal(result.status, 0);
-  assert.deepEqual(readFileSync(log, 'utf8').split('\n').filter(Boolean), ['.xdev-quota.json', '.xdev-quota.txt', '.xdev-quota.stamp']);
+  assert.deepEqual(readFileSync(log, 'utf8').split('\n').filter(Boolean), ['.xdev-quota.stamp', '.xdev-quota.json', '.xdev-quota.txt']);
   assert.equal(result.stdout, '5h 10% · 7d 20%');
   assert.equal(readFileSync(join(config, '.xdev-quota.txt'), 'utf8'), '5h 10% · 7d 20%\n');
   const observedAt = JSON.parse(readFileSync(join(config, '.xdev-quota.json'), 'utf8')).observedAt;
   assert.ok(observedAt >= before);
-  assert.equal(readFileSync(join(config, '.xdev-quota.stamp'), 'utf8'), `${Math.floor(observedAt / 1000)}\n`);
+  const stamp = Number(readFileSync(join(config, '.xdev-quota.stamp'), 'utf8'));
+  assert.ok(stamp >= Math.floor(before / 1000) && stamp <= Math.floor(observedAt / 1000), 'the stamp is the time the run started');
   if (!windows) for (const file of ['.xdev-quota.json', '.xdev-quota.txt', '.xdev-quota.stamp']) assert.equal(statSync(join(config, file)).mode & 0o777, 0o600, file);
   assert.deepEqual(require('node:fs').readdirSync(config).sort(), ['.xdev-quota.json', '.xdev-quota.stamp', '.xdev-quota.txt'], 'no temporary file is left');
 });
 
-test('the hook writes nothing when no window has a usable reading', t => {
+test('the hook claims the stamp, and writes no reading, when no window has a usable reading', t => {
   const dir = mkdtempSync(join(tmpdir(), 'xdev-hook-'));
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
   const result = spawnSync(process.execPath, [join(media, 'claude-quota.cjs')], {
@@ -171,11 +172,11 @@ test('the hook writes nothing when no window has a usable reading', t => {
   });
   assert.equal(result.status, 0);
   assert.equal(result.stdout, '');
-  assert.deepEqual(require('node:fs').readdirSync(dir), []);
+  assert.deepEqual(require('node:fs').readdirSync(dir), ['.xdev-quota.stamp'], 'only the stamp: the old text, if any, is kept');
 });
 
 // On Windows a rename onto a file that another process has open (the status line command reads the stamp and the text) fails with EPERM.
-test('the hook tries a rename again when it is refused, and writes the stamp last or not at all', t => {
+test('the hook tries a rename again when it is refused, and claims the stamp first, and the reading after it', t => {
   const dir = mkdtempSync(join(tmpdir(), 'xdev-hook-'));
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
   const preload = join(dir, 'preload.cjs');
@@ -203,8 +204,24 @@ test('the hook tries a rename again when it is refused, and writes the stamp las
   assert.deepEqual(refusedTwice.files, ['.xdev-quota.json', '.xdev-quota.stamp', '.xdev-quota.txt']);
   const alwaysRefused = run({ XDEV_TEST_ALWAYS: '1' });
   assert.equal(alwaysRefused.result.stdout, '', 'a reading that could not be saved is not shown as saved');
-  assert.deepEqual(alwaysRefused.files, ['.xdev-quota.json'], 'no stamp without its text, and no temporary file is left');
+  assert.deepEqual(alwaysRefused.files, ['.xdev-quota.json', '.xdev-quota.stamp'], 'the stamp was claimed first, and the text that could not be written is not shown; no temporary file is left');
   const stampRefused = run({ XDEV_TEST_STAMP: '1' });
-  assert.equal(stampRefused.result.stdout, '5h 10%', 'the reading was saved to the json and the text, so the status line still shows it');
+  assert.equal(stampRefused.result.stdout, '5h 10%', 'a stamp that cannot be claimed does not stop the reading');
   assert.deepEqual(stampRefused.files, ['.xdev-quota.json', '.xdev-quota.txt'], 'no stamp, so the next run starts the hook again; no temporary file is left');
+});
+
+test('a run cancelled before it read its input has claimed the stamp, kept the old text, and left nothing else', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'xdev-hook-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  writeFileSync(join(dir, '.xdev-quota.txt'), '5h 3%\n');
+  const child = require('node:child_process').spawn(process.execPath, [join(media, 'claude-quota.cjs')], { env: { ...process.env, CLAUDE_CONFIG_DIR: dir }, stdio: ['pipe', 'pipe', 'ignore'] });
+  const stamp = join(dir, '.xdev-quota.stamp');
+  t.after(() => child.kill());
+  const until = Date.now() + 10_000;
+  while (!existsSync(stamp) && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.ok(existsSync(stamp), 'the stamp is written before the hook reads its input, which never arrives');
+  child.kill();
+  await new Promise(resolve => child.once('close', resolve));
+  assert.ok(Math.abs(Number(readFileSync(stamp, 'utf8')) - Date.now() / 1000) < 30);
+  assert.deepEqual(require('node:fs').readdirSync(dir).sort(), ['.xdev-quota.stamp', '.xdev-quota.txt'], 'no json, no temporary file; the text of the earlier run is kept');
 });
