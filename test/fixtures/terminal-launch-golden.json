@@ -444,6 +444,69 @@
     "isTransient": true,
     "launchSettings": []
   },
+  "claude open, win32 exe, no Git Bash": {
+    "name": "Claude Code · Work",
+    "shellPath": "<TMP>/bin/claude.exe",
+    "shellArgs": [
+      "--settings",
+      "<ROOT>/media/claude-quota-settings-powershell.json",
+      "--session-id",
+      "<UUID>"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_SLOT": "<UUID>",
+      "XDEV_AI_TERMINAL_ID": "<UUID>"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "claude open, win32 cmd, no Git Bash": {
+    "name": "Claude Code · Work",
+    "shellPath": "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+    "shellArgs": [
+      "-NoLogo",
+      "-NoProfile",
+      "-Command",
+      "& $env:XDEV_AI_CLI_PATH '--settings' '<ROOT>/media/claude-quota-settings-powershell.json' '--session-id' '<UUID>'; exit $LASTEXITCODE"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_SLOT": "<UUID>",
+      "XDEV_AI_TERMINAL_ID": "<UUID>",
+      "XDEV_AI_CLI_PATH": "<TMP>/bin/claude.cmd"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
   "claude open, win32 cmd": {
     "name": "Claude Code · Work",
     "shellPath": "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",

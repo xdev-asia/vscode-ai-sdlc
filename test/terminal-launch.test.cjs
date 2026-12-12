@@ -31,6 +31,8 @@ const cases = [
   { id: 'claude open, no folder', provider: 'claude', action: 'open', folder: false },
   { id: 'claude open, mcp env', provider: 'claude', action: 'open', mcp: true },
   { id: 'claude open, win32 exe', provider: 'claude', action: 'open', platform: 'win32', ext: '.exe' },
+  { id: 'claude open, win32 exe, no Git Bash', provider: 'claude', action: 'open', platform: 'win32', ext: '.exe', bash: false },
+  { id: 'claude open, win32 cmd, no Git Bash', provider: 'claude', action: 'open', platform: 'win32', ext: '.cmd', bash: false },
   { id: 'claude open, win32 cmd', provider: 'claude', action: 'open', platform: 'win32', ext: '.cmd' },
   { id: 'claude open, win32 cmd, capture off', provider: 'claude', action: 'open', platform: 'win32', ext: '.cmd', limit: 0 },
   { id: 'claude bypass, win32 cmd', provider: 'claude', action: 'bypass', platform: 'win32', ext: '.cmd' },
@@ -168,6 +170,9 @@ async function run(spec, dir, workdir, mcpEnv) {
   const control = require('../dist/mcp-control.js');
   control.setMcpControl(spec.mcp ? { environment: async () => mcpEnv } : undefined);
   const savedRoot = process.env.SystemRoot;
+  const savedBash = process.env.CLAUDE_CODE_GIT_BASH_PATH;
+  // A Windows terminal picks its status line settings by whether Git Bash is found; name it, or a file that is not there.
+  process.env.CLAUDE_CODE_GIT_BASH_PATH = spec.bash === false ? join(dir, 'no-bash') : cli;
   process.env.SystemRoot = 'C:\\Windows';
   for (const name of ['ai-terminal', 'usage-status', 'host-vscode']) {
     try { delete require.cache[require.resolve(`../dist/${name}.js`)]; } catch { /* not built */ }
@@ -204,6 +209,7 @@ async function run(spec, dir, workdir, mcpEnv) {
     Module._load = originalLoad;
     Object.defineProperty(process, 'platform', platformDescriptor);
     if (savedRoot === undefined) delete process.env.SystemRoot; else process.env.SystemRoot = savedRoot;
+    if (savedBash === undefined) delete process.env.CLAUDE_CODE_GIT_BASH_PATH; else process.env.CLAUDE_CODE_GIT_BASH_PATH = savedBash;
     control.setMcpControl(undefined);
   }
 }
