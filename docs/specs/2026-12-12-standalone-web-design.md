@@ -1,6 +1,6 @@
 # xDev AI without VS Code: a local daemon and a web page design
 
-Status: draft for the reviewer, second revision. Nothing here is approved yet. This revision answers an independent review of the first draft (d2fa980); the direction, a daemon and a web page, is unchanged.
+Status: draft for the reviewer, third revision. Nothing here is approved yet. The second revision answered an independent review of the first draft (d2fa980). This third one adopts what the code of phase 0a needed (branch `standalone/0a`, a065d2f, built and reviewed): the port shapes in part 3.2, the workspace key in part 3.8, and the bundling of `vscode-uri` in phase 1. The direction, a daemon and a web page, is unchanged.
 
 The decision already taken (reviewer, 2026-12-12): xDev AI also runs as a standalone platform that does not need VS Code, as a local daemon (a Node.js process) plus a web UI in the browser, with terminals over node-pty and xterm.js. Not as an Electron or Tauri desktop app. One reason given: AI terminals inside VS Code can make the whole editor hang, and a separate process keeps them apart.
 
@@ -139,13 +139,22 @@ The extension keeps working, and both hosts run the same core. The core never im
 
 | Port | Shape | VS Code adapter | Daemon adapter |
 | --- | --- | --- | --- |
-| `HostSettings` | `get`, `inspect` (default, user, workspace, folder values), `update(key, value, level)`, `onDidChange` | `workspace.getConfiguration` | Part 3.7 |
-| `HostWorkspace` | `folders()`, `workspaceFile()`, `identity()`, `trusted()`, `onDidChange` | `workspace.*` | The open project and the trust list (part 3.8) |
+| `HostSettings` | `get`, `inspect(key, folderUri?)` (default, user, workspace, folder values), `update(key, value, level, folderUri?)`, `onDidChange`. The folder level needs a folder URI: `inspect` without one has no folder value, and `update` at the folder level without one is rejected | `workspace.getConfiguration(section, folderUri)` | Part 3.7 |
+| `HostWorkspace` | `folders()`, `workspaceFile()`, `identity()`, `trusted()`, `onDidChange`, which fires when the folders change and when trust is granted | `workspace.*`, `onDidChangeWorkspaceFolders`, `onDidGrantWorkspaceTrust` | The open project and the trust list (part 3.8) |
 | `HostStore` | `workspaceState`, `globalState` (Memento shape) | `ExtensionContext` | `FileMemento` files |
 | `HostSecrets` | `get`, `store`, `delete`, `onDidChange` | `ExtensionContext.secrets` | Part 3.7 |
-| `HostUi` | `notify(level, text, buttons, modal)`, `pick`, `input`, `progress`, `openExternal`, `openFile(path, line)`, `showDiff`, `copy` | `window.*`, `env.*` | A request on the shell's WebSocket that the shell shows, never a frame. With no shell open, a modal request is refused with its reason, as a yes from the operations web is today |
-| `HostTerminals` | `open(options)` → handle; `list()`; `find(id)`; `envOf(id)` (the environment it was created with, for `XDEV_AI_TERMINAL_ID`, `CLAUDE_CONFIG_DIR`, `XDEV_AI_QUOTA_SLOT`); `closeWhere(match)` (every terminal whose environment matches, for removing an account, `ai-terminal.ts:415-421`); `show(id)`; `sendText(id, text)`; `onDidOpen`, `onDidClose` with `exit: { code?, reason }`, reason one of `user`, `process`, `host`, `shutdown` | `window.createTerminal`, `creationOptions.env`, `exitStatus.reason` (`User`, `Process`, `Extension` map to `user`, `process`, `host`; others to `shutdown`) | The pty host (part 3.5) |
+| `HostUi` | `notify(level, text, { buttons, modal, detail })`; `pick(items, options)` with `matchOnDescription` and `matchOnDetail` among the options; `input`, `progress`, `openExternal`, `openFile(path, line)`, `showDiff`, `copy`. A host shows `detail` with a modal notice and may drop it otherwise | `window.*`, `env.*` | A request on the shell's WebSocket that the shell shows, never a frame. With no shell open, a modal request is refused with its reason, as a yes from the operations web is today |
+| `HostTerminals` | `open(options)` → handle; `list()`; `find(id)`; `envOf(id)`; `closeWhere(predicate)`; `show(id, preserveFocus?)`; `sendText(id, text)`; `onDidOpen`, `onDidClose` with `exit: { code?, reason }`, reason one of `user`, `process`, `host`, `shutdown`. Details below the table | `window.createTerminal`, `creationOptions.env`, `exitStatus.reason` (`User`, `Process`, `Extension` map to `user`, `process`, `host`; others to `shutdown`) | The pty host (part 3.5) |
 | `HostPaths` | data folder, project storage folder, `media/` file | `globalStorageUri`, `storageUri`, `asAbsolutePath` | Part 3.7 |
+
+**`HostTerminals` in detail** (as built in phase 0a):
+
+- `TerminalOptions` has, besides name, command, arguments, and environment: `transient`, meaning the core reopens the terminal itself, which the VS Code adapter maps to `isTransient`; and `cwdUri`, the folder as a URI string, which the VS Code adapter turns back into a `Uri` for `createTerminal` as before.
+- A handle's `id` is opaque and made by the adapter; it is not stable across a restart. The stable key of an AI terminal is its `XDEV_AI_TERMINAL_ID` environment variable. A handle carries `env`, the environment it was created with, still readable after the terminal closed.
+- `list`, `find`, `envOf`, and `closeWhere` include terminals whose program has ended but whose tab is still open: the quota slots of the hang design count them.
+- `envOf(id)` gives the creation environment (`XDEV_AI_TERMINAL_ID`, `CLAUDE_CONFIG_DIR`, `XDEV_AI_QUOTA_SLOT`).
+- `closeWhere(predicate)` takes a predicate over the creation environment, closes every terminal it accepts (for removing an account, `ai-terminal.ts:415-421`), and returns how many it closed.
+- `show(id, preserveFocus?)` brings the terminal forward, and keeps the focus where it is when asked.
 
 **When a terminal is forgotten.** As in the extension today (`ai-terminal.ts:640-650`): a terminal record is removed when the terminal ends with `user` (closed on the page), `process` (its CLI ended), or `host` (the core closed it, for example when its account is removed). It is kept with `shutdown`: the pty host stopped (update, `xdev-ai stop --terminals`, crash, sign-out of the computer). A daemon that stops while the pty host runs ends no terminal.
 
@@ -227,7 +236,7 @@ The daemon's phase 1 builds after the hang design's code is merged, or carries i
 - The page lists projects: a folder, or a `.code-workspace` file for several folders (read as VS Code reads it, so `workspaceRoots` and `labelRoots` give the same roots). Added by typing a path or with a folder picker the daemon serves under the user's home folder and drives.
 - Each open project gets its own core instance (SquadChat, settings, MCP server), started when it is first opened. Several can be open at once; each is one "window" for `squad-chat.ts`.
 - **Trust.** A project is untrusted until the user trusts it on the page (`trust.json`). Untrusted means what `isTrusted === false` means today: no checks, no workspace commands, no MCP server.
-- **Workspace key.** The identity is built with `URI.file(path).toString()` from `vscode-uri` (MIT), the library VS Code's `Uri` comes from **[Inference]**, and hashed with `workspaceKey`. So that a folder gets the same key in both hosts, the path is taken as VS Code takes it, not made canonical: absolute, separators as the platform writes them, no trailing separator, not resolved through symlinks or junctions, the drive letter as `vscode-uri` writes it. **[Unproven]** how VS Code itself treats a trailing separator and the case of a drive letter when a folder is opened in different ways (Explorer, `code .`, recent list); acceptance check 0a.5 compares keys from a real VS Code for each case. A folder reached by two paths (a symlink and its target) gets two keys in either host, as it does between two VS Code windows today; the Projects page warns when two of its projects have the same real path.
+- **Workspace key.** The identity is built with `URI.file(path).toString()` from `vscode-uri` (MIT), the library VS Code's `Uri` comes from **[Inference]**, and hashed with `workspaceKey`. So that a folder gets the same key in both hosts, the path is taken as VS Code takes it, not made canonical: absolute, separators as the platform writes them, not resolved through symlinks or junctions. The helper (`daemonWorkspaceIdentity` in `src/workspace-key.ts`, phase 0a) strips a trailing separator itself, except from a root such as `C:\` or `/`. `vscode-uri` writes the drive letter in lower case, so `C:\…` and `c:\…` give one key. This was observed on Windows 11 with VS Code 1.150.0 by e2e check 0a.5, for folders opened from the command line only; opening from Explorer or the recent list, and Linux and macOS, were not checked **[Unproven]**. A folder reached by two paths (a symlink and its target) gets two keys in either host, as it does between two VS Code windows today; the Projects page warns when two of its projects have the same real path.
 - **Remote workspaces.** In VS Code Remote (SSH, WSL, dev containers) the extension runs on the remote side and keeps its storage there; its identity is not a local `file` URI of this computer **[Inference]**. The daemon does not share state with such a workspace. A daemon started inside WSL serves the Linux side; whether a browser on Windows reaches it at `127.0.0.1` depends on WSL's localhost forwarding **[Unproven]**.
 
 ### 3.9 The MCP server
@@ -274,7 +283,7 @@ A program of another user that holds the port cannot answer step 2, so it never 
 
 ### 3.11 Package, start, and updates
 
-- **Package.** A separate npm package built from this repository (name: open question 3), with `dist/daemon/`, `dist/web/`, `media/`, and the setting schemas. Runtime dependency: `node-pty` only; `ws`, `jsonc-parser`, `vscode-uri`, `@xterm/headless`, `@xterm/addon-serialize` are bundled; `@xterm/xterm` is bundled into the page. The extension package stays without runtime dependencies.
+- **Package.** A separate npm package built from this repository (name: open question 3), with `dist/daemon/`, `dist/web/`, `media/`, and the setting schemas. Runtime dependency: `node-pty` only; `ws`, `jsonc-parser`, `vscode-uri`, `@xterm/headless`, `@xterm/addon-serialize` are bundled with esbuild. `vscode-uri` must be bundled: `tsc` does not bundle, the extension's VSIX is built with `--no-dependencies`, and `dist/workspace-key.js`, which requires it, is not loaded by the extension today, so nothing in the extension package shows that it is there; `@xterm/xterm` is bundled into the page. The extension package stays without runtime dependencies.
 - **node-pty binaries (checked 2026-12-12).** The npm package `node-pty@1.1.0` holds prebuilt files for `darwin-arm64`, `darwin-x64`, `win32-arm64`, and `win32-x64` only. Its install script is `node scripts/prebuild.js || node-gyp rebuild`, so on Linux, and on any other platform, it compiles at install and needs Python 3, `make`, and a C++ compiler. It builds on `node-addon-api`, so one binary serves several Node.js versions **[Inference]**. Options for Linux: say so in the README and the error message, or use a fork that ships Linux binaries (which forks, and how well kept, **[Unproven]**). Open question 10.
 - **Start.** `npx <package>` starts the daemon (and the pty host, when none runs) and opens the page as in part 3.10. Commands: `start`, `stop` (the daemon; terminals keep running), `stop --terminals`, `status`, `open`, `import-settings`, `service install`, `service remove`, `update`. Default port 8790 (the operations web uses 8787 and its demo 8788); a busy port falls back to a free one, written to `daemon.json`.
 - **Start at sign-in.** `service install`: a LaunchAgent in `~/Library/LaunchAgents` on macOS, a `systemd --user` unit on Linux, an entry under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` on Windows (no administrator rights). **[Unproven]**: tried on no system here.
@@ -318,16 +327,22 @@ Each phase ends with `npm test` and `npm run test:host` green; the checks are te
 
 ### Phase 0a: the ports phase 1 needs
 
+Built and reviewed on branch `standalone/0a` (a065d2f): `src/host.ts`, `src/host-types.ts`, `src/host-vscode.ts`, `src/terminal-launch.ts`, `src/workspace-key.ts`, with `test/host.test.cjs`, `test/host-vscode.test.cjs`, `test/vscode-allowlist.test.cjs`, `test/terminal-launch.test.cjs` (with a golden table), `test/workspace-key.test.cjs`, and the e2e suite `e2e/suite-workspace-key.cjs`. What the code needed is now in parts 3.2 and 3.8. The plan below is kept as the record of what it was built against.
+
+
 New `src/host.ts` (`HostSettings`, `HostWorkspace`, `HostStore`, `HostPaths`, `HostTerminals`, and the `notify` and `pick` part of `HostUi`) and `src/host-vscode.ts`; `terminal-launch.ts` out of `ai-terminal.ts`; `highestUse` and `planLabel` into `account-usage.ts`; `Memento` as a local type in the six type-only files; `ai-terminal.ts` and `usage-status.ts` over the ports.
 
 1. `npm test` and `npm run test:host` pass as before.
 2. **Allowlist.** A test reads every file in `src/` and fails when a file that is not on a written list contains `from 'vscode'`, `import('vscode')`, or `require('vscode')`, type-only imports included. The list after 0a: `host-vscode.ts`, `extension.ts`, `ai-terminal.ts` (its VS Code part), `usage-status.ts` (its status bar part), `chat-model-provider.ts`, `squad-tools.ts`, `xdev-participant.ts`, and the files ported in phases 2 and 3 (part 2.2). Each later phase shortens the list.
-3. **Load.** A test loads every module of `dist/` not on the list with `require('vscode')` made to throw. This catches only what loads at start; a `require` inside a function is caught by check 2.
+3. **Load.** A loader test over `dist/` loads every module whose source file is not on the allowlist, with `require('vscode')` made to throw, and none throws. This catches only what loads at start; a `require` inside a function is caught by check 2.
 4. **The VS Code adapter.** With a stub `vscode` module (as `test/mcp.test.cjs` makes one), the adapter maps `inspect` levels and `update` targets, passes `null` env values to `createTerminal`, maps exit reasons as part 3.2 says, finds terminals by environment for `envOf` and `closeWhere`, and turns `notify` with `modal` into `showWarningMessage` with `{ modal: true }`.
-5. **Workspace key.** In an e2e suite, the key the extension computes equals the one from `vscode-uri` for: a Windows drive path opened as `C:\…` and as `c:\…`, a path with a trailing separator, a path with spaces and non-ASCII letters, a symlinked folder (expected to differ from its target), and a `.code-workspace` file.
+5. **Workspace key.** In an e2e suite (`npm run test:host`), the key the extension computes equals `daemonWorkspaceKey` for: a Windows drive path opened as `C:\…` and as `c:\…`, a path with a trailing separator, a path with spaces and non-ASCII letters, a symlinked folder (expected to differ from its target), and a `.code-workspace` file.
 6. `terminal-launch.ts` gives, for the same profile and settings, the same `shellPath`, `shellArgs`, and `env` as `ai-terminal.ts` gave before (a table of cases, Windows `.cmd` among them).
 
 ### Phase 1: daemon, terminals, accounts, quota
+
+The daemon bundles `vscode-uri` (part 3.11); check 16 shows it.
+
 
 1. The daemon listens on `127.0.0.1` only; `Host: evil.example` gets 421; `Host: localhost:<P>` on `/` is redirected to `127.0.0.1`; a request with a body without the secret gets 401; with another `Origin`, 403; a WebSocket upgrade with another `Origin` or without the subprotocol secret is refused; a request with `Origin: null` is refused.
 2. **The squatter.** A test server that holds the port and answers `/local/hello` with a wrong HMAC makes `xdev-ai open` refuse and open nothing. A second listener on `127.0.0.1:<P>` while the daemon listens fails, on Windows, macOS, and Linux.
@@ -344,6 +359,7 @@ New `src/host.ts` (`HostSettings`, `HostWorkspace`, `HostStore`, `HostPaths`, `H
 13. **Paste.** A paste with `ESC [ 2 0 1 ~` inside arrives without it; a paste over 1 MB is refused.
 14. **Quota.** The Accounts API lists, adds, renames, and removes accounts in the same folders as `TerminalProfiles`; a Claude quota sample file shows in the account's quota; with the cap at 2, a third Claude terminal of one account gets no quota `--settings`.
 15. **Settings.** A `machine` setting in `.vscode/settings.json` is ignored; a workspace value wins over the user value; writing a value keeps a comment in the file; `import-settings` copies `xdevAi.*` keys and copies an `*Executable` key only when confirmed.
+16. **Bundle.** The packed daemon, copied to a folder with no `node_modules` except `node-pty`, starts, and `daemonWorkspaceKey` there gives the same key as in the tests.
 
 ### Phase 2: Squad and MCP
 
