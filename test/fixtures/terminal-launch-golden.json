@@ -1,0 +1,1172 @@
+{
+  "claude open": {
+    "name": "Claude Code · Work",
+    "shellPath": "<TMP>/bin/claude",
+    "shellArgs": [
+      "--settings",
+      "<ROOT>/media/claude-quota-settings.json",
+      "--session-id",
+      "<UUID>"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_SLOT": "<UUID>",
+      "XDEV_AI_TERMINAL_ID": "<UUID>"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "claude open, capture off": {
+    "name": "Claude Code · Work",
+    "shellPath": "<TMP>/bin/claude",
+    "shellArgs": [
+      "--session-id",
+      "<UUID>"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_TERMINAL_ID": "<UUID>"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "claude open, unlimited capture": {
+    "name": "Claude Code · Work",
+    "shellPath": "<TMP>/bin/claude",
+    "shellArgs": [
+      "--settings",
+      "<ROOT>/media/claude-quota-settings.json",
+      "--session-id",
+      "<UUID>"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_SLOT": "<UUID>",
+      "XDEV_AI_TERMINAL_ID": "<UUID>"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "claude open, remote": {
+    "name": "Claude Code · Work",
+    "shellPath": "<TMP>/bin/claude",
+    "shellArgs": [
+      "--settings",
+      "<ROOT>/media/claude-quota-settings.json",
+      "--session-id",
+      "<UUID>"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_SLOT": "<UUID>",
+      "XDEV_AI_TERMINAL_ID": "<UUID>"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "claude open, untrusted": {
+    "name": "Claude Code · Work",
+    "shellPath": "<TMP>/bin/claude",
+    "shellArgs": [
+      "--session-id",
+      "<UUID>"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_TERMINAL_ID": "<UUID>"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "claude open, project status line": {
+    "name": "Claude Code · Work",
+    "shellPath": "<TMP>/bin/claude",
+    "shellArgs": [
+      "--session-id",
+      "<UUID>"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_TERMINAL_ID": "<UUID>"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "claude bypass": {
+    "name": "Claude Code · Bypass · Work",
+    "shellPath": "<TMP>/bin/claude",
+    "shellArgs": [
+      "--dangerously-skip-permissions",
+      "--settings",
+      "<ROOT>/media/claude-quota-settings.json",
+      "--session-id",
+      "<UUID>"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_SLOT": "<UUID>",
+      "XDEV_AI_TERMINAL_ID": "<UUID>"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "claude signIn": {
+    "name": "Claude Code · Sign in · Work",
+    "shellPath": "/bin/sh",
+    "shellArgs": [
+      "-c",
+      "\nprintf '%s\\n' 'Open the login URL printed below in your browser. Return to this terminal and paste the code if prompted.'\n\"$XDEV_AI_CLI_PATH\" auth login --claudeai\nlogin_status=$?\nif [ \"$login_status\" -eq 0 ]; then\n  if \"$XDEV_AI_CLI_PATH\" auth status --text >/dev/null 2>&1; then\n    printf '%s\\n' 'Signed in. Opening Claude Code with this xDev AI profile.'\n    if [ -n \"$XDEV_AI_CLAUDE_QUOTA_SETTINGS\" ]; then\n      exec \"$XDEV_AI_CLI_PATH\" --settings \"$XDEV_AI_CLAUDE_QUOTA_SETTINGS\"\n    fi\n    exec \"$XDEV_AI_CLI_PATH\"\n  fi\n  printf '%s\\n' 'Claude Code did not confirm sign-in for this profile.'\nelse\n  printf '\\nClaude Code sign-in exited with status %s. See the error above.\\n' \"$login_status\"\nfi\nprintf '%s\\n' 'Retry with: \"$XDEV_AI_CLI_PATH\" auth login --claudeai' 'Check status with: \"$XDEV_AI_CLI_PATH\" auth status --text'\nexec /bin/sh -i\n"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_SLOT": "<UUID>",
+      "XDEV_AI_CLAUDE_QUOTA_SETTINGS": "<ROOT>/media/claude-quota-settings.json",
+      "XDEV_AI_CLI_PATH": "<TMP>/bin/claude"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "claude signIn, darwin": {
+    "name": "Claude Code · Sign in · Work",
+    "shellPath": "/bin/sh",
+    "shellArgs": [
+      "-c",
+      "\nprintf '%s\\n' 'Open the login URL printed below in your browser. Return to this terminal and paste the code if prompted.'\n\"$XDEV_AI_CLI_PATH\" auth login --claudeai\nlogin_status=$?\nif [ \"$login_status\" -eq 0 ]; then\n  if \"$XDEV_AI_CLI_PATH\" auth status --text >/dev/null 2>&1; then\n    printf '%s\\n' 'Signed in. Opening Claude Code with this xDev AI profile.'\n    if [ -n \"$XDEV_AI_CLAUDE_QUOTA_SETTINGS\" ]; then\n      exec \"$XDEV_AI_CLI_PATH\" --settings \"$XDEV_AI_CLAUDE_QUOTA_SETTINGS\"\n    fi\n    exec \"$XDEV_AI_CLI_PATH\"\n  fi\n  printf '%s\\n' 'Claude Code did not confirm sign-in for this profile.'\nelse\n  printf '\\nClaude Code sign-in exited with status %s. See the error above.\\n' \"$login_status\"\nfi\nprintf '%s\\n' 'Retry with: \"$XDEV_AI_CLI_PATH\" auth login --claudeai' 'Check status with: \"$XDEV_AI_CLI_PATH\" auth status --text'\nexec /bin/sh -i\n"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_SLOT": "<UUID>",
+      "XDEV_AI_CLAUDE_QUOTA_SETTINGS": "<ROOT>/media/claude-quota-settings.json",
+      "XDEV_AI_CLI_PATH": "<TMP>/bin/claude"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "claude signIn, capture off": {
+    "name": "Claude Code · Sign in · Work",
+    "shellPath": "/bin/sh",
+    "shellArgs": [
+      "-c",
+      "\nprintf '%s\\n' 'Open the login URL printed below in your browser. Return to this terminal and paste the code if prompted.'\n\"$XDEV_AI_CLI_PATH\" auth login --claudeai\nlogin_status=$?\nif [ \"$login_status\" -eq 0 ]; then\n  if \"$XDEV_AI_CLI_PATH\" auth status --text >/dev/null 2>&1; then\n    printf '%s\\n' 'Signed in. Opening Claude Code with this xDev AI profile.'\n    if [ -n \"$XDEV_AI_CLAUDE_QUOTA_SETTINGS\" ]; then\n      exec \"$XDEV_AI_CLI_PATH\" --settings \"$XDEV_AI_CLAUDE_QUOTA_SETTINGS\"\n    fi\n    exec \"$XDEV_AI_CLI_PATH\"\n  fi\n  printf '%s\\n' 'Claude Code did not confirm sign-in for this profile.'\nelse\n  printf '\\nClaude Code sign-in exited with status %s. See the error above.\\n' \"$login_status\"\nfi\nprintf '%s\\n' 'Retry with: \"$XDEV_AI_CLI_PATH\" auth login --claudeai' 'Check status with: \"$XDEV_AI_CLI_PATH\" auth status --text'\nexec /bin/sh -i\n"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_CLI_PATH": "<TMP>/bin/claude"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "claude signIn, remote": {
+    "name": "Claude Code · Sign in · Work",
+    "shellPath": "/bin/sh",
+    "shellArgs": [
+      "-c",
+      "\nprintf '%s\\n' 'Open the login URL printed below in your browser. Return to this terminal and paste the code if prompted.'\n\"$XDEV_AI_CLI_PATH\" auth login --claudeai\nlogin_status=$?\nif [ \"$login_status\" -eq 0 ]; then\n  if \"$XDEV_AI_CLI_PATH\" auth status --text >/dev/null 2>&1; then\n    printf '%s\\n' 'Signed in. Opening Claude Code with this xDev AI profile.'\n    if [ -n \"$XDEV_AI_CLAUDE_QUOTA_SETTINGS\" ]; then\n      exec \"$XDEV_AI_CLI_PATH\" --settings \"$XDEV_AI_CLAUDE_QUOTA_SETTINGS\"\n    fi\n    exec \"$XDEV_AI_CLI_PATH\"\n  fi\n  printf '%s\\n' 'Claude Code did not confirm sign-in for this profile.'\nelse\n  printf '\\nClaude Code sign-in exited with status %s. See the error above.\\n' \"$login_status\"\nfi\nprintf '%s\\n' 'Retry with: \"$XDEV_AI_CLI_PATH\" auth login --claudeai' 'Check status with: \"$XDEV_AI_CLI_PATH\" auth status --text'\nexec /bin/sh -i\n"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_SLOT": "<UUID>",
+      "XDEV_AI_CLAUDE_QUOTA_SETTINGS": "<ROOT>/media/claude-quota-settings.json",
+      "XDEV_AI_CLI_PATH": "<TMP>/bin/claude"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "claude open, restore off": {
+    "name": "Claude Code · Work",
+    "shellPath": "<TMP>/bin/claude",
+    "shellArgs": [
+      "--settings",
+      "<ROOT>/media/claude-quota-settings.json"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_SLOT": "<UUID>"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "claude open, no folder": {
+    "name": "Claude Code · Work",
+    "shellPath": "<TMP>/bin/claude",
+    "shellArgs": [
+      "--settings",
+      "<ROOT>/media/claude-quota-settings.json",
+      "--session-id",
+      "<UUID>"
+    ],
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_SLOT": "<UUID>",
+      "XDEV_AI_TERMINAL_ID": "<UUID>"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "claude open, mcp env": {
+    "name": "Claude Code · Work",
+    "shellPath": "<TMP>/bin/claude",
+    "shellArgs": [
+      "--settings",
+      "<ROOT>/media/claude-quota-settings.json",
+      "--session-id",
+      "<UUID>"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_MCP_URL": "http://127.0.0.1:1/mcp",
+      "XDEV_AI_MCP_TOKEN": "token",
+      "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_SLOT": "<UUID>",
+      "XDEV_AI_TERMINAL_ID": "<UUID>"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "claude open, win32 exe": {
+    "name": "Claude Code · Work",
+    "shellPath": "<TMP>/bin/claude.exe",
+    "shellArgs": [
+      "--settings",
+      "<ROOT>/media/claude-quota-settings.json",
+      "--session-id",
+      "<UUID>"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_SLOT": "<UUID>",
+      "XDEV_AI_TERMINAL_ID": "<UUID>"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "claude open, win32 cmd": {
+    "name": "Claude Code · Work",
+    "shellPath": "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+    "shellArgs": [
+      "-NoLogo",
+      "-NoProfile",
+      "-Command",
+      "& $env:XDEV_AI_CLI_PATH '--settings' '<ROOT>/media/claude-quota-settings.json' '--session-id' '<UUID>'; exit $LASTEXITCODE"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_SLOT": "<UUID>",
+      "XDEV_AI_TERMINAL_ID": "<UUID>",
+      "XDEV_AI_CLI_PATH": "<TMP>/bin/claude.cmd"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "claude open, win32 cmd, capture off": {
+    "name": "Claude Code · Work",
+    "shellPath": "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+    "shellArgs": [
+      "-NoLogo",
+      "-NoProfile",
+      "-Command",
+      "& $env:XDEV_AI_CLI_PATH '--session-id' '<UUID>'; exit $LASTEXITCODE"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_TERMINAL_ID": "<UUID>",
+      "XDEV_AI_CLI_PATH": "<TMP>/bin/claude.cmd"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "claude bypass, win32 cmd": {
+    "name": "Claude Code · Bypass · Work",
+    "shellPath": "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+    "shellArgs": [
+      "-NoLogo",
+      "-NoProfile",
+      "-Command",
+      "& $env:XDEV_AI_CLI_PATH '--dangerously-skip-permissions' '--settings' '<ROOT>/media/claude-quota-settings.json' '--session-id' '<UUID>'; exit $LASTEXITCODE"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_SLOT": "<UUID>",
+      "XDEV_AI_TERMINAL_ID": "<UUID>",
+      "XDEV_AI_CLI_PATH": "<TMP>/bin/claude.cmd"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "claude signIn, win32 cmd": {
+    "name": "Claude Code · Sign in · Work",
+    "shellPath": "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+    "shellArgs": [
+      "-NoLogo",
+      "-NoProfile",
+      "-Command",
+      "& $env:XDEV_AI_CLI_PATH 'auth' 'login' '--claudeai'; exit $LASTEXITCODE"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_CLI_PATH": "<TMP>/bin/claude.cmd"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "claude open, darwin": {
+    "name": "Claude Code · Work",
+    "shellPath": "<TMP>/bin/claude",
+    "shellArgs": [
+      "--settings",
+      "<ROOT>/media/claude-quota-settings.json",
+      "--session-id",
+      "<UUID>"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_SLOT": "<UUID>",
+      "XDEV_AI_TERMINAL_ID": "<UUID>"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "claude open, linux, cmd file": {
+    "name": "Claude Code · Work",
+    "shellPath": "<TMP>/bin/claude.cmd",
+    "shellArgs": [
+      "--settings",
+      "<ROOT>/media/claude-quota-settings.json",
+      "--session-id",
+      "<UUID>"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_SLOT": "<UUID>",
+      "XDEV_AI_TERMINAL_ID": "<UUID>"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "claude extra": {
+    "name": "Review",
+    "shellPath": "<TMP>/bin/claude",
+    "shellArgs": [
+      "--settings",
+      "<ROOT>/media/claude-quota-settings.json",
+      "--remote-control",
+      "x y"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_SLOT": "<UUID>"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "claude extra, settings": {
+    "name": "Review",
+    "shellPath": "<TMP>/bin/claude",
+    "shellArgs": [
+      "--settings",
+      "<TMP>/global/launch-settings/<HASH>-capture.json",
+      "--print"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_SLOT": "<UUID>"
+    },
+    "isTransient": true,
+    "launchSettings": [
+      {
+        "name": "<HASH>-capture.json",
+        "content": {
+          "statusLine": {
+            "type": "command",
+            "command": "d=\"$CLAUDE_CONFIG_DIR\"; if read -r t 2>/dev/null < \"$d/.xdev-quota.stamp\" && read -r x 2>/dev/null < \"$d/.xdev-quota.txt\" && [ -n \"$x\" ] && printf -v n '%(%s)T' -1 && [[ $t =~ ^[0-9]{1,10}$ ]] && [ \"$t\" -gt \"$((n - 30))\" ] && [ \"$t\" -le \"$n\" ]; then printf %s \"$x\"; else node -e \"require(process.env.XDEV_AI_QUOTA_HOOK)\"; fi"
+          },
+          "permissions": {
+            "ask": [
+              "Bash"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "claude extra, settings, capture off": {
+    "name": "Review",
+    "shellPath": "<TMP>/bin/claude",
+    "shellArgs": [
+      "--settings",
+      "<TMP>/global/launch-settings/<HASH>-plain.json"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null
+    },
+    "isTransient": true,
+    "launchSettings": [
+      {
+        "name": "<HASH>-plain.json",
+        "content": {
+          "a": 1
+        }
+      }
+    ]
+  },
+  "claude extra, settings, win32 cmd": {
+    "name": "Review",
+    "shellPath": "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+    "shellArgs": [
+      "-NoLogo",
+      "-NoProfile",
+      "-Command",
+      "& $env:XDEV_AI_CLI_PATH '--settings' '<TMP>/global/launch-settings/<HASH>-capture.json' '--print'; exit $LASTEXITCODE"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_SLOT": "<UUID>",
+      "XDEV_AI_CLI_PATH": "<TMP>/bin/claude.cmd"
+    },
+    "isTransient": true,
+    "launchSettings": [
+      {
+        "name": "<HASH>-capture.json",
+        "content": {
+          "statusLine": {
+            "type": "command",
+            "command": "d=\"$CLAUDE_CONFIG_DIR\"; if read -r t 2>/dev/null < \"$d/.xdev-quota.stamp\" && read -r x 2>/dev/null < \"$d/.xdev-quota.txt\" && [ -n \"$x\" ] && printf -v n '%(%s)T' -1 && [[ $t =~ ^[0-9]{1,10}$ ]] && [ \"$t\" -gt \"$((n - 30))\" ] && [ \"$t\" -le \"$n\" ]; then printf %s \"$x\"; else node -e \"require(process.env.XDEV_AI_QUOTA_HOOK)\"; fi"
+          },
+          "a": 1
+        }
+      }
+    ]
+  },
+  "claude restore": {
+    "name": "Claude Code · Work",
+    "shellPath": "<TMP>/bin/claude",
+    "shellArgs": [
+      "--settings",
+      "<ROOT>/media/claude-quota-settings.json",
+      "--session-id",
+      "<SESSION>"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_SLOT": "<UUID>",
+      "XDEV_AI_TERMINAL_ID": "<TERMINAL>"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "claude restore, saved conversation": {
+    "name": "Claude Code · Work",
+    "shellPath": "<TMP>/bin/claude",
+    "shellArgs": [
+      "--settings",
+      "<ROOT>/media/claude-quota-settings.json",
+      "--resume",
+      "<SESSION>"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_SLOT": "<UUID>",
+      "XDEV_AI_TERMINAL_ID": "<TERMINAL>"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "claude restore, bypass": {
+    "name": "Claude Code · Bypass · Work",
+    "shellPath": "<TMP>/bin/claude",
+    "shellArgs": [
+      "--dangerously-skip-permissions",
+      "--settings",
+      "<ROOT>/media/claude-quota-settings.json",
+      "--session-id",
+      "<SESSION>"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_SLOT": "<UUID>",
+      "XDEV_AI_TERMINAL_ID": "<TERMINAL>"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "claude restore, win32 cmd": {
+    "name": "Claude Code · Work",
+    "shellPath": "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+    "shellArgs": [
+      "-NoLogo",
+      "-NoProfile",
+      "-Command",
+      "& $env:XDEV_AI_CLI_PATH '--settings' '<ROOT>/media/claude-quota-settings.json' '--resume' '<SESSION>'; exit $LASTEXITCODE"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "<ACCOUNT>",
+      "ANTHROPIC_API_KEY": null,
+      "ANTHROPIC_AUTH_TOKEN": null,
+      "ANTHROPIC_BASE_URL": null,
+      "ANTHROPIC_PROFILE": null,
+      "ANTHROPIC_FEDERATION_RULE_ID": null,
+      "ANTHROPIC_ORGANIZATION_ID": null,
+      "CLAUDE_CODE_OAUTH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": null,
+      "CLAUDE_CODE_OAUTH_SCOPES": null,
+      "CLAUDE_CODE_USE_BEDROCK": null,
+      "CLAUDE_CODE_USE_VERTEX": null,
+      "CLAUDE_CODE_USE_FOUNDRY": null,
+      "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_SLOT": "<UUID>",
+      "XDEV_AI_TERMINAL_ID": "<TERMINAL>",
+      "XDEV_AI_CLI_PATH": "<TMP>/bin/claude.cmd"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "codex open": {
+    "name": "Codex · Work",
+    "shellPath": "<TMP>/bin/codex",
+    "shellArgs": [
+      "-c",
+      "cli_auth_credentials_store=file"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CODEX_HOME": "<ACCOUNT>",
+      "CODEX_API_KEY": null,
+      "CODEX_ACCESS_TOKEN": null,
+      "OPENAI_API_KEY": null,
+      "OPENAI_IDENTITY_TOKEN_FILE": null,
+      "OPENAI_BASE_URL": null,
+      "XDEV_AI_TERMINAL_ID": "<UUID>"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "codex bypass": {
+    "name": "Codex · Bypass · Work",
+    "shellPath": "<TMP>/bin/codex",
+    "shellArgs": [
+      "-c",
+      "cli_auth_credentials_store=file",
+      "--dangerously-bypass-approvals-and-sandbox"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CODEX_HOME": "<ACCOUNT>",
+      "CODEX_API_KEY": null,
+      "CODEX_ACCESS_TOKEN": null,
+      "OPENAI_API_KEY": null,
+      "OPENAI_IDENTITY_TOKEN_FILE": null,
+      "OPENAI_BASE_URL": null,
+      "XDEV_AI_TERMINAL_ID": "<UUID>"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "codex signIn": {
+    "name": "Codex · Sign in · Work",
+    "shellPath": "<TMP>/bin/codex",
+    "shellArgs": [
+      "-c",
+      "cli_auth_credentials_store=file",
+      "login"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CODEX_HOME": "<ACCOUNT>",
+      "CODEX_API_KEY": null,
+      "CODEX_ACCESS_TOKEN": null,
+      "OPENAI_API_KEY": null,
+      "OPENAI_IDENTITY_TOKEN_FILE": null,
+      "OPENAI_BASE_URL": null
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "codex signIn, remote": {
+    "name": "Codex · Sign in · Work",
+    "shellPath": "<TMP>/bin/codex",
+    "shellArgs": [
+      "-c",
+      "cli_auth_credentials_store=file",
+      "login",
+      "--device-auth"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CODEX_HOME": "<ACCOUNT>",
+      "CODEX_API_KEY": null,
+      "CODEX_ACCESS_TOKEN": null,
+      "OPENAI_API_KEY": null,
+      "OPENAI_IDENTITY_TOKEN_FILE": null,
+      "OPENAI_BASE_URL": null
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "codex open, win32 cmd": {
+    "name": "Codex · Work",
+    "shellPath": "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+    "shellArgs": [
+      "-NoLogo",
+      "-NoProfile",
+      "-Command",
+      "& $env:XDEV_AI_CLI_PATH '-c' 'cli_auth_credentials_store=file'; exit $LASTEXITCODE"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CODEX_HOME": "<ACCOUNT>",
+      "CODEX_API_KEY": null,
+      "CODEX_ACCESS_TOKEN": null,
+      "OPENAI_API_KEY": null,
+      "OPENAI_IDENTITY_TOKEN_FILE": null,
+      "OPENAI_BASE_URL": null,
+      "XDEV_AI_TERMINAL_ID": "<UUID>",
+      "XDEV_AI_CLI_PATH": "<TMP>/bin/codex.cmd"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "codex restore, no sessions": {
+    "name": "Codex · Work",
+    "shellPath": "<TMP>/bin/codex",
+    "shellArgs": [
+      "-c",
+      "cli_auth_credentials_store=file"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CODEX_HOME": "<ACCOUNT>",
+      "CODEX_API_KEY": null,
+      "CODEX_ACCESS_TOKEN": null,
+      "OPENAI_API_KEY": null,
+      "OPENAI_IDENTITY_TOKEN_FILE": null,
+      "OPENAI_BASE_URL": null,
+      "XDEV_AI_TERMINAL_ID": "<TERMINAL>"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "codex restore, sessions": {
+    "name": "Codex · Work",
+    "shellPath": "<TMP>/bin/codex",
+    "shellArgs": [
+      "-c",
+      "cli_auth_credentials_store=file",
+      "resume",
+      "--last"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CODEX_HOME": "<ACCOUNT>",
+      "CODEX_API_KEY": null,
+      "CODEX_ACCESS_TOKEN": null,
+      "OPENAI_API_KEY": null,
+      "OPENAI_IDENTITY_TOKEN_FILE": null,
+      "OPENAI_BASE_URL": null,
+      "XDEV_AI_TERMINAL_ID": "<TERMINAL>"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "codex extra": {
+    "name": "Run",
+    "shellPath": "<TMP>/bin/codex",
+    "shellArgs": [
+      "-c",
+      "cli_auth_credentials_store=file",
+      "exec",
+      "hi"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "CODEX_HOME": "<ACCOUNT>",
+      "CODEX_API_KEY": null,
+      "CODEX_ACCESS_TOKEN": null,
+      "OPENAI_API_KEY": null,
+      "OPENAI_IDENTITY_TOKEN_FILE": null,
+      "OPENAI_BASE_URL": null
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "gemini open": {
+    "name": "Gemini CLI · Work",
+    "shellPath": "<TMP>/bin/gemini",
+    "shellArgs": [],
+    "cwd": "<WORK>",
+    "env": {
+      "GEMINI_CLI_HOME": "<ACCOUNT>",
+      "GEMINI_FORCE_FILE_STORAGE": "true",
+      "GEMINI_API_KEY": null,
+      "GOOGLE_API_KEY": null,
+      "GOOGLE_APPLICATION_CREDENTIALS": null,
+      "GOOGLE_GENAI_USE_VERTEXAI": null,
+      "GOOGLE_GENAI_USE_GCA": null,
+      "XDEV_AI_TERMINAL_ID": "<UUID>"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "gemini bypass": {
+    "name": "Gemini CLI · Bypass · Work",
+    "shellPath": "<TMP>/bin/gemini",
+    "shellArgs": [
+      "--approval-mode=yolo"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "GEMINI_CLI_HOME": "<ACCOUNT>",
+      "GEMINI_FORCE_FILE_STORAGE": "true",
+      "GEMINI_API_KEY": null,
+      "GOOGLE_API_KEY": null,
+      "GOOGLE_APPLICATION_CREDENTIALS": null,
+      "GOOGLE_GENAI_USE_VERTEXAI": null,
+      "GOOGLE_GENAI_USE_GCA": null,
+      "XDEV_AI_TERMINAL_ID": "<UUID>"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "gemini signIn": {
+    "name": "Gemini CLI · Sign in · Work",
+    "shellPath": "<TMP>/bin/gemini",
+    "shellArgs": [],
+    "cwd": "<WORK>",
+    "env": {
+      "GEMINI_CLI_HOME": "<ACCOUNT>",
+      "GEMINI_FORCE_FILE_STORAGE": "true",
+      "GEMINI_API_KEY": null,
+      "GOOGLE_API_KEY": null,
+      "GOOGLE_APPLICATION_CREDENTIALS": null,
+      "GOOGLE_GENAI_USE_VERTEXAI": null,
+      "GOOGLE_GENAI_USE_GCA": null
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "gemini restore": {
+    "name": "Gemini CLI · Work",
+    "shellPath": "<TMP>/bin/gemini",
+    "shellArgs": [],
+    "cwd": "<WORK>",
+    "env": {
+      "GEMINI_CLI_HOME": "<ACCOUNT>",
+      "GEMINI_FORCE_FILE_STORAGE": "true",
+      "GEMINI_API_KEY": null,
+      "GOOGLE_API_KEY": null,
+      "GOOGLE_APPLICATION_CREDENTIALS": null,
+      "GOOGLE_GENAI_USE_VERTEXAI": null,
+      "GOOGLE_GENAI_USE_GCA": null,
+      "XDEV_AI_TERMINAL_ID": "<TERMINAL>"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  },
+  "gemini open, win32 cmd": {
+    "name": "Gemini CLI · Work",
+    "shellPath": "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+    "shellArgs": [
+      "-NoLogo",
+      "-NoProfile",
+      "-Command",
+      "& $env:XDEV_AI_CLI_PATH ; exit $LASTEXITCODE"
+    ],
+    "cwd": "<WORK>",
+    "env": {
+      "GEMINI_CLI_HOME": "<ACCOUNT>",
+      "GEMINI_FORCE_FILE_STORAGE": "true",
+      "GEMINI_API_KEY": null,
+      "GOOGLE_API_KEY": null,
+      "GOOGLE_APPLICATION_CREDENTIALS": null,
+      "GOOGLE_GENAI_USE_VERTEXAI": null,
+      "GOOGLE_GENAI_USE_GCA": null,
+      "XDEV_AI_TERMINAL_ID": "<UUID>",
+      "XDEV_AI_CLI_PATH": "<TMP>/bin/gemini.cmd"
+    },
+    "isTransient": true,
+    "launchSettings": []
+  }
+}
