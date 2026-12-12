@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { basename, dirname } from 'node:path';
-import type { Memento } from 'vscode';
+import type { Memento } from './host-types';
 
 /** A short, stable id for a workspace, used to keep its Squad state apart from other workspaces. */
 export function workspaceKey(identity: string): string {

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import type { Memento } from 'vscode';
+import type { Memento } from './host-types';
 import { Accounts, type Account } from './accounts';
 import { chat } from './core';
 import type { HolderState } from './git-bash-holder';

@@ -5,13 +5,13 @@ import { dirname, extname, join } from 'node:path';
 import * as vscode from 'vscode';
 import { exportAccounts, importAccounts, readAccountFile, validPassphrase } from './account-transfer';
 import { transferTermsNote } from './terms';
-import { canCaptureClaudeQuota, claudeQuotaFile, type AccountUsage, type UsageWindow } from './account-usage';
+import { canCaptureClaudeQuota, claudeQuotaFile, highestUse, planLabel, type AccountUsage, type UsageWindow } from './account-usage';
 import { claudeLoginScript } from './claude-login';
 import {
   findTerminalExecutable, normalizeNote, normalizeTags, terminalArguments, terminalFolderChoices, terminalProfileEnv, terminalProfileId, terminalProviderIds, terminalProviders,
   validTerminalProfileName, type TerminalProfile, type TerminalProfiles, type TerminalProvider
 } from './terminal-profiles';
-import { highestUse, planLabel, registerUsageStatus, type UsageStatus } from './usage-status';
+import { registerUsageStatus, type UsageStatus } from './usage-status';
 import type { AuditLog } from './audit';
 import { mcpControl } from './mcp-control';
 import { powershellArguments } from './powershell';

@@ -7,7 +7,7 @@ import { chatPromptLimit, poolModes, workerProviders, type PoolMode } from './sq
 import { commandBlock } from './squad-services';
 import { folderLines, listShownWhole, servicesShownWhole, settingAgreementSentence, settingKind } from './command-agreement';
 import { maxNoteLength, maxTags, terminalProfileId, terminalProviderIds, type TerminalProfile, type TerminalProvider } from './terminal-profiles';
-import { highestUse } from './usage-status';
+import { highestUse } from './account-usage';
 
 /** The most of an API profile's reply that xdev_chat returns. */
 const chatReplyLimit = 32_000;

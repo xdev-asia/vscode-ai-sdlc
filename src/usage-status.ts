@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { readAccountUsage, readClaudeQuota, type AccountUsage, type UsageWindow } from './account-usage';
+import { highestUse, planLabel, readAccountUsage, readClaudeQuota, type AccountUsage, type UsageWindow } from './account-usage';
 import { terminalProfileId, terminalProviders, type TerminalProfile, type TerminalProfiles } from './terminal-profiles';
 
 const refreshCommand = 'xdevAi.refreshUsage';
@@ -20,12 +20,6 @@ function appendWindow(tip: vscode.MarkdownString, window: UsageWindow): void {
   tip.appendMarkdown(`  \n\`${'█'.repeat(filled)}${'░'.repeat(10 - filled)}\`  \n`);
 }
 
-export function planLabel(plan: string | undefined, seat?: AccountUsage['seat']): string | undefined {
-  if (!plan) return undefined;
-  const name = plan.replace(/[_-]+/g, ' ').replace(/\b\p{L}/gu, letter => letter.toUpperCase());
-  return seat ? `${name} · ${seat === 'premium' ? 'Premium' : 'Standard'} seat` : name;
-}
-
 export interface UsageStatus {
   /** Latest known plan and sign-in state for each terminal account, keyed by profile id. */
   usage(id: string): AccountUsage | undefined;
@@ -35,12 +29,6 @@ export interface UsageStatus {
 }
 
 const alertedKey = 'quotaAlerts.v1';
-
-/** Highest used share across an account's current windows, or undefined when no reading is known. */
-export function highestUse(usage: AccountUsage | undefined, now = Date.now()): number | undefined {
-  const windows = usage?.windows.filter(window => !window.resetsAt || window.resetsAt > now) ?? [];
-  return windows.length ? Math.max(...windows.map(window => window.used)) : undefined;
-}
 
 export function registerUsageStatus(
   context: vscode.ExtensionContext,

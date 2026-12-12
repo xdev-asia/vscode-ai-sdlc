@@ -219,3 +219,15 @@ export async function readAccountUsage(profile: TerminalProfile, preferred: stri
     return { windows: [], unavailable: true };
   }
 }
+
+export function planLabel(plan: string | undefined, seat?: AccountUsage['seat']): string | undefined {
+  if (!plan) return undefined;
+  const name = plan.replace(/[_-]+/g, ' ').replace(/\b\p{L}/gu, letter => letter.toUpperCase());
+  return seat ? `${name} · ${seat === 'premium' ? 'Premium' : 'Standard'} seat` : name;
+}
+
+/** Highest used share across an account's current windows, or undefined when no reading is known. */
+export function highestUse(usage: AccountUsage | undefined, now = Date.now()): number | undefined {
+  const windows = usage?.windows.filter(window => !window.resetsAt || window.resetsAt > now) ?? [];
+  return windows.length ? Math.max(...windows.map(window => window.used)) : undefined;
+}

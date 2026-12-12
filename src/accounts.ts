@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { SecretStorage } from 'vscode';
+import type { SecretStorage } from './host-types';
 import type { AccountConfig } from './core';
 
 export interface Account extends AccountConfig {
