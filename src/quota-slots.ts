@@ -110,9 +110,70 @@ export function launchSettingsName(configDir: string, capturing: boolean): strin
   return `${createHash('sha256').update(configDir).digest('hex').slice(0, 16)}-${capturing ? 'capture' : 'plain'}.json`;
 }
 
-/** Whether the tooltip says the quota reading is old: open Claude terminals of the account and a snapshot older than 10 minutes. */
-export function quotaHint(input: { openClaudeTerminals: number; observedAt: number | undefined; now: number }): boolean {
-  return input.openClaudeTerminals > 0 && input.observedAt !== undefined && input.now - input.observedAt > quotaHintMinutes * 60_000;
+/**
+ * Whether the tooltip says the quota reading is old: more Claude terminals of the account are open than the limit lets report (so some do
+ * not), the limit is a positive number (0 is the person's choice, -1 lets every terminal report), and the snapshot is older than 10 minutes.
+ */
+export function quotaHint(input: { openClaudeTerminals: number; limit: number; observedAt: number | undefined; now: number }): boolean {
+  return input.limit > 0 && input.openClaudeTerminals > input.limit
+    && input.observedAt !== undefined && input.now - input.observedAt > quotaHintMinutes * 60_000;
+}
+
+export function quotaHintText(limit: number): string {
+  return `Only the first ${limit === 1 ? 'terminal' : `${limit} terminals`} of this account read the quota, and this reading is old. `
+    + 'Open a new terminal of this account after closing those, or raise xdevAi.quotaCapture.terminalsPerAccount.';
+}
+
+/** The decision of `captureDecision`, after the project settings were looked at (the await): the slot is taken in the turn that follows it. */
+export async function reserveCapture(input: {
+  provider: string; trusted: boolean; signIn: boolean; platform: string; limit: number;
+  canCapture: () => Promise<boolean>; reserve: () => string | undefined;
+}): Promise<{ capture: boolean; slot?: string }> {
+  const canCapture = input.provider === 'claude' && input.trusted && await input.canCapture();
+  return captureDecision({ ...input, canCapture });
+}
+
+/**
+ * Runs the rest of a launch while holding a slot: a request cancelled after the reservation, and work that throws, give the slot back
+ * at once instead of after the 30 s lease. A slot that is kept is the terminal's, taken by `adopt` when it opens.
+ */
+export async function holdSlot<T>(
+  slot: string | undefined, release: (slot: string) => void, cancelled: () => boolean, work: () => Promise<T>
+): Promise<T | undefined> {
+  if (slot && cancelled()) {
+    release(slot);
+    return undefined;
+  }
+  try {
+    return await work();
+  } catch (error) {
+    if (slot) release(slot);
+    throw error;
+  }
+}
+
+/** The variables of a terminal that holds a slot. */
+export function captureEnvironment(input: { slot: string; hook: string; settingsFile: string; signIn: boolean; platform: string }): Record<string, string> {
+  return {
+    XDEV_AI_QUOTA_HOOK: input.hook,
+    [quotaSlotVariable]: input.slot,
+    ...(input.signIn && input.platform !== 'win32' ? { XDEV_AI_CLAUDE_QUOTA_SETTINGS: input.settingsFile } : {})
+  };
+}
+
+/** The slots of the open terminals (`vscode.window.terminals`), for the registry. */
+export function liveSlots(terminals: Iterable<{ creationOptions?: unknown }>): LiveTerminal[] {
+  return Array.from(terminals, terminal => slotOf(terminal.creationOptions));
+}
+
+export function terminalOpened(slots: QuotaSlots, creationOptions: unknown): void {
+  const { slot, configDir } = slotOf(creationOptions);
+  if (slot && configDir) slots.adopt(slot, configDir);
+}
+
+export function terminalClosed(slots: QuotaSlots, creationOptions: unknown): void {
+  const { slot } = slotOf(creationOptions);
+  if (slot) slots.release(slot);
 }
 
 /**

@@ -108,7 +108,7 @@ for (const [name, stamp, body, skips] of cases.filter(([name]) => !/CRLF|without
       { input: '{"rate_limits":{}}', env: box.env, encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
     if (skips) {
-      assert.equal(result.stdout.trim(), '5h 10%');
+      assert.equal(result.stdout, '5h 10%', 'no line end, like printf %s');
       assert.equal(box.started(), 0);
     } else {
       assert.equal(result.stdout.trim(), 'HOOK');
@@ -187,6 +187,7 @@ test('the hook tries a rename again when it is refused, and writes the stamp las
     'const refused = {};',
     'fs.renameSync = (from, to) => {',
     '  const name = basename(to);',
+    "  if (process.env.XDEV_TEST_STAMP && name === '.xdev-quota.stamp') throw Object.assign(new Error('EPERM'), { code: 'EPERM' });",
     "  if (process.env.XDEV_TEST_ALWAYS ? name === '.xdev-quota.txt' : (refused[name] = (refused[name] ?? 0) + 1) <= 2) throw Object.assign(new Error('EPERM'), { code: 'EPERM' });",
     '  return rename(from, to);',
     '};'
@@ -203,4 +204,7 @@ test('the hook tries a rename again when it is refused, and writes the stamp las
   const alwaysRefused = run({ XDEV_TEST_ALWAYS: '1' });
   assert.equal(alwaysRefused.result.stdout, '', 'a reading that could not be saved is not shown as saved');
   assert.deepEqual(alwaysRefused.files, ['.xdev-quota.json'], 'no stamp without its text, and no temporary file is left');
+  const stampRefused = run({ XDEV_TEST_STAMP: '1' });
+  assert.equal(stampRefused.result.stdout, '5h 10%', 'the reading was saved to the json and the text, so the status line still shows it');
+  assert.deepEqual(stampRefused.files, ['.xdev-quota.json', '.xdev-quota.txt'], 'no stamp, so the next run starts the hook again; no temporary file is left');
 });

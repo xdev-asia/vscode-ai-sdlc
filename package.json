@@ -824,7 +824,7 @@
           "markdownDescription": "On Windows, keep one idle Git Bash process (`bash.exe`) running while a trusted window is open. Git Bash can stop starting for minutes after one of its programs was ended while it started (`fatal error - add_item … errno 1`); with one of them already running, this does not happen. The process uses no processor time and ends with the window. **xDev AI: Check Setup** and `xdev_overview` show when it could not start. Set only in user settings, not by a workspace."
         },
         "xdevAi.quotaCapture.terminalsPerAccount": {
-          "type": "number",
+          "type": "integer",
           "default": 2,
           "minimum": -1,
           "scope": "application",

@@ -48,8 +48,9 @@ process.stdin.on('end', () => {
     }).join(' · ');
     write('.xdev-quota.json', JSON.stringify({ observedAt, rate_limits: windows }));
     write('.xdev-quota.txt', `${text}\n`);
-    write('.xdev-quota.stamp', `${Math.floor(observedAt / 1000)}\n`);
+    // Printed before the stamp: when the stamp cannot be written the line still shows the reading, and the next run starts the hook again.
     process.stdout.write(text);
+    write('.xdev-quota.stamp', `${Math.floor(observedAt / 1000)}\n`);
   } catch {
     for (const temporary of temporaries) {
       try { unlinkSync(temporary); } catch { /* The file may have been renamed or not written. */ }

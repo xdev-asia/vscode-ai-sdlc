@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { QuotaSlots, captureDecision, launchSettingsName, quotaHint, quotaSlotVariable, slotOf } = require('../dist/quota-slots.js');
+const { QuotaSlots, captureDecision, captureEnvironment, holdSlot, launchSettingsName, liveSlots, quotaHint, quotaHintText, quotaSlotVariable, reserveCapture, slotOf, terminalClosed, terminalOpened } = require('../dist/quota-slots.js');
 
 const account = '/profiles/claude/work';
 const other = '/profiles/claude/personal';
@@ -159,20 +159,113 @@ test('launchSettingsName differs for capturing and plain, and is stable for one 
   assert.match(plain, /^[0-9a-f]{16}-plain\.json$/);
 });
 
-test('quotaHint: open terminals and a snapshot older than 10 minutes; nothing otherwise, whoever holds the slots', () => {
+test('quotaHint: only when more terminals are open than the limit, the limit is a positive number, and the snapshot is older than 10 minutes', () => {
   const now = 10_000_000;
   const minutes = count => count * 60_000;
-  assert.equal(quotaHint({ openClaudeTerminals: 1, observedAt: now - minutes(11), now }), true);
-  assert.equal(quotaHint({ openClaudeTerminals: 1, observedAt: now - minutes(9), now }), false);
-  assert.equal(quotaHint({ openClaudeTerminals: 0, observedAt: now - minutes(11), now }), false);
-  assert.equal(quotaHint({ openClaudeTerminals: 3, observedAt: undefined, now }), false, 'no snapshot is the "Waiting for a quota sample" text, not this hint');
+  const hint = (openClaudeTerminals, limit, ageMinutes) => quotaHint({ openClaudeTerminals, limit, observedAt: now - minutes(ageMinutes), now });
+  assert.equal(hint(3, 2, 11), true);
+  assert.equal(hint(3, 2, 9), false);
+  assert.equal(hint(2, 2, 11), false, 'as many terminals as the limit: all of them report, nothing to say');
+  assert.equal(hint(1, 2, 11), false);
+  assert.equal(hint(5, 0, 11), false, 'none is the person\'s choice');
+  assert.equal(hint(5, -1, 11), false, 'every terminal reports');
+  assert.equal(hint(3, 1, 11), true);
+  assert.equal(quotaHint({ openClaudeTerminals: 3, limit: 2, observedAt: undefined, now }), false, 'no snapshot is the "Waiting for a quota sample" text, not this hint');
+});
+
+test('quotaHintText names the limit', () => {
+  assert.match(quotaHintText(2), /first 2 terminals/);
+  assert.match(quotaHintText(1), /first terminal /);
+});
+
+test('reserveCapture takes the slot after the await, in the same synchronous turn as the decision', async () => {
+  const { slots, state } = registry();
+  const order = [];
+  const decide = () => reserveCapture({
+    provider: 'claude', trusted: true, signIn: false, platform: 'linux', limit: 2,
+    canCapture: async () => { order.push('canCapture'); await Promise.resolve(); order.push('awaited'); return true; },
+    reserve: () => { order.push('reserve'); return slots.reserve(account, 2); }
+  });
+  const decisions = await Promise.all([decide(), decide(), decide()]);
+  assert.deepEqual(order.filter(step => step !== 'canCapture' && step !== 'awaited').length, 3);
+  assert.deepEqual(decisions.map(decision => decision.capture), [true, true, false]);
+  assert.equal(slots.size(account), 2);
+  assert.equal(state.counter, 2);
+});
+
+test('reserveCapture does not look at the project settings, or reserve, for what cannot capture', async () => {
+  let looked = 0;
+  let reserved = 0;
+  const base = { provider: 'claude', trusted: true, signIn: false, platform: 'linux', limit: 2, canCapture: async () => { looked++; return true; }, reserve: () => { reserved++; return 's'; } };
+  assert.equal((await reserveCapture({ ...base, provider: 'codex' })).capture, false);
+  assert.equal((await reserveCapture({ ...base, trusted: false })).capture, false);
+  assert.equal(looked, 0);
+  assert.equal((await reserveCapture({ ...base, canCapture: async () => false })).capture, false);
+  assert.equal(reserved, 0);
+});
+
+test('holdSlot releases the slot when the rest of the work throws, and returns what it made otherwise', async () => {
+  const { slots } = registry();
+  const slot = slots.reserve(account, 2);
+  await assert.rejects(holdSlot(slot, id => slots.release(id), () => false, async () => { throw new Error('disk full'); }), /disk full/);
+  assert.equal(slots.size(account), 0);
+  const kept = slots.reserve(account, 2);
+  assert.equal(await holdSlot(kept, id => slots.release(id), () => false, async () => 'terminal'), 'terminal');
+  assert.equal(slots.size(account), 1, 'a good run keeps its slot for the terminal to adopt');
+  assert.equal(await holdSlot(undefined, () => assert.fail('no slot'), () => false, async () => 'plain'), 'plain');
+});
+
+test('holdSlot releases the slot at once when the request was cancelled after the reservation, and does the work not', async () => {
+  const { slots } = registry();
+  const slot = slots.reserve(account, 2);
+  let ran = false;
+  const result = await holdSlot(slot, id => slots.release(id), () => true, async () => { ran = true; return 'terminal'; });
+  assert.equal(result, undefined);
+  assert.equal(ran, false);
+  assert.equal(slots.size(account), 0);
+});
+
+test('captureEnvironment: the hook and the slot, and the sign-in settings variable only off Windows', () => {
+  const base = { slot: 's1', hook: '/ext/media/claude-quota.cjs', settingsFile: '/ext/media/q.json' };
+  assert.deepEqual(captureEnvironment({ ...base, signIn: false, platform: 'win32' }), { XDEV_AI_QUOTA_HOOK: base.hook, [quotaSlotVariable]: 's1' });
+  assert.deepEqual(captureEnvironment({ ...base, signIn: true, platform: 'linux' }),
+    { XDEV_AI_QUOTA_HOOK: base.hook, [quotaSlotVariable]: 's1', XDEV_AI_CLAUDE_QUOTA_SETTINGS: base.settingsFile });
+  assert.equal('XDEV_AI_CLAUDE_QUOTA_SETTINGS' in captureEnvironment({ ...base, signIn: true, platform: 'win32' }), false);
+  assert.equal('XDEV_AI_CLAUDE_QUOTA_SETTINGS' in captureEnvironment({ ...base, signIn: false, platform: 'linux' }), false);
+});
+
+test('terminal events: a terminal that opens is adopted, one that closes is released, a restart rebuilds from the open ones', () => {
+  const terminals = [];
+  const state = { time: 1_000_000, counter: 0 };
+  const slots = new QuotaSlots({ now: () => state.time, live: () => liveSlots(terminals), id: () => `slot-${++state.counter}` });
+  const optionsOf = (slot, dir = account) => ({ creationOptions: { env: { [quotaSlotVariable]: slot, CLAUDE_CONFIG_DIR: dir } } });
+
+  const first = slots.reserve(account, 2);
+  state.time += 60_000;
+  const opened = optionsOf(first);
+  terminals.push(opened);
+  terminalOpened(slots, opened.creationOptions);
+  assert.equal(slots.reserve(account, 1), undefined, 'the opened terminal holds its slot past the 30 s lease');
+  terminalOpened(slots, { env: {} });
+  terminalOpened(slots, undefined);
+  assert.equal(slots.size(account), 1, 'a terminal with no slot changes nothing');
+
+  terminalClosed(slots, opened.creationOptions);
+  terminals.length = 0;
+  assert.equal(slots.size(account), 0);
+  terminalClosed(slots, { env: {} });
+
+  const restarted = new QuotaSlots({ now: () => state.time, live: () => liveSlots([optionsOf('a'), optionsOf('b'), { creationOptions: {} }]), id: () => 'new' });
+  restarted.rebuild();
+  assert.equal(restarted.size(account), 2);
+  assert.equal(restarted.reserve(account, 2), undefined);
 });
 
 test('the setting is declared with application scope and a default of 2, and a bad value reads as 2', () => {
   const { quotaCaptureLimit } = require('../dist/quota-slots.js');
   const properties = Object.assign({}, ...[].concat(require('../package.json').contributes.configuration).map(block => block.properties));
   const setting = properties['xdevAi.quotaCapture.terminalsPerAccount'];
-  assert.equal(setting.type, 'number');
+  assert.equal(setting.type, 'integer');
   assert.equal(setting.default, 2);
   assert.equal(setting.scope, 'application');
   assert.equal(setting.minimum, -1);
