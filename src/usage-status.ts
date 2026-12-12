@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { readAccountUsage, readClaudeQuota, type AccountUsage, type UsageWindow } from './account-usage';
+import { quotaCaptureLimit, quotaHint, quotaHintText, slotOf } from './quota-slots';
 import { terminalProfileId, terminalProviders, type TerminalProfile, type TerminalProfiles } from './terminal-profiles';
 
 const refreshCommand = 'xdevAi.refreshUsage';
@@ -120,6 +121,13 @@ export function registerUsageStatus(
         for (const window of windows) appendWindow(tip, window);
         if (usage?.observedAt) {
           tip.appendText(`Updated ${new Date(usage.observedAt).toLocaleString()}`);
+          tip.appendMarkdown('  \n');
+        }
+        // Only some terminals of an account report the quota (xdevAi.quotaCapture.terminalsPerAccount), so the reading can be old while the account works elsewhere.
+        const limit = quotaCaptureLimit(vscode.workspace.getConfiguration('xdevAi').get('quotaCapture.terminalsPerAccount'));
+        const open = profile.provider === 'claude' ? vscode.window.terminals.filter(terminal => slotOf(terminal.creationOptions).configDir === profile.configDir).length : 0;
+        if (quotaHint({ openClaudeTerminals: open, limit, observedAt: usage?.observedAt, now: Date.now() })) {
+          tip.appendText(quotaHintText(limit));
           tip.appendMarkdown('  \n');
         }
       } else {

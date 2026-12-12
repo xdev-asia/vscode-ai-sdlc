@@ -1,11 +1,13 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, extname, join } from 'node:path';
 import * as vscode from 'vscode';
 import { exportAccounts, importAccounts, readAccountFile, validPassphrase } from './account-transfer';
 import { transferTermsNote } from './terms';
-import { canCaptureClaudeQuota, claudeQuotaFile, type AccountUsage, type UsageWindow } from './account-usage';
+import { canCaptureClaudeQuota, clearClaudeQuota, type AccountUsage, type UsageWindow } from './account-usage';
+import { QuotaSlots, captureEnvironment, holdSlot, launchSettingsName, liveSlots, quotaCaptureLimit, quotaSettingsFile, reserveCapture, terminalClosed, terminalOpened } from './quota-slots';
+import { workerBash } from './squad-worker';
 import { claudeLoginScript } from './claude-login';
 import {
   findTerminalExecutable, normalizeNote, normalizeTags, terminalArguments, terminalFolderChoices, terminalProfileEnv, terminalProfileId, terminalProviderIds, terminalProviders,
@@ -178,6 +180,10 @@ export function registerAiTerminals(context: vscode.ExtensionContext, profiles: 
   // AI terminals are transient: VS Code does not restore them. xDev AI opens them again itself, with their sessions.
   let openTerminals = readOpenTerminals(context.workspaceState.get(openTerminalsKey));
   const pending = new Map<string, OpenTerminal>();
+  // Which terminals run the quota status line (at most xdevAi.quotaCapture.terminalsPerAccount per account in this window).
+  const quotaSlots = new QuotaSlots({ now: Date.now, live: () => liveSlots(vscode.window.terminals) });
+  // After an extension host restart the terminals, and so their slots, are still there.
+  quotaSlots.rebuild();
   const restoreEnabled = () => vscode.workspace.getConfiguration('xdevAi').get<boolean>('restoreTerminals', true);
   const saveOpenTerminals = (next: OpenTerminal[]) => {
     openTerminals = readOpenTerminals(next);
@@ -346,60 +352,71 @@ ${record.cwd ?? ''}`;
       : reopen ? (reopen.record.cwd ? { uri: vscode.Uri.parse(reopen.record.cwd, true) } : undefined)
         : await pickWorkspaceFolder('Open the AI terminal in which folder?', token);
     if (!extra && folder === null) return;
-    if (provider === 'claude' && signIn) await unlink(join(profile.configDir, claudeQuotaFile)).catch(() => undefined);
+    if (provider === 'claude' && signIn) await clearClaudeQuota(profile.configDir);
     let settingsFile: string | undefined;
-    if (provider === 'claude' && vscode.workspace.isTrusted && await canCaptureClaudeQuota(profile.configDir, folder?.uri.fsPath ?? homedir())) {
-      settingsFile = context.asAbsolutePath('media/claude-quota-settings.json');
-      env.XDEV_AI_QUOTA_HOOK = context.asAbsolutePath('media/claude-quota.cjs');
-      if (signIn && process.platform !== 'win32') env.XDEV_AI_CLAUDE_QUOTA_SETTINGS = settingsFile;
-    }
-    if (extra?.settings) {
-      // One --settings file: the quota status line, when there is one, plus what the launching feature needs.
-      const base = settingsFile ? JSON.parse(await readFile(settingsFile, 'utf8')) as Record<string, unknown> : {};
-      const file = join(context.globalStorageUri.fsPath, 'launch-settings',
-        `${createHash('sha256').update(profile.configDir).digest('hex').slice(0, 16)}.json`);
-      await mkdir(dirname(file), { recursive: true });
-      await writeFile(file, JSON.stringify({ ...base, ...extra.settings }, null, 2));
-      settingsFile = file;
-    }
-    if (!signIn && settingsFile) args.push('--settings', settingsFile);
-    if (extra) args.push(...extra.args);
-    if (!signIn && !extra && restoreEnabled()) {
-      // Remembered while the terminal is open, so the next window can open it again with its session.
-      const record: OpenTerminal = reopen?.record ?? {
-        id: randomUUID(), profileId: terminalProfileId(profile), bypass,
-        ...(folder ? { cwd: folder.uri.toString() } : {}),
-        ...(provider === 'claude' ? { sessionId: randomUUID() } : {})
-      };
-      args.push(...await sessionArguments(profile, record, Boolean(reopen), reopen?.latest));
-      env[terminalIdVariable] = record.id;
-      pending.set(record.id, record);
-    }
-    let shellPath = cli;
-    let shellArgs = args;
-    if (process.platform === 'win32' && extname(cli).toLowerCase() === '.cmd') {
-      shellPath = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-      env.XDEV_AI_CLI_PATH = cli;
-      shellArgs = ['-NoLogo', '-NoProfile', '-Command', `& $env:XDEV_AI_CLI_PATH ${powershellArguments(args)}; exit $LASTEXITCODE`];
-    }
-    if (provider === 'claude' && signIn && process.platform !== 'win32') {
-      env.XDEV_AI_CLI_PATH = cli;
-      shellPath = '/bin/sh';
-      shellArgs = ['-c', claudeLoginScript];
-    }
-    void profiles.touch(profile);
-    return {
-      provider,
-      signIn,
-      options: {
-        name: extra?.name ?? [name, signIn ? 'Sign in' : bypass ? 'Bypass' : '', profile.name].filter(Boolean).join(' · '),
-        shellPath,
-        shellArgs,
-        cwd: folder?.uri,
-        env,
-        isTransient: true
+    // A slot is reserved at once after the await inside reserveCapture, with no further await before it is taken (reopenTerminals opens in a loop).
+    const limit = quotaCaptureLimit(vscode.workspace.getConfiguration('xdevAi').get('quotaCapture.terminalsPerAccount'));
+    const capture = await reserveCapture({
+      provider, trusted: vscode.workspace.isTrusted, signIn, platform: process.platform, limit,
+      canCapture: () => canCaptureClaudeQuota(profile.configDir, folder?.uri.fsPath ?? homedir()),
+      reserve: () => quotaSlots.reserve(profile.configDir, limit)
+    });
+    // The slot goes back at once when the request was cancelled meanwhile or the rest throws; otherwise the terminal adopts it when it opens.
+    return holdSlot(capture.slot, slot => quotaSlots.release(slot), () => Boolean(token?.isCancellationRequested), async () => {
+      if (capture.capture && capture.slot) {
+        settingsFile = context.asAbsolutePath(quotaSettingsFile(process.platform, workerBash(process.env)));
+        Object.assign(env, captureEnvironment({
+          slot: capture.slot, hook: context.asAbsolutePath('media/claude-quota.cjs'), settingsFile, signIn, platform: process.platform
+        }));
       }
-    };
+      if (extra?.settings) {
+        // One --settings file: the quota status line, when there is one, plus what the launching feature needs.
+        const base = settingsFile ? JSON.parse(await readFile(settingsFile, 'utf8')) as Record<string, unknown> : {};
+        const file = join(context.globalStorageUri.fsPath, 'launch-settings',
+          launchSettingsName(profile.configDir, Boolean(settingsFile)));
+        await mkdir(dirname(file), { recursive: true });
+        await writeFile(file, JSON.stringify({ ...base, ...extra.settings }, null, 2));
+        settingsFile = file;
+      }
+      if (!signIn && settingsFile) args.push('--settings', settingsFile);
+      if (extra) args.push(...extra.args);
+      if (!signIn && !extra && restoreEnabled()) {
+        // Remembered while the terminal is open, so the next window can open it again with its session.
+        const record: OpenTerminal = reopen?.record ?? {
+          id: randomUUID(), profileId: terminalProfileId(profile), bypass,
+          ...(folder ? { cwd: folder.uri.toString() } : {}),
+          ...(provider === 'claude' ? { sessionId: randomUUID() } : {})
+        };
+        args.push(...await sessionArguments(profile, record, Boolean(reopen), reopen?.latest));
+        env[terminalIdVariable] = record.id;
+        pending.set(record.id, record);
+      }
+      let shellPath = cli;
+      let shellArgs = args;
+      if (process.platform === 'win32' && extname(cli).toLowerCase() === '.cmd') {
+        shellPath = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+        env.XDEV_AI_CLI_PATH = cli;
+        shellArgs = ['-NoLogo', '-NoProfile', '-Command', `& $env:XDEV_AI_CLI_PATH ${powershellArguments(args)}; exit $LASTEXITCODE`];
+      }
+      if (provider === 'claude' && signIn && process.platform !== 'win32') {
+        env.XDEV_AI_CLI_PATH = cli;
+        shellPath = '/bin/sh';
+        shellArgs = ['-c', claudeLoginScript];
+      }
+      void profiles.touch(profile);
+      return {
+        provider,
+        signIn,
+        options: {
+          name: extra?.name ?? [name, signIn ? 'Sign in' : bypass ? 'Bypass' : '', profile.name].filter(Boolean).join(' · '),
+          shellPath,
+          shellArgs,
+          cwd: folder?.uri,
+          env,
+          isTransient: true
+        }
+      };
+    });
   }
 
   /** Runs an action and resolves false when the user cancels. Errors are thrown to the caller. */
@@ -634,6 +651,7 @@ ${record.cwd ?? ''}`;
       if (state.focused && view.visible) accountsChanged.fire();
     }),
     vscode.window.onDidOpenTerminal(terminal => {
+      terminalOpened(quotaSlots, terminal.creationOptions);
       const id = terminalId(terminal);
       const record = id && pending.get(id);
       if (!record) return;
@@ -641,6 +659,7 @@ ${record.cwd ?? ''}`;
       saveOpenTerminals([...openTerminals.filter(candidate => candidate.id !== record.id), record]);
     }),
     vscode.window.onDidCloseTerminal(terminal => {
+      terminalClosed(quotaSlots, terminal.creationOptions);
       const id = terminalId(terminal);
       const reason = terminal.exitStatus?.reason;
       // A terminal that VS Code closes on shutdown stays remembered; one that the user or its CLI ended does not.
