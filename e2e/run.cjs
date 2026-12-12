@@ -13,6 +13,7 @@
 //                            XDEV_E2E_LOAD_MODE=<mode> runs one mode (or a list, comma-separated, to repeat or alternate),
 //                            XDEV_E2E_TERMINALS, XDEV_E2E_LOAD_SECONDS, XDEV_E2E_LOAD_EVENT_MS (mean time between simulated
 //                            messages, 1000), XDEV_E2E_LOAD_PROBES=1 (focus, refresh, Overview probes), XDEV_E2E_LOAD_CALIBRATE=1.
+//   node e2e/run.cjs workspace-key  the key the extension computes for a folder or .code-workspace file equals the daemon's (one window per case)
 //   node e2e/run.cjs restore  VS Code is quit and started again: the AI terminal opens again; one closed on purpose
 //                             does not. These windows are not under test (see restart-helper/extension.cjs).
 const { execFileSync, spawn } = require('node:child_process');
@@ -54,7 +55,9 @@ if (load && !/^[a-z0-9]+$/.test(process.env.XDEV_E2E_LOAD_MODE ?? '')) {
 // A window started from a VS Code terminal or a Claude Code session must not inherit either.
 for (const key of Object.keys(process.env)) if (/^(VSCODE_|ELECTRON_|CLAUDE|ANTHROPIC)/i.test(key)) delete process.env[key];
 
-(async () => {
+if (process.argv[2] === 'workspace-key') {
+  require('./run-workspace-key.cjs').main(root).then(() => process.exit(0), error => { console.error(String(error?.message ?? error)); process.exit(1); });
+} else (async () => {
   const work = realpathSync.native(mkdtempSync(join(tmpdir(), 'xdev-e2e-')));
   const userData = join(work, 'user-data');
   const folder = join(work, 'project');
