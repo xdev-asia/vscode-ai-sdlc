@@ -9,6 +9,7 @@ const { test } = require('node:test');
 const allowed = new Map([
   // Stay for good: the VS Code entry and adapters, and what the daemon does not port (part 2.2).
   ['extension.ts', 'stays: the VS Code entry'],
+  ['host-vscode.ts', 'stays: the VS Code adapter of the ports in host.ts'],
   ['chat-model-provider.ts', 'not ported'],
   ['squad-tools.ts', 'not ported'],
   ['xdev-participant.ts', 'not ported'],
