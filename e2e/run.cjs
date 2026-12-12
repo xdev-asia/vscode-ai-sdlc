@@ -6,6 +6,8 @@
 //   node e2e/run.cjs sdlc     an SDLC workflow from requirements to a release commit, in a fresh project
 //   node e2e/run.cjs commands what Squad workers get in a monorepo: folder commands, worktree setup, commits, checks
 //   node e2e/run.cjs views    the Project Overview, and a step watched while its worker works
+//   node e2e/run.cjs load    10 busy AI terminals for 60 s, with and without the quota status line (XDEV_E2E_TERMINALS,
+//                            XDEV_E2E_LOAD_SECONDS, XDEV_E2E_LOAD_MODE=quota|off for one of the two). Measures; it fails on nothing.
 //   node e2e/run.cjs restore  VS Code is quit and started again: the AI terminal opens again; one closed on purpose
 //                             does not. These windows are not under test (see restart-helper/extension.cjs).
 const { execFileSync, spawn } = require('node:child_process');
@@ -21,8 +23,18 @@ const sdlc = process.argv[2] === 'sdlc';
 const commands = process.argv[2] === 'commands';
 const restore = process.argv[2] === 'restore';
 const views = process.argv[2] === 'views';
+const load = process.argv[2] === 'load';
 // In these two a terminal session stays open, and each start of one is logged.
-const stays = restore || views;
+const stays = restore || views || load;
+
+// The load mode without XDEV_E2E_LOAD_MODE runs one window per mode, one after the other.
+if (load && !process.env.XDEV_E2E_LOAD_MODE) {
+  let status = 0;
+  for (const mode of ['quota', 'off']) {
+    status ||= require('node:child_process').spawnSync(process.execPath, [__filename, 'load'], { stdio: 'inherit', env: { ...process.env, XDEV_E2E_LOAD_MODE: mode } }).status ?? 1;
+  }
+  process.exit(status);
+}
 
 // A window started from a VS Code terminal or a Claude Code session must not inherit either.
 for (const key of Object.keys(process.env)) if (/^(VSCODE_|ELECTRON_|CLAUDE|ANTHROPIC)/i.test(key)) delete process.env[key];
@@ -75,9 +87,15 @@ for (const key of Object.keys(process.env)) if (/^(VSCODE_|ELECTRON_|CLAUDE|ANTH
   // Each headless run of the stand-in adds what it was given (arguments, folder, prompt) to this file.
   const workerLog = join(work, 'worker-log.jsonl');
   const terminalLog = join(work, 'terminal-log.jsonl');
+  const loadLog = join(work, 'load-log.jsonl');
+  // With the quota status line off, a statusLine in the project's own settings makes xDev AI leave its own out (canCaptureClaudeQuota).
+  if (load && process.env.XDEV_E2E_LOAD_MODE === 'off') {
+    mkdirSync(join(folder, '.claude'));
+    writeFileSync(join(folder, '.claude', 'settings.json'), JSON.stringify({ statusLine: { type: 'command', command: 'echo project' } }));
+  }
   writeFileSync(claude, windows
-    ? `@echo off\r\nset "XDEV_E2E_WORKER_LOG=${workerLog}"\r\n${stays ? `set "XDEV_E2E_TERMINAL_LOG=${terminalLog}"\r\nset "XDEV_E2E_STAY=1"\r\n` : ''}node "${fake}" %*\r\n`
-    : `#!/bin/sh\n${stays ? `export XDEV_E2E_TERMINAL_LOG='${terminalLog}' XDEV_E2E_STAY=1\n` : ''}XDEV_E2E_WORKER_LOG='${workerLog}' exec node "${fake}" "$@"\n`);
+    ? `@echo off\r\nset "XDEV_E2E_WORKER_LOG=${workerLog}"\r\n${stays ? `set "XDEV_E2E_TERMINAL_LOG=${terminalLog}"\r\nset "XDEV_E2E_STAY=1"\r\n${load ? `set "XDEV_E2E_LOAD=1"\r\nset "XDEV_E2E_LOAD_LOG=${loadLog}"\r\n` : ''}` : ''}node "${fake}" %*\r\n`
+    : `#!/bin/sh\n${stays ? `export XDEV_E2E_TERMINAL_LOG='${terminalLog}' XDEV_E2E_STAY=1${load ? ` XDEV_E2E_LOAD=1 XDEV_E2E_LOAD_LOG='${loadLog}'` : ''}\n` : ''}XDEV_E2E_WORKER_LOG='${workerLog}' exec node "${fake}" "$@"\n`);
   if (!windows) chmodSync(claude, 0o755);
   // Stands in for the GitHub CLI (fake-gh.cjs) in the SDLC suite: it serves one issue and logs the comments.
   const gh = join(work, windows ? 'gh.cmd' : 'gh');
@@ -143,12 +161,13 @@ for (const key of Object.keys(process.env)) if (/^(VSCODE_|ELECTRON_|CLAUDE|ANTH
       }
     } else await runTests({
       extensionDevelopmentPath: root,
-      extensionTestsPath: join(__dirname, busy ? 'suite-busy.cjs' : sdlc ? 'suite-sdlc.cjs' : views ? 'suite-views.cjs' : 'suite.cjs'),
+      extensionTestsPath: join(__dirname, busy ? 'suite-busy.cjs' : sdlc ? 'suite-sdlc.cjs' : views ? 'suite-views.cjs' : load ? 'suite-load.cjs' : 'suite.cjs'),
       launchArgs,
       extensionTestsEnv: {
         XDEV_E2E_ROOT: root, XDEV_E2E_ACCOUNT: terminalProfileId(profile), XDEV_E2E_WORKER_LOG: workerLog,
         ...(commands ? { XDEV_E2E_PART: 'commands' } : {}),
         ...(views ? { XDEV_E2E_TERMINAL_LOG: terminalLog } : {}),
+        ...(load ? { XDEV_E2E_TERMINAL_LOG: terminalLog, XDEV_E2E_LOAD_LOG: loadLog } : {}),
         ...(busy ? { XDEV_E2E_BUSY_PORT: String(busyPort) } : {}),
         ...(sdlc ? { XDEV_E2E_GH_LOG: ghLog, XDEV_E2E_REMOTE: remote, XDEV_E2E_WORK: work } : {})
       }

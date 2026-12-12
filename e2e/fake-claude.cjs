@@ -14,7 +14,12 @@
 // arguments to .fake-claude-remote.json in its folder, so the suite can check what the session was started with.
 // With XDEV_E2E_TERMINAL_LOG set, each interactive start adds its arguments and folder to that file, and with
 // XDEV_E2E_STAY the session stays open until its terminal closes, as a real session does.
+// With XDEV_E2E_LOAD (and XDEV_E2E_STAY) an interactive session behaves like a busy one for the load suite
+// (`node e2e/run.cjs load`): it redraws a TUI-like screen every 100 ms, and every 300 ms it runs the statusLine
+// command of its --settings file with a rate_limits JSON on standard input, as Claude Code does (its documentation:
+// updates are debounced at 300 ms). Each run adds one line to XDEV_E2E_LOAD_LOG. Without --settings it runs none.
 // `--help` prints the options xDev AI looks for.
+const { spawn } = require('node:child_process');
 const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs');
 const { basename, join } = require('node:path');
 
@@ -29,6 +34,7 @@ if (!process.argv.includes('-p')) {
   if (session && process.env.XDEV_E2E_TERMINAL_LOG) appendFileSync(process.env.XDEV_E2E_TERMINAL_LOG, `${JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd() })}\n`);
   if (session && process.env.XDEV_E2E_STAY) {
     console.log('stand-in for Claude Code, open until the terminal closes');
+    if (process.env.XDEV_E2E_LOAD) load();
     setInterval(() => undefined, 60_000);
     return;
   }
@@ -41,6 +47,38 @@ if (!process.argv.includes('-p')) {
   }
   console.log('stand-in for Claude Code');
   process.exit(0);
+}
+
+function load() {
+  let command;
+  try {
+    const file = process.argv[process.argv.indexOf('--settings') + 1];
+    if (process.argv.includes('--settings')) command = JSON.parse(readFileSync(file, 'utf8')).statusLine?.command;
+  } catch {
+    // No readable settings: no status line.
+  }
+  // Claude Code on Windows runs the status line with Git Bash.
+  const bash = process.platform === 'win32'
+    ? [process.env.CLAUDE_CODE_GIT_BASH_PATH, 'C:\\Program Files\\Git\\bin\\bash.exe'].find(path => path && existsSync(path))
+    : '/bin/sh';
+  const rateLimits = () => JSON.stringify({ rate_limits: { five_hour: { used_percentage: Math.random() * 90, resets_at: Math.floor(Date.now() / 1000) + 3_600 }, seven_day: { used_percentage: 20, resets_at: Math.floor(Date.now() / 1000) + 86_400 } } });
+  let frame = 0;
+  setInterval(() => {
+    frame++;
+    let screen = '\x1b[H';
+    for (let row = 0; row < 40; row++) screen += `\x1b[${31 + ((row + frame) % 6)}m${`frame ${frame} row ${row} `.padEnd(60, '.')}\x1b[0m ${Math.random().toString(36).slice(2, 40)}\x1b[K\n`;
+    process.stdout.write(screen);
+  }, 100);
+  if (!command || !bash) return;
+  setInterval(() => {
+    const started = Date.now();
+    const child = spawn(bash, ['-c', command], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+    const done = outcome => appendFileSync(process.env.XDEV_E2E_LOAD_LOG, `${JSON.stringify({ at: started, ms: Date.now() - started, outcome })}\n`);
+    child.once('exit', code => done(code));
+    child.once('error', () => done('error'));
+    child.stdin.on('error', () => undefined);
+    child.stdin.end(rateLimits());
+  }, 300);
 }
 
 let input = '';
