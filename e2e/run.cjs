@@ -33,6 +33,7 @@ const stays = restore || views || load;
 // The load mode runs one window per mode, one after the other; the modes come from XDEV_E2E_LOAD_MODE (comma-separated).
 if (load && !/^[a-z0-9]+$/.test(process.env.XDEV_E2E_LOAD_MODE ?? '')) {
   let status = 0;
+  // `status ||=` keeps the first failure and skips the modes after it: a failed mode stops the list.
   for (const mode of (process.env.XDEV_E2E_LOAD_MODE ?? 'quota,off,precheck,cap2,both').split(',')) {
     status ||= require('node:child_process').spawnSync(process.execPath, [__filename, 'load'], { stdio: 'inherit', env: { ...process.env, XDEV_E2E_LOAD_MODE: mode } }).status ?? 1;
   }

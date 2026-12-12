@@ -60,13 +60,17 @@ function load() {
   } catch {
     // No readable settings: no status line.
   }
-  // The pre-check of the proposed fix, in the harness only. It uses shell built-ins only (no find, no cat): while the stamp file
-  // (the seconds of the last run, written by the proposed hook) is under 30 s old, it prints the text of the last run and does not start node.
-  // The stand-in writes the stamp and the text after a run that ended well, as the proposed hook would.
+  // Every run of node is counted: the shell appends a line to the load log just before it starts node (a built-in, no extra process).
+  const count = 'printf \'{"event":"node","at":%(%s)T000}\\n\' -1 >> "$XDEV_E2E_LOAD_LOG"; ';
+  // The pre-check of the proposed fix, in the harness only. It uses bash built-ins only: it prints the text of the last run and does not start
+  // node while the stamp (the seconds of that run) is a number of at most 10 digits, not in the future, and under 30 s old, and the text file
+  // can be read; any other stamp starts node. After node, the text is written first and the stamp
+  // second, as the proposed hook would (here from the shell, since the real hook is not changed in this branch). A skipped run writes nothing.
   const precheck = /precheck|both/.test(mode);
   if (command && precheck) {
-    command = 'd="$CLAUDE_CONFIG_DIR"; if read -r t 2>/dev/null < "$d/.xdev-quota.stamp" && printf -v n \'%(%s)T\' -1 && [ $((n - t)) -lt 30 ]; then read -r x 2>/dev/null < "$d/.xdev-quota.txt"; printf %s "$x"; else ' + command + '; fi';
-  }
+    command = 'd="$CLAUDE_CONFIG_DIR"; if read -r t 2>/dev/null < "$d/.xdev-quota.stamp" && read -r x 2>/dev/null < "$d/.xdev-quota.txt" && printf -v n \'%(%s)T\' -1 && [[ $t =~ ^[0-9]{1,10}$ ]] && [ "$t" -gt "$((n - 30))" ] && [ "$t" -le "$n" ]; then printf %s "$x"; else '
+      + count + command + '; printf \'5h 10%%\\n\' > "$d/.xdev-quota.txt"; printf \'%(%s)T\\n\' -1 > "$d/.xdev-quota.stamp"; fi';
+  } else if (command) command = count + command;
   // The proposed limit, in the harness only: the first two sessions to start run the status line, the others do not.
   if (command && /cap2|both/.test(mode)) {
     const starts = existsSync(process.env.XDEV_E2E_TERMINAL_LOG) ? readFileSync(process.env.XDEV_E2E_TERMINAL_LOG, 'utf8').split('\n').filter(Boolean).length : 1;
@@ -98,24 +102,19 @@ function load() {
       running.kill();
     }
     const started = Date.now();
-    const child = spawn(bash, ['-c', command], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+    const child = spawn(bash, ['-c', command], { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true });
     running = child;
+    // The Git Bash start fault of the holder spec (docs/specs/2026-12-10-git-bash-holder-design.md) prints add_item on standard error.
+    let errors = '';
+    child.stderr.on('data', chunk => { errors = `${errors}${chunk}`.slice(-2_000); });
+    let spawned;
+    child.once('spawn', () => { spawned = Date.now() - started; });
     log({ event: 'start', at: started });
     const done = outcome => {
       if (running === child) running = undefined;
-      log({ event: 'end', at: started, ms: Date.now() - started, outcome: child.cancelled ? 'cancelled' : outcome });
+      log({ event: 'end', at: started, ms: Date.now() - started, spawnMs: spawned, addItem: /add_item/.test(errors), outcome: child.cancelled ? 'cancelled' : outcome });
     };
-    child.once('exit', code => {
-      if (code === 0 && precheck && process.env.CLAUDE_CONFIG_DIR) {
-        try {
-          writeFileSync(join(process.env.CLAUDE_CONFIG_DIR, '.xdev-quota.stamp'), `${Math.floor(Date.now() / 1000)}\n`);
-          writeFileSync(join(process.env.CLAUDE_CONFIG_DIR, '.xdev-quota.txt'), '5h 10%\n');
-        } catch {
-          // The folder may be gone.
-        }
-      }
-      done(code);
-    });
+    child.once('exit', code => done(code));
     child.once('error', () => done('error'));
     child.stdin.on('error', () => undefined);
     child.stdin.end(rateLimits());

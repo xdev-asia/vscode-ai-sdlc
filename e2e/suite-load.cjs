@@ -17,6 +17,7 @@ const cpuTimes = () => os.cpus().reduce((sum, cpu) => ({
   busy: sum.busy + cpu.times.user + cpu.times.sys + cpu.times.irq, total: sum.total + cpu.times.user + cpu.times.sys + cpu.times.irq + cpu.times.idle
 }), { busy: 0, total: 0 });
 const percentile = (sorted, p) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))] : 0;
+const mean = values => values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0;
 const ms2 = value => Math.round(value / 1e4) / 100;
 
 /** The event loop delay of this extension host while `during` runs (or for `during` ms). */
@@ -42,7 +43,7 @@ function calibrate() {
   const directory = mkdtempSync(join(tmpdir(), 'xdev-load-'));
   try {
     const hook = `node -e "require(process.env.XDEV_AI_QUOTA_HOOK)"`;
-    const precheck = `d="$CLAUDE_CONFIG_DIR"; if read -r t 2>/dev/null < "$d/.xdev-quota.stamp" && printf -v n '%(%s)T' -1 && [ $((n - t)) -lt 30 ]; then read -r x 2>/dev/null < "$d/.xdev-quota.txt"; printf %s "$x"; else ${hook}; fi`;
+    const precheck = `d="$CLAUDE_CONFIG_DIR"; if read -r t 2>/dev/null < "$d/.xdev-quota.stamp" && read -r x 2>/dev/null < "$d/.xdev-quota.txt" && printf -v n '%(%s)T' -1 && [[ $t =~ ^[0-9]{1,10}$ ]] && [ "$t" -gt "$((n - 30))" ] && [ "$t" -le "$n" ]; then printf %s "$x"; else ${hook}; fi`;
     const env = { ...process.env, CLAUDE_CONFIG_DIR: directory, XDEV_AI_QUOTA_HOOK: join(process.env.XDEV_E2E_ROOT, 'media', 'claude-quota.cjs') };
     const input = JSON.stringify({ rate_limits: { five_hour: { used_percentage: 10, resets_at: 4102444800 } } });
     const stamp = join(directory, '.xdev-quota.stamp');
@@ -132,7 +133,8 @@ exports.run = async () => {
     const result = {
       mode, terminals: count, seconds, eventMs: Number(process.env.XDEV_E2E_LOAD_EVENT_MS ?? 1000),
       sessionsWithStatusLine: lines(loadLog).filter(entry => entry.event === 'session' && entry.statusLine).length,
-      statusLineStarted: started, endedOk: ended.filter(entry => entry.outcome === 0).length, endedCancelled: ended.filter(entry => entry.outcome === 'cancelled').length,
+      statusLineStarted: started, nodeStarted: events.filter(entry => entry.event === 'node').length,
+      finishedWallMsMean: Math.round(mean(ended.filter(entry => entry.outcome === 0).map(entry => entry.ms))), spawnMsMean: Math.round(mean(ended.filter(entry => entry.spawnMs !== undefined).map(entry => entry.spawnMs))), runsWithAddItemError: ended.filter(entry => entry.addItem).length, spawnNeverReported: ended.filter(entry => entry.spawnMs === undefined).length, cancelledAgeMsMean: Math.round(mean(ended.filter(entry => entry.outcome === 'cancelled').map(entry => entry.ms))), endedOk: ended.filter(entry => entry.outcome === 0).length, endedCancelled: ended.filter(entry => entry.outcome === 'cancelled').length,
       eventLoopDelayMs: host.loopDelayMs, timerLateMs: { p50: percentile(late, 0.5), p99: percentile(late, 0.99), max: late.at(-1) ?? 0 },
       extensionHostCpuMs: host.hostCpuMs, machineCpuBusyPercent: Math.round((after.busy - before.busy) / (after.total - before.total) * 1000) / 10
     };

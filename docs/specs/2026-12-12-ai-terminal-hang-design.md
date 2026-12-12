@@ -12,7 +12,7 @@ The whole VS Code window hangs when many xDev AI terminals (Claude Code) are ope
 - The large Crashpad dumps of that day came from e2e test windows (`xdev-e2e-*`), not from the user's window.
 - The workspace remembers 1 terminal, so terminal restore is not the cause.
 - The MCP HTTP server (`src/mcp-transport.ts`) is stateless and light. (In this document's own harness the MCP server is not started, so it is not in the measurements.)
-- One run of the quota status line cost about 107 ms on the user's machine.
+- One run of the quota status line cost about 107 ms on the user's machine (the lead's figure; the harness machine of this report measured 85 to 93 ms wall per run, below).
 
 ## The status line and its cadence
 
@@ -30,14 +30,15 @@ So the runs are event driven, not on a fixed rate. How many events a real busy s
 
 ## The load harness
 
-`node e2e/run.cjs load` (suite `e2e/suite-load.cjs`, stand-in `e2e/fake-claude.cjs` under `XDEV_E2E_LOAD`) opens N AI terminals through `xdevAi.openTerminal`, as the other suites do, and measures 60 s after a 5 s settling time. One VS Code window per run, modes in turn (`XDEV_E2E_LOAD_MODE=quota,off,...` repeats or alternates them).
+`node e2e/run.cjs load` (suite `e2e/suite-load.cjs`, stand-in `e2e/fake-claude.cjs` under `XDEV_E2E_LOAD`) opens N AI terminals through `xdevAi.openTerminal`, as the other suites do, and measures 60 s after a 5 s settling time. One VS Code window per run, modes in turn (`XDEV_E2E_LOAD_MODE=quota,off,...` repeats or alternates them; `status ||=` in `e2e/run.cjs` keeps the first failure and skips the modes after it).
 
 The stand-in:
 
 - redraws a 40-line coloured screen every 100 ms (the same in every mode);
 - has simulated assistant-message events at random times, on average every `XDEV_E2E_LOAD_EVENT_MS` (1000 ms by default, 400 ms for the faster runs), each uniform between 0.5 and 1.5 times the mean. This rate is an assumption: **[Unproven]**;
 - after each event, waits 300 ms (a new event restarts the wait, the documented debounce), then runs the status line command of its `--settings` file with `bash -c` (Git Bash, as Claude Code does on Windows) with a `rate_limits` JSON on standard input;
-- when a new run is due while one is still going, kills the earlier one (`child.kill()`, which ends `bash.exe`; whether its `node` child survives, and whether Claude Code ends the process tree, was not checked). That is the documented cancel.
+- when a new run is due while one is still going, kills the earlier one (`child.kill()`, which ends `bash.exe`; whether its `node` child survives, and whether Claude Code ends the process tree, was not checked). That is the documented cancel;
+- logs a line when it starts a run and another when the run ends (finished with an exit code, or cancelled), and, in every mode, a line just before node starts (the shell appends it with a built-in, no extra process), so "started" and "node started" are counted separately.
 
 Modes:
 
@@ -45,7 +46,7 @@ Modes:
 | --- | --- |
 | `quota` | As shipped: every terminal has the status line. |
 | `off` | No status line. The project folder holds its own `.claude/settings.json` `statusLine`, so `canCaptureClaudeQuota` returns false and no terminal gets `--settings`. The screen output stays. |
-| `precheck` | Fix (a), applied by the stand-in only: the command is wrapped in the pre-check below. The stand-in also writes the stamp and text files after a good run, as the changed hook would. |
+| `precheck` | Fix (a), applied by the stand-in only: the command is wrapped in the Git Bash pre-check of fix (a) (no read of standard input). The stamp and the text file are written by the shell after node, text first, **only when node ran**, as the changed hook would (the real hook is not changed in this branch; the real one writes them inside node). A skipped run writes nothing. A run that is cancelled before that point writes nothing. |
 | `cap2` | Fix (b), applied by the stand-in only: all 10 terminals still get `--settings`, but only the first 2 sessions to start run the status line. |
 | `both` | `precheck` and `cap2`. |
 
@@ -53,53 +54,62 @@ The e2e window has only xDev AI loaded; it is started with `--disable-gpu` (`e2e
 
 ### Results: 10 terminals, events every 1000 ms on average
 
-Count of runs is **started** runs (the stand-in logs a line when it spawns, and another when the run ends; runs that ended after the window are in "started" only). Ended runs are split into finished and cancelled.
+"Started" is the runs the stand-in spawned in the 60 s (logged at start). "Node started" is the runs that reached node. Wall time is the mean of the runs that finished; a cancelled run's age is how long it had been going when it was killed. The rows are in the order they were run; batch 1 and batch 2 are two runs of the matrix on the same afternoon, batch 2 with the final pre-check.
 
-| Run | Mode | Started in 60 s | Finished / cancelled | Machine CPU busy | Ext host loop delay p50 / p99 / max (ms) | Ext host CPU (ms) |
-| --- | --- | --- | --- | --- | --- | --- |
-| 1 | quota | 598 | 442 / 155 | 15.3 % | 15.58 / 22.95 / 28.84 | 172 |
-| 2 | off | 0 | none | 4.5 % | 15.59 / 24.48 / 29.93 | 250 |
-| 3 | quota | 597 | 546 / 51 | 15.3 % | 15.56 / 20.84 / 25.61 | 250 |
-| 4 | off | 0 | none | 4.8 % | 15.61 / 24.87 / 25.85 | 297 |
-| 5 | precheck | 600 | 455 / 145 | 9.8 % | 15.57 / 22.04 / 25.23 | 187 |
-| 6 | cap2 (2 of 10 sessions) | 117 | 90 / 27 | 6.6 % | 15.58 / 23.33 / 25.66 | 141 |
-| 7 | both | 119 | 91 / 28 | 5.4 % | 15.61 / 24.84 / 31.06 | 203 |
+| Batch | Mode | Started | Node started | Finished: mean wall | Cancelled: count, mean age | Machine CPU busy | Loop delay p99 / max (ms) | Ext host CPU (ms) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | quota | 585 | 563 | 120 ms | 135, 1030 ms | 16.2 % | 19.12 / 25.15 | 375 |
+| 1 | precheck, with a stdin read (dropped) | 600 | 3 | 57 ms | 147, 999 ms | 11.4 % | 20.66 / 25.46 | 188 |
+| 1 | cap2 | 116 | 116 | 107 ms | 0 | 6.8 % | 24.18 / 29.00 | 155 |
+| 1 | both, with a stdin read (dropped) | 124 | 2 | 63 ms | 27, 998 ms | 6.2 % | 24.87 / 30.93 | 157 |
+| 1 | off | 0 | 0 | none | none | 4.1 % | 23.13 / 25.72 | 141 |
+| 1 | quota | 602 | 593 | 117 ms | 156, 1008 ms | 15.4 % | 21.32 / 25.43 | 140 |
+| 1 | precheck, with a stdin read (dropped) | 592 | 9 | 63 ms | 140, 1019 ms | 8.7 % | 21.81 / 25.59 | 78 |
+| 2 | precheck | 596 | 3 | 60 ms | 129, 1051 ms | 9.6 % | 21.41 / 25.51 | 172 |
+| 2 | both | 122 | 33 | 67 ms | 30, 967 ms | 5.2 % | 24.28 / 25.72 | 141 |
+| 2 | quota | 595 | 594 | 117 ms | 146, 1074 ms | 13.9 % | 20.22 / 29.11 | 125 |
+| 2 | precheck | 591 | 154 | 61 ms | 150, 1033 ms | 10.8 % | 22.02 / 25.79 | 156 |
+
+An earlier revision of this harness (a37f156; the same model, but a pre-check that rewrote the stamp after every exit 0, and no node count) measured `quota` 598 and 597 runs at 15.3 % and 15.3 %, and `off` 4.5 % and 4.8 %. Its `precheck`, `cap2`, and `both` rows (9.8 %, 6.6 %, 5.4 %) are superseded by the rows above.
 
 ### Results: events every 400 ms on average (a busier session)
 
-| Mode | Started in 60 s | Finished / cancelled | Machine CPU busy | Ext host loop delay p50 / p99 / max (ms) | Ext host CPU (ms) |
-| --- | --- | --- | --- | --- | --- |
-| quota | 1084 | 764 / 310 | 23.6 % | 15.58 / 19.25 / 25.15 | 125 |
-| both | 229 | 173 / 54 | 6.8 % | 15.56 / 22.25 / 25.79 | 125 |
+| Batch | Mode | Started | Node started | Finished: mean wall | Cancelled: count, mean age | Machine CPU busy | Loop delay p99 / max (ms) | Ext host CPU (ms) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | quota | 1090 | 1083 | 110 ms | 312, 579 ms | 22.5 % | 19.14 / 25.95 | 187 |
+| 1 | both, with a stdin read (dropped) | 227 | 3 | 55 ms | 58, 524 ms | 5.9 % | 23.64 / 30.33 | 250 |
+| 2 | both | 221 | 2 | 56 ms | 54, 551 ms | 5.4 % | 22.89 / 25.62 | 188 |
 
-### Results: 20 terminals, events every 1000 ms
+### Results: 20 terminals, events every 1000 ms (previous revision of the harness)
 
-| Mode | Started in 60 s | Finished / cancelled | Machine CPU busy | Ext host loop delay p50 / p99 / max (ms) | Ext host CPU (ms) |
-| --- | --- | --- | --- | --- | --- |
-| quota | 1187 | 850 / 336 | 24.8 % | 15.57 / 19.60 / 26.92 | 173 |
-| off | 0 | none | 5.3 % | 15.59 / 23.17 / 25.54 | 141 |
+| Mode | Started | Machine CPU busy | Loop delay p99 / max (ms) | Ext host CPU (ms) |
+| --- | --- | --- | --- | --- |
+| quota | 1187 | 24.8 % | 19.60 / 26.92 | 173 |
+| off | 0 | 5.3 % | 23.17 / 25.54 | 141 |
 
 ### Cost of one run, by form of the command
 
-Measured in a window with nothing else running: 60 runs one after the other per form, three rounds, an idle stretch before each, the machine's busy CPU minus the idle rate, median of the rounds (`XDEV_E2E_LOAD_CALIBRATE=1`). The CPU counts every process on the machine in that time, so `bash.exe`, `node.exe`, and anything else (antivirus, console host). It is noisy: the rounds are shown.
+Measured in a window with nothing else running: 60 runs one after the other per form, three rounds, an idle stretch before each, the machine's busy CPU minus the idle rate, median of the rounds (`XDEV_E2E_LOAD_CALIBRATE=1`). The CPU counts every process on the machine in that time, so `bash.exe`, `node.exe`, and anything else (antivirus, console host). The wall time is stable; the CPU figure is not. This is the latest pass; the table and the text use it only.
 
 | Form | Wall time per run | Machine CPU per run (median; the three rounds) |
 | --- | --- | --- |
-| `bash -c true` (the shell alone) | 39 ms | 43 ms (42, 63, 43) |
-| shipped: bash + `node -e` hook | 86 ms | 107 ms (101, 107, 116) |
-| pre-check skips (bash built-ins only) | 43 ms | 57 ms (65, 57, 32) |
-| pre-check runs the hook (bash + node) | 98 ms | 75 ms (75, 138, 56) |
+| `bash -c true` (the shell alone) | 40 ms | 77 ms (24, 77, 78) |
+| shipped: bash + `node -e` hook | 85 ms | 81 ms (114, 79, 81) |
+| pre-check skips (bash built-ins only, no read of standard input) | 37 ms | 54 ms (41, 54, 57) |
+| pre-check runs the hook (bash + node) | 100 ms | 139 ms (139, 121, 162) |
 
-Earlier on the same machine, node alone cost 59 to 63 ms of processor time per hook run (PowerShell `TotalProcessorTime`, resolution about 15 ms). So node is a little over half of one run, and `bash.exe` (and the rest) the other part. The CPU split between them is **[Inference]** from the difference between rows; it was not measured per process.
+The CPU column is too noisy to rank the forms: the shell alone comes out at 77 ms and shipped at 81 ms, which cannot be right, and two earlier passes of the same measure gave shipped medians of 107 and 128 ms and skip medians of 57 and 64 ms (one round of 64 was negative, minus 174). Wall time is steady across the passes (shipped 85 to 93 ms, skip 37 to 44 ms, shell alone 39 to 42 ms, the stale form 98 to 112 ms) and is the figure to use: a skipped run costs about the shell alone, and a run of the shipped hook costs the shell plus about 45 to 50 ms for node. Node alone measured 59 to 63 ms of processor time per hook run earlier (PowerShell `TotalProcessorTime`, resolution about 15 ms). Which share of the machine CPU is `bash.exe` was not measured per process.
 
 ### What the tables show, and how far to trust it
 
-- **The status line is the load.** Same screen output in both modes; the machine goes from 4.5 to 4.8 % busy (`off`) to 15.3 % (`quota`), twice, with 598 and 597 runs. At 400 ms events it is 23.6 %, at 20 terminals 24.8 %. Per started run the machine delta is about 0.17 s of CPU (`(15.3 - 4.65) % x 16 threads x 60 s / 598`), above the 0.10 s of the calibration. The difference is not explained: **[Unproven]** (killed runs, antivirus, console host are candidates).
-- **Both fixes help, as the harness models them.** `precheck` took the machine to 9.8 %, `cap2` to 6.6 %, `both` to 5.4 % at 1000 ms events and 6.8 % at 400 ms events (against 15.3 % and 23.6 %). `precheck` does not lower the number of runs (600), only their cost; `cap2` lowers the number (117). The `precheck` row has 145 cancelled runs, against 51 in run 3; the cancelled counts of the two `quota` runs (155 and 51) differ by a factor of 3 with the same run count, so the cancelled count is not a stable figure here.
-- **Each row is one 60 s run**, except `quota` and `off`, which were run twice, in turn. The pairs agree closely on run count and machine CPU (15.3 / 15.3 %; 4.5 / 4.8 %). The other rows have no repeat.
-- **The extension host did not slow down in any mode.** The loop delay p50 is 15.6 ms and the p99 is 19 to 25 ms in every row, `off` included. The p50 of 15.6 ms is the resolution of the measure in this setup (10 ms timer on Windows), the same in the idle probe; the usual Windows timer tick is 15.625 ms **[Inference, not looked up]**.
-- **The 20-terminal extension host CPU difference of the first report (250 ms against 94 ms) was noise.** In this matrix the `off` runs have 250, 297, and 141 ms, and the `quota` runs 172, 250, 125, and 173 ms; the host CPU does not follow the mode. It is also coarse: `process.cpuUsage` moved in steps of about 15 to 125 ms here. The first report's higher `quota` figure was not repeated.
-- **An earlier version of the harness ran the status line every 300 ms without pause** (1906 runs and 36 % machine CPU at 10 terminals, 2651 runs and 83 % at 20). That was not the documented behaviour, which is event driven, debounced, and cancelling; those numbers are superseded and are not used. This is also why the machine CPU figures above are much lower.
+- **The status line is the load.** Same screen output in every mode; the machine goes from 4.1 to 4.8 % busy (`off`) to 13.9 to 16.2 % (`quota`, three runs), with 585 to 602 runs started. At 400 ms events it is 22.5 %. Per started run the machine delta is about 0.15 to 0.18 s of CPU (`(15.2 - 4.4) % x 16 threads x 60 s / 595`), against the 0.08 to 0.13 s of the calibration passes. The difference is not explained: **[Unproven]**.
+- **The pre-check lowers the cost of a run, not the number of runs.** `precheck` took the machine to 8.7 to 11.4 % (against 14 to 16 %), with the mean finished wall time down from 117 to 120 ms to 57 to 63 ms, about the shell alone. Node starts fell from about 590 to 3, 9, 154, and 3 in four runs. **The 154 is a failure of the harness model, not a fluke:** when a node run is cancelled before it writes the stamp, the next run finds no fresh stamp and starts node again; with about a quarter of the runs cancelled (below) the stamp is sometimes never refreshed for long stretches. A real hook writes the files inside node, so a kill of the shell has the same effect there if it comes before the write. That Claude Code's cancel behaves like this is **[Unproven]**; the safe reading is that the pre-check saves node on most runs but not on all.
+- **`cap2` lowers the number of runs.** 116 against about 590, and 6.8 % against 14 to 16 %; with the pre-check on top (`both`) 5.2 to 6.2 %, within 1 to 2 points of `off`; at 400 ms events 5.4 to 5.9 % against 22.5 %.
+- **The cancelled counts are not explained.** Of the started runs, 22 to 26 % ended cancelled in `quota`, `precheck`, and `both`, and none in `cap2` (116 runs, one run). The mean age at cancel is about the gap between two events (1000 ms at 1000 ms events, about 550 ms at 400 ms events), so these runs were still going when the next one was due. The runs that finished took 57 to 120 ms. Facts that bear on it: (1) in a stand-alone script with no VS Code window (`spawn` of the same `bash -c` forms, input written and closed, 60 runs per form, four forms, three input sizes), no run took over 500 ms except 5 of 60 for a `cat > /dev/null` form with 12 KB of input; (2) spawning took about 12 ms on average in the stand-in (`spawn` event), so the wait is after the start; (3) no cancelled run's standard error could be read, but none of the finished or cancelled runs that could report showed `add_item` (the Git Bash fault of the holder spec: 0 runs); (4) the share is the same for the shipped command and the pre-check, where the work is very different. **Candidate, untested: the stand-in's own event loop is blocked by its screen output to the terminal, so a run's `exit` event is delivered late and the stand-in kills a process that has already ended. [Inference]** If so, the cancelled counts say little about Claude Code, and the started counts and the machine CPU are the figures to use. The same holds for the cancel-and-no-stamp loop above.
+- **Repeats.** `quota` was run five times: 585, 602, 595, and (previous revision) 598 and 597 runs started; machine CPU 16.2, 15.4, 13.9, 15.3, and 15.3 %. `off` was run three times: 4.1, 4.5, 4.8 %. The other rows were run once or twice and the node counts of `precheck` and `both` varied (3 to 154; 2 to 33), so those two rows are not stable.
+- **The extension host did not slow down in any mode.** The loop delay p99 is 19 to 25 ms in every row, `off` included. The p50 of 15.6 ms (not in the tables) is the resolution of the measure in this setup (a 10 ms timer on Windows), the same in the idle probe; the usual Windows timer tick is 15.625 ms **[Inference, not looked up]**.
+- **The extension host CPU is noise.** `off` rows have 141 to 297 ms, `quota` rows 125 to 375 ms, with no order by mode. The 250 against 94 ms of the first report was the same noise. The measure is also coarse: `process.cpuUsage` moved in steps of about 15 to 125 ms here.
+- **An earlier version of the harness ran the status line every 300 ms without pause** (1906 runs and 36 % machine CPU at 10 terminals, 2651 runs and 83 % at 20). That was not the documented behaviour, which is event driven, debounced, and cancelling; those numbers are superseded and are not used.
 
 ### Other suspects, measured in the extension host (10 terminals, status line off, 10 s measure)
 
@@ -121,9 +131,9 @@ Each line is the loop delay of the extension host during the action, with the ho
 
 | Suspect | Verdict | Why |
 | --- | --- | --- |
-| 1. The quota status line starts many processes | Supported as a load, not shown to freeze the host | With events every second, 10 terminals start about 10 runs a second and the machine goes from 4.5 % to 15 % busy; 23 % with events every 400 ms; the cost grows with the number of busy terminals. The extension host loop was not slowed even then. |
+| 1. The quota status line starts many processes | Supported as a load, not shown to freeze the host | With events every second, 10 terminals start about 10 runs a second and the machine goes from 4 to 5 % to 14 to 16 % busy; 22.5 % with events every 400 ms; the cost grows with the number of busy terminals. The extension host loop was not slowed even then. |
 | 2. Listeners that scale with terminals or focus (`src/ai-terminal.ts`, `src/usage-status.ts`, `src/overview-command.ts`) | No sign in the probes | See the probe table. Real focus events were not tested. |
-| 3. VS Code's own rendering of many TUIs | Not tested | The `off` rows carry the same screen output with the machine at 4.5 to 5.3 % CPU; the window had no GPU, the output is not Claude Code's, and the renderer process was not measured: **[Unproven]**. |
+| 3. VS Code's own rendering of many TUIs | Not tested | The `off` rows carry the same screen output with the machine at 4.1 to 5.3 % CPU; the window had no GPU, the output is not Claude Code's, and the renderer process was not measured: **[Unproven]**. |
 | 4. Other extensions in the user's extension host (open) | Not represented | The e2e host runs only xDev AI. The user's host also runs other extensions, for example the Claude Code extension, which was not measured. The profiler named none: **[Unproven]** either way. |
 
 Plain summary: the harness shows the status line is a heavy, avoidable load on the machine that scales with busy terminals. It does not reproduce an unresponsive extension host and found no sign in xDev's listeners, so the cause of the five events is **not established**. The fixes lower a measured load; they are not proven to remove the hang.
@@ -145,69 +155,107 @@ With many AI terminals open, the quota status line costs a bounded number of pro
 
 The status line command skips `node` when the last run was recent. Most runs then cost the shell only.
 
-**The files.** `media/claude-quota.cjs` also writes two small files in `CLAUDE_CONFIG_DIR`, next to `.xdev-quota.json` and with the same temporary-file-and-rename and `0600` mode:
+**The files.** `media/claude-quota.cjs` also writes two small files in `CLAUDE_CONFIG_DIR`, next to `.xdev-quota.json`, each with the same temporary file and rename and `0600` mode as that one:
 
-- `.xdev-quota.stamp`: one line, the Unix seconds of the run (`Math.floor(observedAt / 1000)`).
-- `.xdev-quota.txt`: one line, the text the hook prints today (`5h 10% · 7d 20%`), so a skipped run still shows the quota in the status line.
+- `.xdev-quota.txt`: one line ending in a newline, the text the hook prints today (`5h 10% · 7d 20%`), so a skipped run still shows the quota in the status line.
+- `.xdev-quota.stamp`: one line ending in a newline, the Unix seconds of the run (`Math.floor(observedAt / 1000)`).
 
-A run that finds no usable `rate_limits` writes neither and prints nothing, as today.
+**Write order: `.xdev-quota.json`, then the text, then the stamp, each by its own temporary file and rename.** A fresh stamp then means the text is at least as new. A reader that finds the stamp but not the text (a sign-in removed it, or the hook ended between the two renames) runs the hook, see below. A run that finds no usable `rate_limits` writes none of them and prints nothing, as today.
 
-**Why a stamp file and not the file's modification time.** The first form measured used `find -mmin`; it was close to node's own cost (about 79 ms of machine CPU per run against 101, one measurement). Reading the stamp with bash built-ins only (`read`, `printf -v`, no `find`, no `cat`, no `$(...)`) measured 43 ms wall and about 57 ms of machine CPU, against 39 ms and 43 ms for the shell alone and 86 ms and 107 ms shipped (table above).
+**Why a stamp and not the file's modification time.** A first form used `find -mmin`; in an earlier calibration pass it came close to node's own cost, so it was dropped. The stamp is read with bash built-ins only (no `find`, no `cat`, no `$(...)`); see the cost table.
 
-**The time N = 30 s.** The quota windows are 5 hours and 7 days long (`five_hour`, `seven_day` in `media/claude-quota.cjs`); one percent of the 5-hour window is 3 minutes, so a reading up to 30 s old is under 0.2 % of the window stale. The usage status polls the files every 15 s, so a shorter N would not be seen. With N = 30 s one terminal starts `node` at most twice a minute, whatever the number of events. A longer N (60 s) saves little more: the runs cost the shell anyway. The alert at the threshold (`quotaAlertPercent`) can be at most 30 s late once Claude reports it, **[Inference]** since the run that crosses the threshold may itself be skipped.
+**The time N = 30 s.** The quota windows are 5 hours and 7 days long (`five_hour`, `seven_day` in `media/claude-quota.cjs`); one percent of the 5-hour window is 3 minutes, so a reading up to 30 s old is under 0.2 % of the window stale. The usage status polls the files every 15 s, so a shorter N would not be seen. With N = 30 s one terminal starts `node` at most twice a minute, whatever the number of events. A longer N saves little more, because the runs cost the shell anyway. The alert at `quotaAlertPercent` can be up to 30 s late once Claude reports the value **[Inference]**: the run that crosses the threshold may itself be skipped.
 
-**Git Bash form** (`media/claude-quota-settings.json`; the stamp is the seconds, the same units as `printf '%(%s)T'`):
-
-```
-d="$CLAUDE_CONFIG_DIR"; if read -r t 2>/dev/null < "$d/.xdev-quota.stamp" && printf -v n '%(%s)T' -1 && [ $((n - t)) -lt 30 ]; then read -r x 2>/dev/null < "$d/.xdev-quota.txt"; printf %s "$x"; else node -e "require(process.env.XDEV_AI_QUOTA_HOOK)"; fi
-```
-
-This is the form the harness's `precheck` mode and the calibration run. A missing, empty, or unreadable stamp makes `read` or the arithmetic fail, and the `else` branch runs the hook: the check never skips by mistake.
-
-**PowerShell form** (for when Git Bash is absent; tested here only for its logic, in `powershell -NoProfile`, with a fresh and a stale stamp, not under Claude Code):
+**Git Bash form** (the value of `statusLine.command` in `media/claude-quota-settings.json`):
 
 ```
-$d=$env:CLAUDE_CONFIG_DIR; $s="$d/.xdev-quota.stamp"; if ((Test-Path $s) -and ([long](Get-Content -TotalCount 1 $s) -gt [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()-30)) { Get-Content -TotalCount 1 "$d/.xdev-quota.txt" } else { node -e "require(process.env.XDEV_AI_QUOTA_HOOK)" }
+d="$CLAUDE_CONFIG_DIR"; if read -r t 2>/dev/null < "$d/.xdev-quota.stamp" && read -r x 2>/dev/null < "$d/.xdev-quota.txt" && printf -v n '%(%s)T' -1 && [[ $t =~ ^[0-9]{1,10}$ ]] && [ "$t" -gt "$((n - 30))" ] && [ "$t" -le "$n" ]; then printf %s "$x"; else node -e "require(process.env.XDEV_AI_QUOTA_HOOK)"; fi
 ```
 
-On this machine `powershell -NoProfile` alone takes about 146 ms wall, against 39 ms for `bash -c true`. In the PowerShell case the shell is already more than twice the cost of node, so the pre-check saves a smaller share there; this was not measured under load. cmd is not a shell the documentation names for the status line ("Git Bash ... or PowerShell"); a cmd form is not proposed: **[Unproven]** that Claude Code never uses it.
+The first form of this document used `$((n - t))`, which evaluates the stamp as arithmetic. A review reproduced in Git Bash 5.3 that a future or overflowing stamp skipped node, that `12abc` or `1 2` aborted the command with an arithmetic error (node never ran and the stamp never recovered), and that `a[$(cmd)]` ran `cmd`. That form is dropped. In this form the stamp is first checked by a regular expression (`[[ ... =~ ... ]]`, no evaluation): one to ten digits and nothing else. Only then is it compared, with `[ -gt ]` and `[ -le ]`, which see a plain decimal number, against `n - 30` and `n` (`n` comes from `printf`, not from a file). The text is read in the same `&&` chain, so a missing text file also starts the hook.
 
-**How the shell is chosen and verified.**
+Tested by hand in Git Bash on this machine (`C:\Program Files\Git\bin\bash.exe`), with `echo HOOK` in place of node, a fresh `.xdev-quota.txt` of `5h 10%`, and stdin `{"rate_limits":{}}`. The output is the text, or `HOOK` when node would start. Every case exited 0 and printed nothing on stderr:
 
-- The documented rule is "Git Bash when Git Bash is installed, or PowerShell when it is absent". xDev AI already has the Git Bash path that workers use (`workerBash(process.env)` in `src/squad-worker.ts`). The proposal: write `media/claude-quota-settings.json` (the Git Bash form, which is also right for macOS and Linux with `sh`/`bash`: `printf -v` and `%()T` are bash features; on a `sh` that is not bash the `printf -v` fails and the `else` branch runs the hook, so it is safe) and `media/claude-quota-settings-powershell.json`, and pass the second one only on Windows when `workerBash` finds no Git Bash.
-- That `workerBash` agrees with the choice Claude Code makes (for example for `CLAUDE_CODE_GIT_BASH_PATH`) is **[Unproven]**.
-- A check on a real machine, once, written into the pull request: a temporary `statusLine` command `echo "bash=$BASH_VERSION ps=$($PSVersionTable.PSVersion)"`. Git Bash prints a bash version and an empty `ps`; PowerShell prints an empty `bash` and the PowerShell version. The result tells which form the machine needs.
-- A wrong form fails soft: the command ends with an error, the status line is blank, and no quota is captured; the usage tooltip then says "Waiting for a quota sample from Claude Code".
+| Stamp file | Result | Right? |
+| --- | --- | --- |
+| now - 5 s | text | skips, as it should |
+| now | text | skips |
+| now - 27 s (inside 30 s even after 2 s of test time) | text | skips |
+| now - 33 s | HOOK | runs |
+| now - 100 s | HOOK | runs |
+| now + 1000 s (future) | HOOK | runs |
+| 23 digits (overflow) | HOOK | runs |
+| `12abc` | HOOK | runs |
+| `1 2` | HOOK | runs |
+| `a[$(echo x > INJECTED)]` | HOOK; the file `INJECTED` was not created | runs, nothing executed |
+| `abc` | HOOK | runs |
+| empty line | HOOK | runs |
+| empty file | HOOK | runs |
+| `-5` | HOOK | runs |
+| `0x10` | HOOK | runs |
+| now with a leading `0` (11 digits) | HOOK | runs |
+| now without a trailing newline | HOOK | runs (`read` returns 1 at the end of a file with no newline; the hook always writes one) |
+| no stamp file | HOOK | runs |
+| fresh stamp, no text file | HOOK | runs |
 
-**Sign-in.** A sign-in unlinks `.xdev-quota.json` (`claudeQuotaFile`, `src/ai-terminal.ts`); it must unlink the stamp and the text file too, or a stale stamp keeps the old account's text on the status line for up to 30 s.
+So, in Git Bash 5.x on this machine, for every stamp in this list the check either skips because the stamp is a number of at most ten digits within 30 s of now and not in the future, or starts the hook. The list is not a proof for every possible file content, and another shell or bash version is not covered (below). Acceptance check 8 repeats these cases.
+
+**Stdin: the skip branch does not read it (decision).** The hook reads standard input to the end today (`media/claude-quota.cjs` waits for `end`); the skip branch ends without reading it. Reading it with a bash built-in (`read -r -d '' _` before the `printf`) was measured and costs more than it is worth: `bash -c` runs of the skip branch, 60 runs per row, spawned from node with the input written and closed (median wall time; a 47-byte, a 3,027-byte, and a 12,027-byte input): without the read 36, 37, and 37 ms (the same as `bash -c true`: 36, 36, 35 ms); with the read 49, 46, and 60 ms. The built-in reads a pipe byte by byte, so the cost grows with the size of the input: about 10 to 25 ms on a skip that otherwise costs the shell only. `cat > /dev/null` is no better (52 to 53 ms, and 5 of 60 runs with the 12 KB input took over 500 ms, up to 3 s). The size of the JSON that Claude Code writes is **[Unproven]**. The risk of not reading: a writer such as Claude Code could get a write error on a pipe that closed early. **[Unproven]**: the page cited above does not say how Claude Code treats a status line that ends without reading its input. Status line commands that ignore their input (a plain `echo`) are an ordinary use **[Inference]**, so the proposal does not read it, and by-hand check 17 runs a Claude Code session with the skip branch and looks for an error. If that fails, the built-in read is the fallback, at the cost above. If Claude Code keeps standard input open until the command ends, the unchanged hook already waits for it; the harness closes standard input after writing, so it does not show this: **[Unproven]**.
+
+**JSON quoting.** The command is a value in `media/claude-quota-settings.json`, so every `"` in it becomes `\"` (18 of them); the command has no backslash and no tab. A unit test parses the JSON file and runs the parsed command (check 10). Checked here once: JSON built from the command, parsed back, and run with `bash -c` with a stand-in `node` on the `PATH` that records its start: with no stamp the stand-in ran (1 start); with a fresh stamp and text it did not (still 1 start) and the text was printed.
+
+**PowerShell form** (for when Git Bash is absent; Claude Code runs the command "through PowerShell when Git Bash is absent", page cited above):
+
+```
+$d=$env:CLAUDE_CONFIG_DIR; $n=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); $s=Get-Content -TotalCount 1 "$d/.xdev-quota.stamp" -ErrorAction SilentlyContinue; $x=Get-Content -TotalCount 1 "$d/.xdev-quota.txt" -ErrorAction SilentlyContinue; if ($s -match '^[0-9]{1,10}$' -and $null -ne $x -and [long]$s -gt ($n - 30) -and [long]$s -le $n) { $x } else { node -e "require(process.env.XDEV_AI_QUOTA_HOOK)" }
+```
+
+The stamp is matched against digits before `[long]` sees it, so a garbled stamp does not throw, and a future stamp does not skip. Tested by hand with `powershell -NoProfile -EncodedCommand` (Windows PowerShell 5.1), with `'HOOK'` in place of node: now - 5 s and now - 27 s give the text; now - 33 s, now - 100 s, now + 1000 s, 23 digits, `12abc`, `1 2`, `$(1+1)`, `abc`, an empty file, `-5`, no stamp file, and a fresh stamp with no text file give `HOOK`. All exited 0. Standard input reaches node through this form: the real hook, run through it with a piped `rate_limits` JSON, wrote `.xdev-quota.json` and printed `5h 12%`. That was run by `spawnSync` with `-EncodedCommand`, not by Claude Code: **[Unproven]** under Claude Code. `powershell -NoProfile` alone takes about 146 ms wall here, against 39 ms for `bash -c true`, so on this path the shell is more than twice the cost of node and the pre-check saves a smaller share; not measured under load. cmd is not a shell the page names for the status line; no cmd form is proposed, and that Claude Code never uses it is **[Unproven]**.
+
+**Which form, and what happens when it is the wrong one.** The documented rule is "Git Bash when Git Bash is installed, or PowerShell when it is absent". xDev AI already finds the Git Bash that workers use (`workerBash(process.env)` in `src/squad-worker.ts`). The proposal: Windows with `workerBash` finding Git Bash gets the Git Bash form; Windows without gets `media/claude-quota-settings-powershell.json`; macOS and Linux get the Git Bash form. **If `workerBash` disagrees with the shell Claude Code uses (for example because of `CLAUDE_CODE_GIT_BASH_PATH`), the command is run by the wrong shell and, in most cases, fails: the status line is blank and quota capture stops silently.** The usage tooltip then says "Waiting for a quota sample from Claude Code", which is also what it says for a new account. That `workerBash` agrees with Claude Code is **[Unproven]**. A check on a real machine, once, written into the pull request: a temporary `statusLine` command `echo "bash=$BASH_VERSION ps=$($PSVersionTable.PSVersion)"`. Git Bash prints a bash version and an empty `ps`; PowerShell prints an empty `bash` and a version.
+
+**Other shells and bash versions: [Unproven].** Only Git Bash 5.x on Windows and Windows PowerShell 5.1 were run. The form needs bash 4.2 or later for `printf -v n '%(%s)T' -1`. On macOS's system bash 3.2 `printf` does not know `%(...)T`, so the chain fails at that step and the hook runs: the pre-check does nothing there, and does no harm **[Inference, not run: no bash 3.2 was available]**. `[[ =~ ]]` is in bash 3.2. For `dash`, `zsh`, and other `sh` the same reasoning applies (`[[`, `printf -v`, or `%()T` is missing, the chain fails, the hook runs), but a shell that stops on a syntax error instead of failing a command would not run the hook. Which shell Claude Code uses on macOS and Linux is not stated on the page cited above and was not checked.
+
+**Sign-in.** A sign-in unlinks `.xdev-quota.json` (`claudeQuotaFile`, `src/ai-terminal.ts`); it must unlink the text file and the stamp too, or the old account's text stays on the status line for up to 30 s.
 
 ## Fix (b): at most 2 capturing terminals per account
 
 The setting `xdevAi.quotaCapture.terminalsPerAccount` (number, default 2; `0` = no status line for any terminal; `-1` = every terminal, as today; application scope, like `xdevAi.gitBashHolder` in the holder spec, so a workspace file cannot change it) limits how many Claude terminals of one account (`profile.configDir`) get the quota status line.
 
-**The slot.** A capturing terminal is one that gets `--settings` with the quota status line. It is marked with its own environment variable, `XDEV_AI_QUOTA_SLOT=<random id>`, set in `prepareTerminal` wherever the capture is decided. This does not depend on `terminalIdVariable`: that variable is set only when `!signIn && !extra && restoreEnabled()` (`src/ai-terminal.ts` around line 367), and `onDidCloseTerminal` returns early when `terminalId(terminal)` is empty. Terminals opened for a sign-in, with `extra` (Squad, remote review, `terminalLaunch`), or with `xdevAi.restoreTerminals` off have no terminal id but do get a slot id when they capture. They are counted and released by the slot id alone.
+**A module without VS Code.** The registry and the rules around it are in a new `src/quota-slots.ts`, which does not import `vscode`, so they run in `npm test`:
 
-**The registry.** `captureSlots: Map<configDir, Map<slotId, { reservedAt: number; terminal?: vscode.Terminal }>>`, in `registerTerminalAccounts` next to `openTerminals`.
+- `class QuotaSlots`, built with `{ now: () => number, live: () => Iterable<{ slot?: string; configDir?: string }> }`: the clock and the live terminals are passed in. In the extension, `live` maps `vscode.window.terminals` to the `XDEV_AI_QUOTA_SLOT` and `CLAUDE_CONFIG_DIR` of `terminal.creationOptions.env`. Methods: `reserve(configDir, limit): string | undefined`, `adopt(slot, configDir)` (a terminal opened), `release(slot)`, `rebuild()` (from `live`), `size(configDir)`.
+- `captureDecision({ provider, trusted, canCapture, signIn, platform, limit, reserve })`: the decision that `prepareTerminal` takes today in its `settingsFile` block, as a pure function. It returns whether the terminal gets `--settings` with the quota status line, `XDEV_AI_QUOTA_HOOK`, and `XDEV_AI_CLAUDE_QUOTA_SETTINGS`, and calls `reserve` only when a slot is needed.
+- `launchSettingsName(configDir, capturing)`: the name of the launch-settings file.
+- `quotaHint({ openClaudeTerminals, observedAt, now })`: whether the tooltip adds the hint.
 
-- **Reserve synchronously.** `prepareTerminal` has many awaits, and `reopenTerminals` opens in a loop. The reservation is one synchronous function, `reserveSlot(configDir, limit)`, called right after the `await canCaptureClaudeQuota(...)` and before any further await: it counts, compares with the limit, and adds in one step, so two interleaved calls cannot both take the last slot. The function returns the slot id or `undefined`; with `undefined` no `--settings` quota, no `XDEV_AI_QUOTA_HOOK`, no slot variable.
-- **Confirm.** `onDidOpenTerminal` reads `XDEV_AI_QUOTA_SLOT` from `terminal.creationOptions.env` and attaches the terminal to its slot.
-- **Release.** `onDidCloseTerminal` reads the same variable and deletes the slot, whatever the exit reason (a terminal that VS Code closes on shutdown matters not: the registry lives in memory).
-- **A terminal that is never created** (`provideTerminalProfile` cancelled, an error after the reservation, the user closing the profile picker): a reserved slot with no terminal after 30 s is dropped. This is done lazily in `reserveSlot`, with no timer: a slot is dropped when it has no terminal and `Date.now() - reservedAt > 30_000`. The same function also drops a confirmed slot whose terminal is no longer in `vscode.window.terminals`, so a missed close event cannot leak a slot for good.
-- `prepareTerminal` is also called from `perform` and `reopenTerminals`; both go through the same reservation.
+**The slot.** A capturing terminal is one that gets `--settings` with the quota status line. It carries its own environment variable, `XDEV_AI_QUOTA_SLOT=<random id>`, set in `prepareTerminal` where the capture is decided. This does not depend on `terminalIdVariable`: that variable is set only when `!signIn && !extra && restoreEnabled()` (`src/ai-terminal.ts` around line 367), and `onDidCloseTerminal` returns early when `terminalId(terminal)` is empty. Terminals opened for a sign-in, with `extra` (Squad, remote review), or with `xdevAi.restoreTerminals` off have no terminal id but do get a slot id when they capture. They are counted and released by the slot id alone.
 
-**The two `--settings` files.** A non-capturing terminal with `extra.settings` is built from an empty base: the existing code reads `media/claude-quota-settings.json` only `settingsFile ? ... : {}`, so with no capture the launch-settings file holds only `extra.settings`. The launch-settings file name today is the hash of `configDir` alone, shared by every terminal of the account and rewritten on each open. A non-capturing open would overwrite the file a capturing terminal was started with. Whether Claude Code reads the `--settings` file again while running is **[Unproven]**. The file name therefore gets the capture state: `<hash>-capture.json` and `<hash>-plain.json`.
+- **Reserve synchronously.** `prepareTerminal` has many awaits, and `reopenTerminals` opens in a loop. `reserve` is one synchronous call, made right after the `await canCaptureClaudeQuota(...)` and before any further await: it counts, compares with the limit, and adds in one step, so two interleaved calls cannot both take the last slot. With `undefined` the terminal gets no quota `--settings`, no `XDEV_AI_QUOTA_HOOK`, and no slot variable.
+- **Adopt.** `onDidOpenTerminal` reads `XDEV_AI_QUOTA_SLOT` and `CLAUDE_CONFIG_DIR` from `terminal.creationOptions.env` and calls `adopt`. If the slot is unknown, because the reservation was dropped after 30 s and the terminal appeared late, it is added again: the terminal exists and runs the status line, so it must be counted. The count may then be above the limit until one closes; no terminal is ended for it.
+- **Release.** `onDidCloseTerminal` reads the same variable and calls `release`, whatever the exit reason.
+- **A terminal that is never created** (`provideTerminalProfile` cancelled, an error after the reservation): a reserved slot with no terminal after 30 s is dropped, lazily inside `reserve`, with no timer. The same call also drops an adopted slot whose terminal is no longer in `live()`, so a missed close event cannot leak a slot for good.
+- **Rebuild on activation.** The registry is in memory, and an extension host restart empties it while the terminals stay open. On activation, `registerTerminalAccounts` calls `rebuild()`, which scans `vscode.window.terminals` for `XDEV_AI_QUOTA_SLOT` in `creationOptions.env`, so the limit still counts the capturing terminals that survived. That `creationOptions.env` is filled for terminals that an earlier extension host created is **[Unproven]**: `terminalId` in `src/ai-terminal.ts` relies on it for the restore path, but nothing here confirmed it across a host restart (the `restore` suite quits VS Code, which is not a host restart). If it is empty, the registry starts empty after a restart and a window can briefly hold more than the limit; the lazy cleanup converges as terminals close. Acceptance checks 4 and 20 cover it.
+- `prepareTerminal` is also called from `perform` and `reopenTerminals`; all go through the same reservation.
 
-**The non-Windows sign-in path.** On macOS and Linux a sign-in terminal runs `claudeLoginScript` (`src/claude-login.ts`), which after a good login runs `exec claude --settings "$XDEV_AI_CLAUDE_QUOTA_SETTINGS"` when that variable is set (`src/ai-terminal.ts` line 354). With the cap: the sign-in terminal reserves a slot and sets `XDEV_AI_CLAUDE_QUOTA_SETTINGS` only when `reserveSlot` gives one; otherwise it execs plain `claude`, with no status line. On Windows the sign-in terminal gets no `--settings` today (`!signIn && settingsFile`), so it takes no slot there. A sign-in terminal that never logs in holds its slot until it is closed.
+**Two launch-settings files.** A non-capturing terminal with `extra.settings` is built from an empty base: the existing code reads `media/claude-quota-settings.json` only `settingsFile ? ... : {}`, so with no capture the launch-settings file holds only `extra.settings`. The launch-settings file name today is the hash of `configDir` alone, shared by every terminal of the account and rewritten on each open. A non-capturing open would overwrite the file a capturing terminal was started with. Whether Claude Code reads the `--settings` file again while running is **[Unproven]**. The name therefore gets the capture state: `<hash>-capture.json` and `<hash>-plain.json` (`launchSettingsName`). Two capturing terminals of one account with different `extra.settings` still share `<hash>-capture.json`, and the later open overwrites the earlier one's file, as two such terminals do today; that is not changed here.
 
-**Known limit, stated plainly.** `--settings` is fixed when Claude Code starts. When both capturing terminals of an account are closed while other terminals of that account stay open, those others never capture: their status line is not there, and nothing starts it. The quota of the account then stops updating until the next terminal of that account is opened, which takes the free slot. The human reviewer accepted this limit.
+**The non-Windows sign-in path.** On macOS and Linux a sign-in terminal runs `claudeLoginScript` (`src/claude-login.ts`), which after a good login runs `exec claude --settings "$XDEV_AI_CLAUDE_QUOTA_SETTINGS"` when that variable is set (`src/ai-terminal.ts` line 354). With the cap, the sign-in terminal reserves a slot and sets `XDEV_AI_CLAUDE_QUOTA_SETTINGS` only when `reserve` gives one; otherwise it execs plain `claude`, with no status line. On Windows the sign-in terminal gets no `--settings` today (`!signIn && settingsFile`), so it takes no slot there. A sign-in terminal that never logs in holds its slot until it is closed.
 
-What the person sees then: the quota windows keep the last values, with "Updated <date and time>" (`src/usage-status.ts` `render`), and a window whose reset time has passed is dropped, after which the tooltip says "Waiting for a quota sample from Claude Code". The age is only shown as an absolute time, not as "stale".
+**Known limits, stated plainly.**
 
-Mitigation, small: when the account has open Claude terminals but no open capturing terminal and the snapshot is older than 10 minutes, the tooltip adds one line ("No open terminal of this account reports quota; open a new terminal to refresh it"). The registry gives the first condition (`captureSlots.get(configDir)?.size`); the second is `usage.observedAt`. A terminal that Claude Code ends and the user reopens (the usual way) takes the slot at once.
+1. **`--settings` is fixed when Claude Code starts.** When both capturing terminals of an account are closed while other terminals of that account stay open, those others never capture: nothing starts their status line. The quota of the account stops updating until the next terminal of that account is opened, which takes the free slot. The human reviewer accepted this.
+2. **The first two terminals hold their slots for life, busy or idle.** A busy terminal opened later captures nothing, while an idle first one holds a slot. Claude Code runs the status line on events of its own session, so an idle capturing terminal produces no reading, and the quota can be stale while the account is busy in another terminal. No way to hand a slot over is proposed, since `--settings` cannot change after the start.
+3. **The cap is per VS Code window, not per account.** Each window has its own extension host and its own registry, which does not see other windows. Three windows on the same account can run up to six capturing terminals. The load is bounded by 2 times the number of windows, not by 2.
+4. **A shared launch-settings file between capturing terminals** with different `extra.settings` (above).
+
+What the person sees when the quota is stale: the quota windows keep the last values, with "Updated <date and time>" (`src/usage-status.ts` `render`), and a window whose reset time has passed is dropped, after which the tooltip says "Waiting for a quota sample from Claude Code". The age is only shown as an absolute time, not as "stale".
+
+**The hint.** The tooltip adds one line when the account has at least one open Claude terminal and its snapshot is older than 10 minutes ("The quota was last read at <time>. It is read while one of the first terminals of this account works; open a new terminal of this account to read it again."). The condition does not look at who holds the slots, so it covers known limits 1 and 2 and a wrong shell form alike. The cost is a false hint when the open terminals are all idle and nothing is wrong; the wording says when the reading is taken, so it does not claim a fault. `quotaHint` is the pure rule; `render` in `src/usage-status.ts` takes the count of open Claude terminals of the account (`vscode.window.terminals`, matched on `CLAUDE_CONFIG_DIR`).
 
 ## Effect, as measured
 
-In the harness (10 terminals, events every second on average; the stand-in applies the fixes), machine CPU busy: 15.3 % as shipped, 9.8 % with the pre-check, 6.6 % with 2 capturing terminals, 5.4 % with both, against 4.5 to 4.8 % without the status line. With events every 400 ms: 23.6 % as shipped, 6.8 % with both (the stand-in) against about 4.7 % off. Whether this removes the hang on the user's machine is **[Unproven]**.
+In the harness (10 terminals, events every second on average; the stand-in applies the fixes), machine CPU busy: 13.9 to 16.2 % as shipped, 8.7 to 11.4 % with the pre-check, 6.8 % with 2 capturing terminals, 5.2 to 6.2 % with both, against 4.1 to 4.8 % without the status line. With events every 400 ms: 22.5 % as shipped, 5.4 to 5.9 % with both. The cap lowers the number of runs (about 600 to about 120 in 60 s); the pre-check lowers the cost of a run (mean wall time 117 to 120 ms down to 57 to 67 ms) and, in the three runs where its stamp stayed fresh, the node starts (about 590 to 2 or 3), but two runs of the model kept starting node (33 and 154 times) after node runs were cancelled before the stamp was written; see the tables. Whether this removes the hang on the user's machine is **[Unproven]**.
 
 ## Options turned down
 
@@ -218,53 +266,55 @@ In the harness (10 terminals, events every second on average; the stand-in appli
 | `refreshInterval` or another statusLine command | Claude Code runs the command on its own events; the field adds runs. |
 | Read the quota from another source than the status line | None is known to be public and stable. **[Unproven]** whether Claude Code offers one. |
 | Drop the status line on Windows | The live quota is read from it, as in the holder spec. |
-| Pre-check with `find -mmin` | Measured at about 79 ms of machine CPU per run against 101 for the shipped form (one measurement): most of the saving is lost to `find`. |
+| Pre-check with `find -mmin` | Close to node's own cost in an earlier calibration pass (not repeated); most of the saving is lost to `find`. |
+| A pre-check that computes with the stamp, `$((n - t))` | Any process of the user can change the file; arithmetic evaluation of its content executes it (review finding, reproduced), and a bad value stops node from ever running. The digits are checked first. |
 | Do nothing and wait for the cause of the unresponsive host | The load is measured and avoidable now. |
 
 ## Files and symbols to change (the later code task)
 
-- `media/claude-quota.cjs`: write `.xdev-quota.stamp` and `.xdev-quota.txt` (atomic, `0600`).
-- `media/claude-quota-settings.json`: the Git Bash form. New `media/claude-quota-settings-powershell.json`: the PowerShell form.
-- `src/account-usage.ts`: a pure `reserveSlot`-style rule (`captureAllowed(slots, limit)`) next to `canCaptureClaudeQuota`, and the stamp and text file names next to `claudeQuotaFile`.
-- `src/ai-terminal.ts`: `prepareTerminal` (the `settingsFile` block: reservation, `XDEV_AI_QUOTA_SLOT`, `XDEV_AI_CLAUDE_QUOTA_SETTINGS` only with a slot, the shell form, the two launch-settings file names), the `claudeQuotaFile` unlink on sign-in (also the stamp and text), the registry `captureSlots`, the `onDidOpenTerminal` and `onDidCloseTerminal` listeners, `reopenTerminals`.
-- `src/usage-status.ts`: the tooltip line for the known limit.
+- `media/claude-quota.cjs`: write `.xdev-quota.txt`, then `.xdev-quota.stamp` (each temp file and rename, `0600`), after `.xdev-quota.json`.
+- `media/claude-quota-settings.json`: the Git Bash form (every `"` escaped). New `media/claude-quota-settings-powershell.json`: the PowerShell form.
+- `src/quota-slots.ts` (new, no `vscode` import): `QuotaSlots` (`reserve`, `adopt`, `release`, `rebuild`, `size`), `captureDecision`, `launchSettingsName`, `quotaHint`.
+- `src/account-usage.ts`: the file names of the stamp and the text next to `claudeQuotaFile`.
+- `src/ai-terminal.ts`: `prepareTerminal` (the `settingsFile` block uses `captureDecision`; `XDEV_AI_QUOTA_SLOT`; `XDEV_AI_CLAUDE_QUOTA_SETTINGS` only with a slot; the shell form; the launch-settings file name), the unlink on sign-in (also the text file and the stamp), `registerTerminalAccounts` (build the `QuotaSlots`, call `rebuild()` on activation), the `onDidOpenTerminal` and `onDidCloseTerminal` listeners, `reopenTerminals`.
+- `src/usage-status.ts`: `render` adds the hint through `quotaHint`.
 - `package.json`: `xdevAi.quotaCapture.terminalsPerAccount`.
-- `test/*.test.cjs`: unit tests (below).
-- `e2e/suite-load.cjs`: the assertions below.
-- `CHANGELOG.md`: a line under Unreleased, for example "Claude Code terminals: the quota status line runs in at most two terminals per account (`xdevAi.quotaCapture.terminalsPerAccount`) and skips starting node when its last reading is under 30 seconds old."
+- `test/quota-slots.test.cjs`, `test/quota-precheck.test.cjs` (new), and the e2e `load` suite (below).
+- `CHANGELOG.md`: a line under Unreleased, for example "Claude Code terminals: the quota status line runs in at most two terminals per account per window (`xdevAi.quotaCapture.terminalsPerAccount`) and skips starting node when its last reading is under 30 seconds old."
 
 ## Acceptance checks
 
-Unit tests in `npm test` (no VS Code window):
+Each check says how it runs. **Unit** = `npm test`, no VS Code window, against `dist/`. **Unit + bash** and **unit + PowerShell** = also `npm test`, in a test that is skipped when the shell is missing. **e2e** = `node e2e/run.cjs load`. **By hand** = written into the pull request.
 
-1. The slot rule: with limit 2 and five reservations in a row on one account, two get a slot and three do not; two accounts do not share slots; `0` gives none; `-1` gives every one.
-2. Reservations made without an await between them (a `reopenTerminals` loop) never exceed the limit.
-3. A close releases the slot by the slot id, for a terminal with no terminal id (sign-in, `extra`, `restoreTerminals` off).
-4. A reserved slot with no terminal after 30 s is released; one younger is not; a confirmed slot whose terminal is gone from `vscode.window.terminals` is released at the next reservation.
-5. A non-capturing terminal with `extra.settings` writes a launch-settings file with no `statusLine`, under a different file name than a capturing one of the same account.
-6. The non-Windows sign-in terminal gets `XDEV_AI_CLAUDE_QUOTA_SETTINGS` only with a slot; on Windows a sign-in terminal takes no slot.
-7. The hook writes the stamp and the text file with `0600`, writes neither when there are no usable windows, and a sign-in removes both.
-8. The Git Bash command, run with `bash -c` in a temporary `CLAUDE_CONFIG_DIR`: fresh stamp prints the text and does not start node (a stand-in `node` on the `PATH` that records its start); stale, missing, empty, and non-numeric stamps run the hook. Skipped where there is no bash.
-9. The usage tooltip adds the known-limit line only when there are open terminals without a capturing one and the snapshot is older than 10 minutes.
-
-`node e2e/run.cjs load` (the later task changes the stand-in so it takes the real command and the real slot rule from the extension, instead of applying the fixes itself; these checks are for that version):
-
-10. 10 terminals, one account, default settings, events every 1000 ms, 60 s: at most 2 sessions have a status line, and at most 130 runs are started (the harness measured 117 to 119 with the fixes applied by the stand-in, and 598 as shipped).
-11. In the same run, at most 15 runs are not skipped by the pre-check (a count of `node` starts; the harness needs a counter for this), and `.xdev-quota.json` of the account is written during the run.
-12. Machine CPU busy in the same run is under 8 %, against 15.3 % shipped and 4.5 to 4.8 % without a status line on the machine of this report. This number depends on the machine; the reviewer sets it.
-13. `node e2e/run.cjs`, `views`, and `restore` are unchanged: the stand-in starts its load behaviour only under `XDEV_E2E_LOAD`. (On the machine of this report the default suite and `views` fail the MCP-client steps with "Connecting to the MCP server did not happen in 15s" with and without these changes; for `views` this was confirmed on the unchanged code of `main`, for the default suite it was not re-run there.)
-
-By hand, in the pull request:
-
-14. The shell check above (`echo "bash=$BASH_VERSION ..."`), and the quota shown in the usage tooltip after a Claude session of a few minutes.
-15. With the usual terminals open for an afternoon, the count of "Extension host ... is unresponsive" lines in `renderer.log`, against the 5 of 2026-12-11/12. One afternoon is weak evidence either way.
+1. **Unit** (`test/quota-slots.test.cjs`): with limit 2 and five `reserve` calls in a row on one account, two get a slot and three do not; two accounts do not share slots; `0` gives none; `-1` gives every one.
+2. **Unit**: `reserve` calls made with no await between them never exceed the limit.
+3. **Unit**: a close releases the slot by the slot id for a terminal that has no terminal id (sign-in, `extra`, `restoreTerminals` off). A reserved slot with no terminal after 30 s (injected clock) is released at the next `reserve`, one younger is not; an adopted slot whose terminal is gone from the injected `live()` is released at the next `reserve`. A terminal adopted after its reservation was dropped is added again.
+4. **Unit**: `rebuild()` with an injected `live()` of three terminals (two with a slot, one without) gives two slots, and a third `reserve` with limit 2 on the same account fails.
+5. **Unit**: `captureDecision` returns no quota `--settings` for an untrusted workspace, a non-Claude provider, a project `statusLine` (`canCapture` false), and `0`; on Windows a sign-in terminal takes no slot; on another platform a sign-in terminal gets `XDEV_AI_CLAUDE_QUOTA_SETTINGS` only with a slot; `-1` always gives one.
+6. **Unit**: `launchSettingsName` gives different names for capturing and plain, and the same name for the same account and state.
+7. **Unit**: `quotaHint` is true for 1 open Claude terminal and a snapshot 11 minutes old, false for 9 minutes, false with no open terminal, false with no `observedAt`, whoever holds the slots.
+8. **Unit + bash** (`test/quota-precheck.test.cjs`): the Git Bash command, run with `bash -c`, a temporary `CLAUDE_CONFIG_DIR`, and a stand-in `node` first on the `PATH` that records its start, for every case of the table above (fresh, fresh at 27 s, stale, future, overflow, `12abc`, `1 2`, `a[$(echo x > INJECTED)]` with a check that `INJECTED` does not exist, `abc`, empty line, empty file, `-5`, `0x10`, 11 digits, no trailing newline, no stamp, no text file). Fresh: the text is printed and no start is recorded; every other case: one start, exit code 0, nothing on stderr.
+9. **Unit + PowerShell** (same file, Windows only): the PowerShell command, with `-EncodedCommand` and the cases that apply (`$(1+1)` instead of `a[...]`).
+10. **Unit** (same file): `media/claude-quota-settings.json` and `media/claude-quota-settings-powershell.json` parse as JSON, and the parsed `statusLine.command` of the Git Bash one, run through `bash -c` as parsed, behaves as in check 8 for a fresh stamp and for none.
+11. **Unit**: the hook (`media/claude-quota.cjs`) run with a `rate_limits` input writes `.xdev-quota.json`, then the text file, then the stamp (checked by a recorded sequence of renames), each with mode `0600` where the platform has modes; with no usable windows it writes none; the text file holds what it prints.
+12. **e2e**: `XDEV_E2E_TERMINALS=10`, one account, default settings, events every 1000 ms, 60 s: at most 2 sessions run the status line (`sessionsWithStatusLine`), and at most 130 runs are started (the harness measured 117 to 119 with the fixes applied by the stand-in, and about 600 as shipped). This needs the stand-in to take the real command and the real settings file from the extension.
+13. **e2e**: in the same run, the node starts that the load log counts are at most 15, and `.xdev-quota.json` of the account is written during the run.
+14. **e2e**: the same run, machine CPU busy under 8 %, against the 13.9 to 16.2 % shipped and 4.1 to 4.8 % with no status line measured on the machine of this report. This number depends on the machine; the reviewer sets it.
+15. **e2e**: with the setting at 1, exactly 1 of 3 terminals gets `--settings`; with the setting at 2, 2 of 3.
+16. **e2e**: `node e2e/run.cjs`, `views`, and `restore` are unchanged: the stand-in starts its load behaviour only under `XDEV_E2E_LOAD`. (On the machine of this report the default suite and `views` fail the MCP-client steps with "Connecting to the MCP server did not happen in 15s" with and without these changes; for `views` this was confirmed on the unchanged code of `main`, for the default suite it was not re-run there.)
+17. **By hand**: the shell check above (`echo "bash=$BASH_VERSION ..."`); a Claude Code session of a few minutes with the pre-check in place, where the quota shows in the usage tooltip, the status line text stays visible between skipped runs, and Claude Code shows no error for the status line (the skip branch does not read its input).
+18. **By hand**: with the usual terminals open for an afternoon, the count of "Extension host ... is unresponsive" lines in `renderer.log`, against the 5 of 2026-12-11/12. One afternoon is weak evidence either way.
+19. **By hand**: close the first two terminals of an account, keep a third open, and see the hint after 10 minutes; open a new terminal and see the quota update.
+20. **By hand**: with two capturing terminals open, run **Developer: Restart Extension Host**, then open a third Claude terminal of the same account: it must get no status line.
 
 ## Open questions for the reviewer
 
 1. The harness did not reproduce an unresponsive extension host, and the user's other extensions (the Claude Code extension) are not in it. Should the user take an extension host profile while the window hangs (Developer: Show Running Extensions, then Start Extension Host Profile), so a second fix is not chased blind?
-2. Is the choice of the PowerShell form by `workerBash` acceptable, or should a first-run check (a test command that reports which shell ran it) decide?
-3. Should the tooltip hint for the known limit be in the first change, or later?
+2. Is the choice of the PowerShell form by `workerBash` acceptable, given that a wrong choice stops the quota capture silently? Or should the first run check which shell ran the command?
+3. Should the tooltip hint be in the first change, or later? The cap makes known limits 1 and 2 certain to occur.
 4. The event rate of a real busy Claude session is not known. A count of real status line starts on the user's machine over an hour (a counter in a temporary copy of `claude-quota.cjs`) would replace the assumed 1000 and 400 ms.
 5. Does Claude Code end the `node` child when it cancels a run, or only the shell? If only the shell, cancelled runs leave `node` processes running. The harness does not tell.
-6. The e2e `load` mode measures and does not fail. Should checks 10 to 12 become assertions once the code exists?
-7. Real window focus changes and Claude Code's own terminal output were not tested; is a second part of the harness wanted?
+6. How does Claude Code treat a status line command that ends without reading standard input, and does it keep standard input open until the command ends? The proposal does not read it in the skip branch; by-hand check 17 looks for an error.
+7. The e2e `load` mode measures, it does not fail. Should checks 12 to 14 become assertions once the code exists?
+8. Real window focus changes and Claude Code's own terminal output were not tested; is a second part of the harness wanted?
+9. The cap is per window. Is a limit per account across windows wanted (it would need a lock file or a shared file in the account folder), or is 2 per window enough?
