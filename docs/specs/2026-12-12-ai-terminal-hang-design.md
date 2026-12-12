@@ -189,7 +189,7 @@ The status line command skips `node` when the last run was recent. Most runs the
 **The files.** `media/claude-quota.cjs` also writes two small files in `CLAUDE_CONFIG_DIR`, next to `.xdev-quota.json`, each with the same temporary file and rename and `0600` mode as that one:
 
 - `.xdev-quota.txt`: one line ending in a newline, the text the hook prints today (`5h 10% · 7d 20%`), so a skipped run still shows the quota in the status line.
-- `.xdev-quota.stamp`: one line ending in a newline, the Unix seconds of the run (`Math.floor(observedAt / 1000)`).
+- `.xdev-quota.stamp`: one line ending in a newline, the Unix seconds at which the run started (`Math.floor(Date.now() / 1000)`, written before standard input is read).
 
 **Write order: the stamp first, then `.xdev-quota.json`, then the text, each by its own temporary file and rename. Approved by the human reviewer on 2026-12-12, in place of the earlier order (json, text, stamp), which is dropped.** The hook claims the stamp (the time the run started) before it reads standard input. Reason: Claude Code cancels a status line run when a new one starts, and 21 to 28 % of the runs measured ended cancelled; with the stamp written last, a run cancelled before it finished left the stamp stale and the next runs started node again (22 to 32 node starts in 60 s in two runs of five). With the stamp first, a cancelled run still keeps the next 30 s quiet. What the pre-check shows after the change, in the 30 s after a claim:
 - **The stamp is fresh and the text of the run before is there** (the usual case once any run completed): the command prints that text. It is the previous run's reading, at most as old as that run plus the 30 s; the run that claimed the stamp replaces it with its own as soon as it has read its input (some tens of ms), unless it was cancelled, in which case the old text stays until the next run after the 30 s. So the line can show a reading older than 30 s after a cancelled run (about one status line update older, in practice): that is the cost, and it is bounded by the next completed hook run.
@@ -318,7 +318,7 @@ With the code of this branch (10 terminals, events every second on average; resu
 
 ## Files and symbols changed (as built)
 
-- `media/claude-quota.cjs`: writes `.xdev-quota.json`, then `.xdev-quota.txt`, then `.xdev-quota.stamp` (each by a temporary file and a rename, `0600`, a refused rename tried again up to 5 times).
+- `media/claude-quota.cjs`: writes `.xdev-quota.stamp` first (before it reads standard input), then `.xdev-quota.json`, then `.xdev-quota.txt` (each by a temporary file and a rename, `0600`, a refused rename tried again up to 5 times).
 - `media/claude-quota-settings.json`: the Git Bash form (every `"` escaped). New `media/claude-quota-settings-powershell.json`: the PowerShell form.
 - `src/quota-slots.ts` (new, no `vscode` import): `QuotaSlots` (`reserve`, `adopt`, `release`, `rebuild`, `size`), `slotOf`, `quotaSlotVariable`, `captureDecision`, `launchSettingsName`, `quotaHint`, `quotaCaptureLimit`, `quotaSettingsFile`.
 - `src/account-usage.ts`: `claudeQuotaTextFile`, `claudeQuotaStampFile`, `clearClaudeQuota`.
