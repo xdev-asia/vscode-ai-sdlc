@@ -78,12 +78,16 @@ export interface TerminalOptions {
   cwd?: string;
   /** A `null` value removes the variable from the terminal's environment. */
   env?: Record<string, string | null>;
+  /** The host does not bring the terminal back after a restart (`isTransient` in VS Code); the core reopens it itself. */
+  transient?: boolean;
 }
 
 export interface TerminalHandle {
   /** Stable for the life of the terminal; not the value of XDEV_AI_TERMINAL_ID. */
   readonly id: string;
   readonly name: string;
+  /** The environment the terminal was created with; also on the handle of a closed terminal, which `envOf` can no longer find. */
+  readonly env?: TerminalEnv;
 }
 
 /** `user`: closed by the user; `process`: its program ended; `host`: the core closed it; `shutdown`: the host stopped. */
@@ -109,13 +113,22 @@ export interface HostTerminals {
   envOf(id: string): TerminalEnv | undefined;
   /** Closes every terminal whose creation environment the predicate accepts; returns how many. */
   closeWhere(match: (env: TerminalEnv) => boolean): number;
-  show(id: string): void;
+  /** `preserveFocus` leaves the keyboard focus where it is. */
+  show(id: string, preserveFocus?: boolean): void;
   sendText(id: string, text: string): void;
   readonly onDidOpen: HostEvent<TerminalHandle>;
   readonly onDidClose: HostEvent<TerminalClosed>;
 }
 
 export type NotifyLevel = 'info' | 'warning' | 'error';
+
+export interface NotifyOptions {
+  buttons?: readonly string[];
+  /** Waits for an answer in a dialog that blocks until it is answered. */
+  modal?: boolean;
+  /** More text under the message. Shown with `modal`; a host may drop it for another message. */
+  detail?: string;
+}
 
 export interface PickItem {
   label: string;
@@ -126,12 +139,14 @@ export interface PickItem {
 export interface PickOptions {
   title?: string;
   placeHolder?: string;
+  matchOnDescription?: boolean;
+  matchOnDetail?: boolean;
 }
 
 /** The notify and pick part of `HostUi`; input, progress, openExternal, openFile, showDiff, and copy come later. */
 export interface HostUi {
   /** Resolves to the button pressed, or `undefined` when dismissed. */
-  notify(level: NotifyLevel, text: string, buttons?: readonly string[], modal?: boolean): PromiseLike<string | undefined>;
+  notify(level: NotifyLevel, text: string, options?: NotifyOptions): PromiseLike<string | undefined>;
   pick<T extends PickItem>(items: readonly T[], options?: PickOptions): PromiseLike<T | undefined>;
 }
 

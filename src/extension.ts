@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { Accounts, accountStorageKey, summarize, type Account, type AccountSummary } from './accounts';
 import { TerminalProfiles } from './terminal-profiles';
 import { registerAiTerminals } from './ai-terminal';
+import { createVscodeHost } from './host-vscode';
 import { ChatPanel } from './panel';
 import { registerChatModels } from './chat-model-provider';
 import { registerSquad } from './squad-view';
@@ -188,12 +189,13 @@ export function activate(context: vscode.ExtensionContext): XDevAI {
     // Closes the holder's standard input, so its bash ends by itself. It is never ended from here.
     { dispose: () => gitBash.stop() }
   );
+  const host = createVscodeHost(context);
   const accounts = new Accounts(context.secrets);
   const panel = new ChatPanel(context.extensionUri, accounts);
   const profiles = new TerminalProfiles(context.globalStorageUri.fsPath);
   const auditOutput = vscode.window.createOutputChannel('xDev AI Audit');
   const audit = new AuditLog(join(context.globalStorageUri.fsPath, 'audit', 'audit.jsonl'), auditOutput);
-  const terminals = registerAiTerminals(context, profiles, audit);
+  const terminals = registerAiTerminals(context, profiles, audit, host);
   const squad = registerSquad(context, accounts, profiles, terminals.onDidChange, terminals.usage, audit, gitBash);
   registerRemoteReview(context, profiles, terminals, audit);
   registerSpecKit(context, squad, audit);

@@ -123,6 +123,10 @@ test('terminals: null env values reach createTerminal, and envOf, find, and clos
   vscode.window.terminals.push({ name: 'plain', creationOptions: {}, exitStatus: undefined, dispose() { throw new Error('must stay'); } });
   assert.equal(calls[0][1].env.REMOVED, null);
   assert.equal(calls[0][1].cwd, '/x');
+  assert.equal('isTransient' in calls[0][1], false);
+  terminals.open({ name: 'c', transient: true }); // the core reopens its own terminals, so the host must not
+  assert.equal(calls.pop()[1].isTransient, true);
+  vscode.window.terminals.pop();
   assert.notEqual(first.id, second.id);
   assert.deepEqual(terminals.envOf(first.id), { XDEV_AI_TERMINAL_ID: 'one', CLAUDE_CONFIG_DIR: '/cfg', REMOVED: null });
   assert.equal(terminals.envOf('nope'), undefined);
@@ -157,23 +161,41 @@ test('terminal events carry the handle and map exit reasons', t => {
   assert.equal(closed.pop().exit.code, undefined);
 });
 
-test('notify chooses the message by level, a modal one passes { modal: true }, and pick passes items through', async t => {
+test('notify chooses the message by level, a modal one passes { modal: true } and its detail, and pick passes items through', async t => {
   const { calls, load } = stub(t);
   const { ui } = load().createVscodeHost(context);
   assert.equal(await ui.notify('info', 'hi'), 'Yes');
-  await ui.notify('warning', 'careful', ['Ok']);
+  await ui.notify('warning', 'careful', { buttons: ['Ok'] });
   await ui.notify('error', 'bad');
-  await ui.notify('warning', 'Delete?', ['Delete', 'Keep'], true);
-  await ui.notify('error', 'Fatal?', ['Ok'], true);
+  await ui.notify('warning', 'Delete?', { buttons: ['Delete', 'Keep'], modal: true });
+  await ui.notify('error', 'Fatal?', { buttons: ['Ok'], modal: true });
+  await ui.notify('warning', 'Delete the account?', { buttons: ['Delete'], modal: true, detail: 'This closes its terminals.' });
+  await ui.notify('info', 'Quiet', { detail: 'only shown with modal' });
   assert.deepEqual(calls, [
     ['info', 'hi'],
     ['warning', 'careful', 'Ok'],
     ['error', 'bad'],
     ['warning', 'Delete?', { modal: true }, 'Delete', 'Keep'],
-    ['error', 'Fatal?', { modal: true }, 'Ok']
+    ['error', 'Fatal?', { modal: true }, 'Ok'],
+    ['warning', 'Delete the account?', { modal: true, detail: 'This closes its terminals.' }, 'Delete'],
+    ['info', 'Quiet']
   ]);
   calls.length = 0;
   const items = [{ label: 'a' }, { label: 'b' }];
   assert.equal(await ui.pick(items, { title: 'T', placeHolder: 'P' }), items[1]);
   assert.deepEqual(calls, [['pick', items, { title: 'T', placeHolder: 'P' }]]);
+});
+
+test('terminals: an exited terminal that VS Code still lists stays listed, handles carry the creation env, show passes preserveFocus', t => {
+  const { vscode, load } = stub(t);
+  const { terminals } = load().createVscodeHost(context);
+  const shown = [];
+  vscode.window.terminals.push({ name: 'gone', creationOptions: { env: { A: '1' } }, exitStatus: { code: 0, reason: 2 }, show: focus => shown.push(focus), dispose() { this.disposed = true; } });
+  const [handle] = terminals.list();
+  assert.deepEqual(handle.env, { A: '1' });
+  assert.deepEqual(terminals.envOf(handle.id), { A: '1' });
+  terminals.show(handle.id, true);
+  assert.deepEqual(shown, [true]);
+  assert.equal(terminals.closeWhere(env => env.A === '1'), 1);
+  assert.equal(vscode.window.terminals[0].disposed, true);
 });

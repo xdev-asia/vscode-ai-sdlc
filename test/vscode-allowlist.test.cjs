@@ -14,8 +14,8 @@ const allowed = new Map([
   ['squad-tools.ts', 'not ported'],
   ['xdev-participant.ts', 'not ported'],
   // Phase 0a, later steps: ports and splits.
-  ['ai-terminal.ts', '0a: VS Code part stays; launch options move to terminal-launch.ts, the rest goes over the ports'],
-  ['usage-status.ts', '0a: status bar part stays; pure functions already moved to account-usage.ts'],
+  ['ai-terminal.ts', '0a: the tree view, status bar, commands, profile providers, input boxes, dialogs, withProgress, and openExternal stay; launch options are in terminal-launch.ts, the rest goes over the ports'],
+  ['usage-status.ts', '0a: the status bar, commands, and window focus stay; settings, state, trust, terminals, and notify go over the ports'],
   // Phase 2: Squad and MCP.
   ['mcp.ts', 'phase 2'],
   ['mcp-shared.ts', 'phase 2 (only `typeof import("vscode")` in mcpContext; follows mcp.ts; not named in part 2.2)'],

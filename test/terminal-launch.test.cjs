@@ -246,3 +246,54 @@ test('the shellPath, shellArgs, cwd, and env of an AI terminal are what they wer
   assert.deepEqual(Object.keys(actual), Object.keys(golden));
   for (const id of Object.keys(golden)) assert.deepEqual(actual[id], golden[id], id);
 });
+
+test('terminalLaunch is pure: it loads without vscode and builds the options from its input alone', () => {
+  const originalLoad = Module._load;
+  Module._load = function (name, ...args) {
+    if (name === 'vscode') throw new Error('vscode must not load');
+    return originalLoad.call(this, name, ...args);
+  };
+  try {
+    const { terminalLaunch, launchSettingsPath, launchSettingsContent } = require('../dist/terminal-launch.js');
+    const claude = { provider: 'claude', name: 'Work', configDir: '/acc/claude/1' };
+    const base = { profile: claude, action: 'open', platform: 'linux', cli: '/bin/claude', remote: false };
+    const capture = { slot: 'slot-1', hook: '/ext/media/claude-quota.cjs', settingsFile: '/ext/media/claude-quota-settings.json' };
+
+    const plain = terminalLaunch(base);
+    assert.deepEqual([plain.name, plain.shellPath, plain.shellArgs, plain.cwd], ['Claude Code · Work', '/bin/claude', [], undefined]);
+    assert.equal(plain.env.CLAUDE_CONFIG_DIR, '/acc/claude/1');
+    assert.equal(plain.env.ANTHROPIC_API_KEY, null);
+
+    const open = terminalLaunch({ ...base, capture, mcpEnv: { XDEV_AI_MCP_TOKEN: 't' }, session: { args: ['--session-id', 's'], terminalId: 'tid' }, cwd: '/work' });
+    assert.deepEqual(open.shellArgs, ['--settings', capture.settingsFile, '--session-id', 's']);
+    assert.equal(open.cwd, '/work');
+    assert.deepEqual([open.env.XDEV_AI_QUOTA_SLOT, open.env.XDEV_AI_QUOTA_HOOK, open.env.XDEV_AI_MCP_TOKEN, open.env.XDEV_AI_TERMINAL_ID],
+      ['slot-1', capture.hook, 't', 'tid']);
+    assert.equal(open.env.XDEV_AI_CLAUDE_QUOTA_SETTINGS, undefined);
+
+    const signIn = terminalLaunch({ ...base, action: 'signIn', capture });
+    assert.equal(signIn.shellPath, '/bin/sh');
+    assert.equal(signIn.shellArgs[0], '-c');
+    assert.equal(signIn.name, 'Claude Code · Sign in · Work');
+    assert.deepEqual([signIn.env.XDEV_AI_CLI_PATH, signIn.env.XDEV_AI_CLAUDE_QUOTA_SETTINGS], ['/bin/claude', capture.settingsFile]);
+    assert.equal(terminalLaunch({ ...base, action: 'signIn', capture, platform: 'win32' }).env.XDEV_AI_CLAUDE_QUOTA_SETTINGS, undefined);
+
+    const cmd = terminalLaunch({ ...base, action: 'bypass', platform: 'win32', cli: 'C:\\npm\\claude.CMD', systemRoot: 'D:\\Win' });
+    assert.match(cmd.shellPath.replace(/\\/g, '/'), /^D:\/Win.*powershell\.exe$/);
+    assert.deepEqual(cmd.shellArgs.slice(0, 3), ['-NoLogo', '-NoProfile', '-Command']);
+    assert.equal(cmd.shellArgs[3], "& $env:XDEV_AI_CLI_PATH '--dangerously-skip-permissions'; exit $LASTEXITCODE");
+    assert.equal(cmd.env.XDEV_AI_CLI_PATH, 'C:\\npm\\claude.CMD');
+    assert.equal(terminalLaunch({ ...base, platform: 'win32', cli: 'C:\\npm\\claude.exe' }).shellPath, 'C:\\npm\\claude.exe');
+
+    const codex = terminalLaunch({ ...base, profile: { provider: 'codex', name: 'C', configDir: '/acc/codex/1' }, action: 'signIn', remote: true });
+    assert.deepEqual(codex.shellArgs, ['-c', 'cli_auth_credentials_store=file', 'login', '--device-auth']);
+    assert.equal(codex.env.CODEX_HOME, '/acc/codex/1');
+
+    const extra = terminalLaunch({ ...base, capture, extra: { args: ['--print'], name: 'Review', settings: { a: 1 } }, launchSettings: '/data/launch-settings/h-capture.json' });
+    assert.deepEqual([extra.name, extra.shellArgs], ['Review', ['--settings', '/data/launch-settings/h-capture.json', '--print']]);
+    assert.equal(launchSettingsPath('/data', '/acc', true).replace(/\\/g, '/').replace(/[0-9a-f]{16}/, '<H>'), '/data/launch-settings/<H>-capture.json');
+    assert.deepEqual(JSON.parse(launchSettingsContent({ statusLine: 1, a: 0 }, { a: 1 })), { statusLine: 1, a: 1 });
+  } finally {
+    Module._load = originalLoad;
+  }
+});

@@ -76,17 +76,19 @@ function terminals(): HostTerminals {
   const handleOf = (terminal: vscode.Terminal): TerminalHandle => {
     let id = ids.get(terminal);
     if (!id) { id = `terminal-${++counter}`; ids.set(terminal, id); }
-    return { id, name: terminal.name };
+    return { id, name: terminal.name, env: envOf(terminal) };
   };
   const envOf = (terminal: vscode.Terminal): TerminalEnv | undefined => {
     const options = terminal.creationOptions;
     return 'env' in options ? options.env : undefined;
   };
-  const live = () => vscode.window.terminals.filter(terminal => terminal.exitStatus === undefined);
+  // Every terminal VS Code lists, an exited one that is still open included: the quota slots and the restore check counted them so.
+  const live = () => vscode.window.terminals;
   const lookup = (id: string) => live().find(terminal => handleOf(terminal).id === id);
   return {
     open: options => handleOf(vscode.window.createTerminal({
-      name: options.name, shellPath: options.shellPath, shellArgs: options.shellArgs, cwd: options.cwd, env: options.env
+      name: options.name, shellPath: options.shellPath, shellArgs: options.shellArgs, cwd: options.cwd, env: options.env,
+      ...(options.transient ? { isTransient: true } : {})
     })),
     list: () => live().map(handleOf),
     find: id => { const terminal = lookup(id); return terminal && handleOf(terminal); },
@@ -99,7 +101,7 @@ function terminals(): HostTerminals {
       }
       return closed;
     },
-    show: id => lookup(id)?.show(),
+    show: (id, preserveFocus) => lookup(id)?.show(preserveFocus),
     sendText: (id, text) => lookup(id)?.sendText(text),
     onDidOpen: listener => vscode.window.onDidOpenTerminal(terminal => listener(handleOf(terminal))),
     onDidClose: listener => vscode.window.onDidCloseTerminal(terminal => {
@@ -111,10 +113,10 @@ function terminals(): HostTerminals {
 
 function ui(): HostUi {
   return {
-    notify(level, text, buttons = [], modal = false) {
+    notify(level, text, { buttons = [], modal = false, detail } = {}) {
       const show = level === 'error' ? vscode.window.showErrorMessage
         : level === 'warning' ? vscode.window.showWarningMessage : vscode.window.showInformationMessage;
-      return modal ? show(text, { modal: true }, ...buttons) : show(text, ...buttons);
+      return modal ? show(text, { modal: true, ...(detail === undefined ? {} : { detail }) }, ...buttons) : show(text, ...buttons);
     },
     pick: (items, options) => vscode.window.showQuickPick(items, options)
   };
