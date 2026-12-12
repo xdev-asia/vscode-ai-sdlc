@@ -6,8 +6,11 @@
 //   node e2e/run.cjs sdlc     an SDLC workflow from requirements to a release commit, in a fresh project
 //   node e2e/run.cjs commands what Squad workers get in a monorepo: folder commands, worktree setup, commits, checks
 //   node e2e/run.cjs views    the Project Overview, and a step watched while its worker works
-//   node e2e/run.cjs load    10 busy AI terminals for 60 s, with and without the quota status line (XDEV_E2E_TERMINALS,
-//                            XDEV_E2E_LOAD_SECONDS, XDEV_E2E_LOAD_MODE=quota|off for one of the two). Measures; it fails on nothing.
+//   node e2e/run.cjs load    10 busy AI terminals for 60 s, one window per mode: quota (as shipped), off (no status line),
+//                            precheck, cap2, both (the two proposed fixes, in the harness only). Measures; it fails on nothing.
+//                            XDEV_E2E_LOAD_MODE=<mode> runs one mode (or a list, comma-separated, to repeat or alternate),
+//                            XDEV_E2E_TERMINALS, XDEV_E2E_LOAD_SECONDS, XDEV_E2E_LOAD_EVENT_MS (mean time between simulated
+//                            messages, 1000), XDEV_E2E_LOAD_PROBES=1 (focus, refresh, Overview probes), XDEV_E2E_LOAD_CALIBRATE=1.
 //   node e2e/run.cjs restore  VS Code is quit and started again: the AI terminal opens again; one closed on purpose
 //                             does not. These windows are not under test (see restart-helper/extension.cjs).
 const { execFileSync, spawn } = require('node:child_process');
@@ -27,10 +30,10 @@ const load = process.argv[2] === 'load';
 // In these two a terminal session stays open, and each start of one is logged.
 const stays = restore || views || load;
 
-// The load mode without XDEV_E2E_LOAD_MODE runs one window per mode, one after the other.
-if (load && !process.env.XDEV_E2E_LOAD_MODE) {
+// The load mode runs one window per mode, one after the other; the modes come from XDEV_E2E_LOAD_MODE (comma-separated).
+if (load && !/^[a-z0-9]+$/.test(process.env.XDEV_E2E_LOAD_MODE ?? '')) {
   let status = 0;
-  for (const mode of ['quota', 'off']) {
+  for (const mode of (process.env.XDEV_E2E_LOAD_MODE ?? 'quota,off,precheck,cap2,both').split(',')) {
     status ||= require('node:child_process').spawnSync(process.execPath, [__filename, 'load'], { stdio: 'inherit', env: { ...process.env, XDEV_E2E_LOAD_MODE: mode } }).status ?? 1;
   }
   process.exit(status);
@@ -94,8 +97,8 @@ for (const key of Object.keys(process.env)) if (/^(VSCODE_|ELECTRON_|CLAUDE|ANTH
     writeFileSync(join(folder, '.claude', 'settings.json'), JSON.stringify({ statusLine: { type: 'command', command: 'echo project' } }));
   }
   writeFileSync(claude, windows
-    ? `@echo off\r\nset "XDEV_E2E_WORKER_LOG=${workerLog}"\r\n${stays ? `set "XDEV_E2E_TERMINAL_LOG=${terminalLog}"\r\nset "XDEV_E2E_STAY=1"\r\n${load ? `set "XDEV_E2E_LOAD=1"\r\nset "XDEV_E2E_LOAD_LOG=${loadLog}"\r\n` : ''}` : ''}node "${fake}" %*\r\n`
-    : `#!/bin/sh\n${stays ? `export XDEV_E2E_TERMINAL_LOG='${terminalLog}' XDEV_E2E_STAY=1${load ? ` XDEV_E2E_LOAD=1 XDEV_E2E_LOAD_LOG='${loadLog}'` : ''}\n` : ''}XDEV_E2E_WORKER_LOG='${workerLog}' exec node "${fake}" "$@"\n`);
+    ? `@echo off\r\nset "XDEV_E2E_WORKER_LOG=${workerLog}"\r\n${stays ? `set "XDEV_E2E_TERMINAL_LOG=${terminalLog}"\r\nset "XDEV_E2E_STAY=1"\r\n${load ? `set "XDEV_E2E_LOAD=1"\r\nset "XDEV_E2E_LOAD_LOG=${loadLog}"\r\nset "XDEV_E2E_LOAD_MODE=${process.env.XDEV_E2E_LOAD_MODE}"\r\nset "XDEV_E2E_LOAD_EVENT_MS=${process.env.XDEV_E2E_LOAD_EVENT_MS ?? 1000}"\r\n` : ''}` : ''}node "${fake}" %*\r\n`
+    : `#!/bin/sh\n${stays ? `export XDEV_E2E_TERMINAL_LOG='${terminalLog}' XDEV_E2E_STAY=1${load ? ` XDEV_E2E_LOAD=1 XDEV_E2E_LOAD_LOG='${loadLog}' XDEV_E2E_LOAD_MODE='${process.env.XDEV_E2E_LOAD_MODE}' XDEV_E2E_LOAD_EVENT_MS='${process.env.XDEV_E2E_LOAD_EVENT_MS ?? 1000}'` : ''}\n` : ''}XDEV_E2E_WORKER_LOG='${workerLog}' exec node "${fake}" "$@"\n`);
   if (!windows) chmodSync(claude, 0o755);
   // Stands in for the GitHub CLI (fake-gh.cjs) in the SDLC suite: it serves one issue and logs the comments.
   const gh = join(work, windows ? 'gh.cmd' : 'gh');

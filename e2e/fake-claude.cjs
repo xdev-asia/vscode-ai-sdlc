@@ -15,9 +15,10 @@
 // With XDEV_E2E_TERMINAL_LOG set, each interactive start adds its arguments and folder to that file, and with
 // XDEV_E2E_STAY the session stays open until its terminal closes, as a real session does.
 // With XDEV_E2E_LOAD (and XDEV_E2E_STAY) an interactive session behaves like a busy one for the load suite
-// (`node e2e/run.cjs load`): it redraws a TUI-like screen every 100 ms, and every 300 ms it runs the statusLine
-// command of its --settings file with a rate_limits JSON on standard input, as Claude Code does (its documentation:
-// updates are debounced at 300 ms). Each run adds one line to XDEV_E2E_LOAD_LOG. Without --settings it runs none.
+// (`node e2e/run.cjs load`): it redraws a TUI-like screen every 100 ms, and after simulated message events (debounced
+// at 300 ms, an unfinished run is killed when the next is due) it runs the statusLine command of its --settings file
+// with a rate_limits JSON on standard input, as Claude Code does. XDEV_E2E_LOAD_MODE picks the variant: quota, off,
+// precheck, cap2, both. Each run adds one line to XDEV_E2E_LOAD_LOG. Without --settings it runs none.
 // `--help` prints the options xDev AI looks for.
 const { spawn } = require('node:child_process');
 const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs');
@@ -50,12 +51,26 @@ if (!process.argv.includes('-p')) {
 }
 
 function load() {
+  const mode = process.env.XDEV_E2E_LOAD_MODE ?? 'quota';
+  const log = entry => appendFileSync(process.env.XDEV_E2E_LOAD_LOG, `${JSON.stringify({ pid: process.pid, ...entry })}\n`);
   let command;
   try {
     const file = process.argv[process.argv.indexOf('--settings') + 1];
     if (process.argv.includes('--settings')) command = JSON.parse(readFileSync(file, 'utf8')).statusLine?.command;
   } catch {
     // No readable settings: no status line.
+  }
+  // The pre-check of the proposed fix, in the harness only. It uses shell built-ins only (no find, no cat): while the stamp file
+  // (the seconds of the last run, written by the proposed hook) is under 30 s old, it prints the text of the last run and does not start node.
+  // The stand-in writes the stamp and the text after a run that ended well, as the proposed hook would.
+  const precheck = /precheck|both/.test(mode);
+  if (command && precheck) {
+    command = 'd="$CLAUDE_CONFIG_DIR"; if read -r t 2>/dev/null < "$d/.xdev-quota.stamp" && printf -v n \'%(%s)T\' -1 && [ $((n - t)) -lt 30 ]; then read -r x 2>/dev/null < "$d/.xdev-quota.txt"; printf %s "$x"; else ' + command + '; fi';
+  }
+  // The proposed limit, in the harness only: the first two sessions to start run the status line, the others do not.
+  if (command && /cap2|both/.test(mode)) {
+    const starts = existsSync(process.env.XDEV_E2E_TERMINAL_LOG) ? readFileSync(process.env.XDEV_E2E_TERMINAL_LOG, 'utf8').split('\n').filter(Boolean).length : 1;
+    if (starts > 2) command = undefined;
   }
   // Claude Code on Windows runs the status line with Git Bash.
   const bash = process.platform === 'win32'
@@ -69,16 +84,48 @@ function load() {
     for (let row = 0; row < 40; row++) screen += `\x1b[${31 + ((row + frame) % 6)}m${`frame ${frame} row ${row} `.padEnd(60, '.')}\x1b[0m ${Math.random().toString(36).slice(2, 40)}\x1b[K\n`;
     process.stdout.write(screen);
   }, 100);
+  log({ event: 'session', statusLine: Boolean(command && bash) });
   if (!command || !bash) return;
-  setInterval(() => {
+  // Claude Code runs the status line on events (a new assistant message, ...), debounced at 300 ms, and cancels a run that is
+  // still going when the next one is due (https://code.claude.com/docs/en/statusline). Here a simulated message arrives at
+  // random, on average every XDEV_E2E_LOAD_EVENT_MS (default 1000 ms); how often a real session has one is not known.
+  const mean = Number(process.env.XDEV_E2E_LOAD_EVENT_MS ?? 1_000);
+  let debounce;
+  let running;
+  const run = () => {
+    if (running) {
+      running.cancelled = true;
+      running.kill();
+    }
     const started = Date.now();
     const child = spawn(bash, ['-c', command], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
-    const done = outcome => appendFileSync(process.env.XDEV_E2E_LOAD_LOG, `${JSON.stringify({ at: started, ms: Date.now() - started, outcome })}\n`);
-    child.once('exit', code => done(code));
+    running = child;
+    log({ event: 'start', at: started });
+    const done = outcome => {
+      if (running === child) running = undefined;
+      log({ event: 'end', at: started, ms: Date.now() - started, outcome: child.cancelled ? 'cancelled' : outcome });
+    };
+    child.once('exit', code => {
+      if (code === 0 && precheck && process.env.CLAUDE_CONFIG_DIR) {
+        try {
+          writeFileSync(join(process.env.CLAUDE_CONFIG_DIR, '.xdev-quota.stamp'), `${Math.floor(Date.now() / 1000)}\n`);
+          writeFileSync(join(process.env.CLAUDE_CONFIG_DIR, '.xdev-quota.txt'), '5h 10%\n');
+        } catch {
+          // The folder may be gone.
+        }
+      }
+      done(code);
+    });
     child.once('error', () => done('error'));
     child.stdin.on('error', () => undefined);
     child.stdin.end(rateLimits());
-  }, 300);
+  };
+  const message = () => {
+    clearTimeout(debounce);
+    debounce = setTimeout(run, 300);
+    setTimeout(message, mean * (0.5 + Math.random()));
+  };
+  message();
 }
 
 let input = '';
