@@ -2087,6 +2087,8 @@ test('a step and a run carry their token counts and cache hit rate, and one from
     quotaAlertPercent: 0, accounts: [], apiProfiles: [], terminals: [], runs: snapshot.runs, chatEntries: snapshot.entries, busyRuns: [], currentStep: () => 0,
     roles: [], library: { memory: 0, skills: 0, artifacts: 0 }, audit: []
   });
-  assert.deepEqual(overview.usage.groups.map(group => [group.role, group.tokens, group.counts, group.cacheHitRate, group.stepsWithCounts]), [['Implement', 43_912, undefined, undefined, 0], ['Review', 500, undefined, undefined, 0]]);
+  // Groups are ordered by cost, then by minutes measured on the clock, so the order is not fixed here: compare by role.
+  const groups = overview.usage.groups.map(group => [group.role, group.tokens, group.counts, group.cacheHitRate, group.stepsWithCounts]).sort((x, y) => x[0].localeCompare(y[0]));
+  assert.deepEqual(groups, [['Implement', 43_912, undefined, undefined, 0], ['Review', 500, undefined, undefined, 0]]);
   assert.deepEqual(overview.usage.accounts, []);
 });
