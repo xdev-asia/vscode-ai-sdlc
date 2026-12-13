@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { mkdtempSync, readFileSync, rmSync } = require('node:fs');
+const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { request } = require('node:http');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
@@ -17,8 +17,9 @@ function start(options = {}) {
   const lines = [];
   const context = {
     port: 0, key: randomBytes(32), version: '9.9.9', mediaFolder: join(__dirname, '..', 'media'),
-    sessions: new Sessions(join(folder, 'sessions.json'), { now: () => clock.now() }),
+    sessions: new Sessions(join(folder, 'sessions.json'), { now: () => clock.now(), log: line => lines.push(line) }),
     log: line => lines.push(line), stop: () => { context.stopped = true; }, now: () => clock.now(),
+    ...(options.sweepMs ? { sessionSweepMs: options.sweepMs } : {}),
   };
   const daemon = createDaemonServer(context);
   return {
@@ -262,14 +263,15 @@ describe('local endpoints and the daemon challenge (follow-up S5)', () => {
     } finally { await server.close(); }
   });
 
-  test('at most 16 challenges are outstanding; the 17th hello is refused until one is used or expires', async () => {
-    let now = 1_000_000;
-    const server = await start({ now: () => now }).listen();
+  test('review LOW: a flood of hellos from one local process cannot block xdev-ai; the oldest open challenge is dropped instead', async () => {
+    const server = await start().listen();
     try {
-      for (let i = 0; i < 16; i++) assert.equal((await call(server.port, '/local/hello', { method: 'POST', body: { challenge: token() } })).status, 200);
-      assert.equal((await call(server.port, '/local/hello', { method: 'POST', body: { challenge: token() } })).status, 429);
-      now += 30_001;
-      assert.equal((await call(server.port, '/local/hello', { method: 'POST', body: { challenge: token() } })).status, 200);
+      const first = token();
+      const firstHello = await call(server.port, '/local/hello', { method: 'POST', body: { challenge: first } });
+      for (let i = 0; i < 100; i++) assert.equal((await call(server.port, '/local/hello', { method: 'POST', body: { challenge: token() } })).status, 200, `hello ${i}`);
+      const dropped = { challenge: firstHello.json.challenge, proof: proof(server.context.key, 'client', server.port, firstHello.json.challenge, first) };
+      assert.equal((await call(server.port, '/local/code', { method: 'POST', body: dropped })).status, 403, 'the oldest challenge was dropped');
+      assert.ok(await codeFrom(server), 'xdev-ai still gets a code right after the flood');
     } finally { await server.close(); }
   });
 
@@ -426,7 +428,81 @@ describe('CSP and headers (minor: CSP as the spec says)', () => {
   });
 });
 
+describe('a session that cannot be saved, and expiry (review MEDIUM 2 and 3)', () => {
+  test('when sessions.json cannot be written, a valid secret still works over HTTP and /ws, and the failure is logged', { timeout: 30_000 }, async () => {
+    let now = 1_000_000;
+    const server = await start({ now: () => now }).listen();
+    try {
+      const { secret } = await signIn(server);
+      rmSync(server.folder, { recursive: true, force: true }); // the save of lastUsed now fails with ENOENT
+      now += 61_000;
+      assert.equal((await call(server.port, '/api/health', { headers: { Authorization: `Bearer ${secret}` } })).status, 200);
+      now += 61_000;
+      const socket = await upgrade(server, { origin: server.origin, protocols: ['xdev.v1', `xdev.auth.${secret}`] });
+      assert.ok(socket.open, 'the upgrade succeeds and the daemon lives');
+      socket.socket.close();
+      assert.ok(server.lines.some(line => /sessions\.json/.test(line)), server.lines.join('\n'));
+      assert.ok(!server.lines.join('\n').includes(secret));
+    } finally { await server.close(); }
+  });
+
+  test('a session that passes 12 idle hours, or 7 days, is closed on /ws without any request', { timeout: 30_000 }, async () => {
+    let now = 1_000_000;
+    const server = await start({ now: () => now, sweepMs: 50 }).listen();
+    try {
+      const idle = await signIn(server);
+      const socket = await upgrade(server, { origin: server.origin, protocols: ['xdev.v1', `xdev.auth.${idle.secret}`] });
+      const closed = new Promise(resolve => socket.socket.on('close', code => resolve(code)));
+      now += 12 * 3600_000 + 1;
+      assert.equal(await closed, 4401);
+
+      const old = await signIn(server);
+      const second = await upgrade(server, { origin: server.origin, protocols: ['xdev.v1', `xdev.auth.${old.secret}`] });
+      const secondClosed = new Promise(resolve => second.socket.on('close', code => resolve(code)));
+      // Used every hour, so never idle, until it is 7 days old.
+      for (let hour = 0; hour < 7 * 24; hour++) {
+        now += 3600_000;
+        if (hour < 7 * 24 - 1) await call(server.port, '/api/health', { headers: { Authorization: `Bearer ${old.secret}` } });
+      }
+      assert.equal(await secondClosed, 4401);
+    } finally { await server.close(); }
+  });
+
+  test('a sessions.json that cannot be read is logged, not silently taken as no sessions', () => {
+    const folder = mkdtempSync(join(tmpdir(), 'xdev-daemon-sessions-'));
+    try {
+      writeFileSync(join(folder, 'sessions.json'), '{ not json');
+      const lines = [];
+      const sessions = new Sessions(join(folder, 'sessions.json'), { log: line => lines.push(line) });
+      assert.equal(sessions.count, 0);
+      assert.ok(lines.some(line => /sessions\.json/.test(line)), lines.join('\n'));
+    } finally { rmSync(folder, { recursive: true, force: true }); }
+  });
+});
+
+describe('crash logging (review MEDIUM 2)', () => {
+  test('an uncaught exception or an unhandled rejection is logged, and the process goes on', () => {
+    const { EventEmitter } = require('node:events');
+    const { logCrashes } = require('../dist/daemon/crash-log.js');
+    const target = new EventEmitter();
+    const lines = [];
+    logCrashes(target, line => lines.push(line));
+    target.emit('uncaughtException', new Error('boom'));
+    target.emit('unhandledRejection', new Error('nope'));
+    target.emit('unhandledRejection', 'plain');
+    assert.equal(lines.length, 3);
+    assert.match(lines[0], /uncaught exception.*boom/);
+    assert.match(lines[1], /unhandled rejection.*nope/);
+    assert.match(lines[2], /plain/);
+  });
+});
+
 describe('the secret stays out of logs and errors (minor)', () => {
+  test('review LOW: redact masks a terminal ticket too', () => {
+    const { redact } = require('../dist/daemon/auth.js');
+    assert.equal(redact('protocols xdev.v1, xdev.ticket.abc_DEF-1.sig-2'), 'protocols xdev.v1, xdev.ticket.[redacted]');
+  });
+
   test('failed requests and upgrades with a secret do not log it or send it back', async () => {
     const server = await start().listen();
     try {

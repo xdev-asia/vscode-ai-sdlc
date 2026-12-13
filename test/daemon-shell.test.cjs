@@ -46,7 +46,8 @@ function loadShell(url, port, { impostor } = {}) {
   return { window, calls, sockets, status: () => window.document.getElementById('status').textContent };
 }
 
-async function until(check, ms = 5000) {
+// 30 s: under the load of the whole suite, jsdom and the reconnect timers can take far longer than on an idle machine.
+async function until(check, ms = 30_000) {
   const end = Date.now() + ms;
   while (!check()) {
     if (Date.now() > end) throw new Error('timed out');

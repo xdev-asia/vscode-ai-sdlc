@@ -5,6 +5,8 @@
  */
 import { appendFileSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { redact } from './auth';
+import { logCrashes } from './crash-log';
 import { findPtyHost } from './pty-client';
 import { PtyHost } from './pty-host';
 import { daemonKeyFile, ptyHostFile, ptyProtocolVersion } from './pty-protocol';
@@ -57,14 +59,21 @@ export async function runPtyHost(argv: readonly string[]): Promise<PtyHost> {
   return host;
 }
 
+/** Appends a line to ptyhost.log in the data folder; nothing when there is no folder to write to. */
+function logLine(argv: readonly string[], line: string): void {
+  try {
+    appendFileSync(join(parseArguments(argv).data, 'ptyhost.log'), `${new Date().toISOString()} ${redact(line)}\n`);
+  } catch {
+    // No folder to write to.
+  }
+}
+
 if (require.main === module) {
-  runPtyHost(process.argv.slice(2)).catch(error => {
-    try {
-      const data = parseArguments(process.argv.slice(2)).data;
-      appendFileSync(join(data, 'ptyhost.log'), `${new Date().toISOString()} ${error instanceof Error ? error.stack : String(error)}\n`);
-    } catch {
-      // No folder to write to.
-    }
+  const argv = process.argv.slice(2);
+  // After the start, an error no handler caught is logged and the pty host goes on: ending it would end every terminal.
+  logCrashes(process, line => logLine(argv, line));
+  runPtyHost(argv).catch(error => {
+    logLine(argv, `could not start: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
     process.exit(1);
   });
 }

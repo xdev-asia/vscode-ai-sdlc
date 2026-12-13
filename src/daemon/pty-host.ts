@@ -591,6 +591,12 @@ export class PtyHost extends EventEmitter {
     const at = terminal.mirrorWritten;
     terminal.mirror.marker(() => {
       if (terminal.closed || !terminal.tabs.has(tab) || tab.resyncs !== generation || tab.socket.readyState !== WebSocket.OPEN) return;
+      // A tab that already holds more than the low mark unsent (a resize while it reads slowly) gets no full screen on top:
+      // it drops live frames, and the tick sends the screen once it drained.
+      if (tab.socket.bufferedAmount >= sendLowWater) {
+        tab.state = 'dropping';
+        return;
+      }
       tab.socket.send(JSON.stringify({ type: 'screen', cols: terminal.mirror.cols, rows: terminal.mirror.rows, offset: at, data: terminal.mirror.serialize() }));
       tab.offset = at;
       tab.state = 'live';

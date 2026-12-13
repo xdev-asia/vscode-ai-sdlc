@@ -117,6 +117,35 @@ test('S8 and check 6: a slow tab drops frames at 1 MB unsent, then gets the scre
   }
 });
 
+test('review LOW: a resize sends no full screen to a tab that already holds more than 256 KB unsent; it gets it once it drained', { timeout: 90_000 }, async () => {
+  const h = await fakeHost();
+  try {
+    const info = await h.open('x');
+    const pty = h.ptys.at(-1);
+    const owner = await h.tab(info.id, { tab: 'owner' });
+    const slow = await h.tab(info.id, { tab: 'slow' });
+    await waitUntil(() => screens(owner).length && screens(slow).length, 5_000, 'first screens');
+    slow.pause();
+    const state = () => h.host.inspect(info.id).tabs.find(tab => tab.id === 'slow');
+    let line = 0;
+    await waitUntil(async () => {
+      pty.data(numbered(200, line));
+      line += 200;
+      await sleep(20);
+      return state().buffered > protocol.sendLowWater;
+    }, 30_000, 'more than 256 KB unsent for the slow tab');
+    assert.equal(state().state, 'live', 'still under 1 MB: the tab gets live frames');
+    owner.size(100, 30);
+    await waitUntil(() => h.host.inspect(info.id).cols === 100, 5_000, 'the resize');
+    await sleep(100);
+    assert.equal(state().state, 'dropping', 'the screen waits until the tab drains');
+    slow.resume();
+    await waitUntil(() => screens(slow).some(screen => screen.cols === 100), 15_000, 'the screen at the new size after the tab drained');
+  } finally {
+    await h.close();
+  }
+});
+
 test('check 6: with the mirror\'s parsing held back, the pty is paused above 8 MB queued and resumed below 2 MB', async () => {
   const h = await fakeHost();
   try {
@@ -240,7 +269,8 @@ test('S4: the pty host refuses another Host (421), another Origin (403), and a m
   }
 });
 
-test('S4: the daemon closes the streams of one session on sign-out or expiry; other sessions and the terminal go on', async () => {
+// Expiry itself, through the daemon, is tested in test/daemon-terminals.test.cjs (review MEDIUM 3).
+test('S4: the closeSession request closes the streams of one session; other sessions and the terminal go on', async () => {
   const h = await fakeHost();
   try {
     const info = await h.open('x');

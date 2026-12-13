@@ -52,7 +52,11 @@ function sha256(text: string): string {
   return createHash('sha256').update(text).digest('hex');
 }
 
-/** Daemon challenges of `/local/hello`: each good once, for `ttlMs`, and at most `max` outstanding. */
+/**
+ * Daemon challenges of `/local/hello`: each good once, for `ttlMs`, and at most `max` outstanding. When `max` are open, the
+ * oldest is dropped: `xdev-ai` sends its proof right after its hello, so a local process that floods hellos cannot keep it out
+ * (refusing new hellos instead would let one process block `xdev-ai` for 30 seconds).
+ */
 export class Challenges {
   private readonly open = new Map<string, { client: string; expires: number }>();
   constructor(private readonly options: { ttlMs?: number; max?: number; now?: () => number } = {}) {}
@@ -64,10 +68,10 @@ export class Challenges {
     for (const [key, entry] of this.open) if (entry.expires <= now) this.open.delete(key);
   }
 
-  /** A new daemon challenge for the client's, or undefined when too many are outstanding. */
-  issue(client: string): string | undefined {
+  /** A new daemon challenge for the client's; the oldest open one is dropped when `max` are open. */
+  issue(client: string): string {
     this.sweep();
-    if (this.open.size >= (this.options.max ?? 16)) return undefined;
+    while (this.open.size >= (this.options.max ?? 64)) this.open.delete(this.open.keys().next().value as string);
     const challenge = token();
     this.open.set(challenge, { client, expires: this.now() + (this.options.ttlMs ?? 30_000) });
     return challenge;
@@ -146,7 +150,7 @@ export class Sessions {
   private saved = new Map<string, number>();
   constructor(
     private readonly file: string,
-    private readonly options: { idleMs?: number; maxMs?: number; now?: () => number } = {}) {
+    private readonly options: { idleMs?: number; maxMs?: number; now?: () => number; log?(line: string): void } = {}) {
     this.load();
   }
 
@@ -158,7 +162,9 @@ export class Sessions {
       const data = JSON.parse(readFileSync(this.file, 'utf8')) as { sessions?: SessionRecord[] };
       this.records = (data.sessions ?? []).filter(r => r && typeof r.id === 'string' && /^[0-9a-f]{64}$/.test(r.hash));
       restrictToUser(this.file);
-    } catch {
+    } catch (error) {
+      // Every shell must sign in again; say so rather than start with no sessions in silence.
+      this.options.log?.(`sessions: could not read ${sessionsFile}, starting with no sessions: ${(error as Error)?.message ?? String(error)}`);
       this.records = [];
     }
     for (const r of this.records) this.saved.set(r.id, r.lastUsed);
@@ -168,9 +174,8 @@ export class Sessions {
     return now - record.lastUsed < (this.options.idleMs ?? 12 * 3600_000) && now - record.created < (this.options.maxMs ?? 7 * 24 * 3600_000);
   }
 
+  /** Writes the records as they are; only `expire` drops ended sessions, so that every ended session's sockets get closed. */
   private save(): void {
-    const now = this.now();
-    this.records = this.records.filter(r => this.live(r, now));
     writePrivateFile(this.file, JSON.stringify({ version: 1, sessions: this.records }, null, 2));
     this.saved = new Map(this.records.map(r => [r.id, r.lastUsed]));
   }
@@ -189,8 +194,30 @@ export class Sessions {
     const record = this.records.find(r => timingSafeEqual(Buffer.from(r.hash, 'hex'), hash));
     if (!record || !this.live(record, now)) return undefined;
     record.lastUsed = now;
-    if (now - (this.saved.get(record.id) ?? 0) > 60_000) this.save();
+    if (now - (this.saved.get(record.id) ?? 0) > 60_000) {
+      // Saving the last use is bookkeeping: a disk that refuses it (EPERM, EBUSY, full) must not refuse a valid secret.
+      try {
+        this.save();
+      } catch (error) {
+        this.saved.set(record.id, now);
+        this.options.log?.(`sessions: could not save ${sessionsFile}: ${(error as Error)?.message ?? String(error)}`);
+      }
+    }
     return record;
+  }
+
+  /** Removes the sessions past their idle time or their age and returns their ids, so their sockets and streams can be closed. */
+  expire(): string[] {
+    const now = this.now();
+    const gone = this.records.filter(r => !this.live(r, now)).map(r => r.id);
+    if (!gone.length) return gone;
+    this.records = this.records.filter(r => this.live(r, now));
+    try {
+      this.save();
+    } catch (error) {
+      this.options.log?.(`sessions: could not save ${sessionsFile}: ${(error as Error)?.message ?? String(error)}`);
+    }
+    return gone;
   }
 
   /**
@@ -229,6 +256,7 @@ export function sessionProof(hashHex: string, port: number, id: string, challeng
 export function redact(text: string): string {
   return text
     .replace(/xdev\.auth\.[A-Za-z0-9_-]*/g, 'xdev.auth.[redacted]')
+    .replace(/xdev\.ticket\.[A-Za-z0-9_.-]*/g, 'xdev.ticket.[redacted]')
     .replace(/(Bearer\s+)[^\s,"']+/gi, '$1[redacted]')
     .replace(/(code=)[A-Za-z0-9_-]+/g, '$1[redacted]');
 }

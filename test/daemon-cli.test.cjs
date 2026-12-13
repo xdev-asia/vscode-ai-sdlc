@@ -120,6 +120,29 @@ describe('xdev-ai commands', () => {
     }
   });
 
+  test('review LOW: the browser gets the one-time code from a file only this user reads, not from the launcher\'s command line', () => {
+    const data = mkdtempSync(join(tmpdir(), 'xdev-cli-launch-'));
+    try {
+      const { launchFile } = require('../dist/daemon/cli.js');
+      const code = 'A'.repeat(43);
+      const url = `http://127.0.0.1:8790/#code=${code}`;
+      const path = launchFile(data, url);
+      assert.ok(!path.includes(code), 'the path the launcher gets has no code');
+      assert.ok(path.startsWith(data));
+      const html = require('node:fs').readFileSync(path, 'utf8');
+      assert.ok(html.includes(`url=${url}`), html);
+      assert.doesNotMatch(html, /<script/i, 'a refresh, no script');
+      if (process.platform !== 'win32') assert.equal(require('node:fs').statSync(path).mode & 0o777, 0o600);
+      else {
+        const icacls = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'icacls.exe');
+        const entries = require('node:child_process').execFileSync(icacls, [path, '/q'], { encoding: 'utf8' }).replace(path, '').split(/\r?\n/).filter(l => /:\(/.test(l));
+        assert.equal(entries.length, 1, entries.join(' | '));
+      }
+    } finally {
+      rmSync(data, { recursive: true, force: true });
+    }
+  });
+
   test('unknown commands are refused with usage', async () => {
     const out = io();
     assert.equal(await runCli(['launch'], out), 2);

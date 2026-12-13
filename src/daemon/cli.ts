@@ -4,6 +4,7 @@ import { request } from 'node:http';
 import { join } from 'node:path';
 import { keyFile, proof, redact, sameProof, token } from './auth';
 import { chooseDataFolder, daemonFile, defaultPort, type DaemonInfo, type PathEnvironment } from './paths';
+import { writePrivateFile } from './private-file';
 import { findPtyHost, processAlive, PtyHostClient } from './pty-client';
 
 /**
@@ -14,8 +15,8 @@ import { findPtyHost, processAlive, PtyHostClient } from './pty-client';
 export interface CliIo {
   out(text: string): void;
   err(text: string): void;
-  /** Opens the page in the browser. */
-  openUrl(url: string): Promise<void> | void;
+  /** Opens the page in the browser; `data` is the data folder, for the launch file of `openInBrowser`. */
+  openUrl(url: string, data: string): Promise<void> | void;
   environment?: PathEnvironment;
   /** Starts the daemon process; by default `node dist/daemon/main.js` detached. */
   spawnDaemon?(data: string, port: number | undefined): void;
@@ -86,11 +87,26 @@ function option(argv: string[], name: string): string | undefined {
   return index >= 0 ? argv[index + 1] : undefined;
 }
 
-/** Opens a URL with the platform's handler, without a shell parsing it. */
-export function openInBrowser(url: string): Promise<void> {
+export const launchFileName = 'open.html';
+
+/**
+ * Writes a page only this user can read that sends the browser on to `url`, and returns its path. The one-time code is in
+ * `url`; a command line can be read by other processes, so the launcher gets this path instead. The next `open` overwrites
+ * the file, and the code in it is good once, for 60 seconds.
+ */
+export function launchFile(data: string, url: string): string {
+  const path = join(data, launchFileName);
+  const attribute = url.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+  writePrivateFile(path, `<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="refresh" content="0;url=${attribute}"><title>xDev AI</title>\n`);
+  return path;
+}
+
+/** Opens the page with the platform's handler, without a shell parsing it, through `launchFile` so the code is not on a command line. */
+export function openInBrowser(url: string, data: string): Promise<void> {
+  const target = launchFile(data, url);
   const [command, args] = process.platform === 'win32'
-    ? [join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'rundll32.exe'), ['url.dll,FileProtocolHandler', url]]
-    : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
+    ? [join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'rundll32.exe'), ['url.dll,FileProtocolHandler', target]]
+    : process.platform === 'darwin' ? ['open', [target]] : ['xdg-open', [target]];
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { stdio: 'ignore', detached: true, windowsHide: true });
     child.on('error', reject);
@@ -147,7 +163,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   async function open(port: number, key: Buffer): Promise<void> {
     const { code } = await provenRequest(port, key, 'code', timeoutMs);
     if (typeof code !== 'string') throw new Error('The daemon gave no code.');
-    await io.openUrl(`http://127.0.0.1:${port}/#code=${code}`);
+    await io.openUrl(`http://127.0.0.1:${port}/#code=${code}`, data);
     io.out(`Opened xDev AI at http://127.0.0.1:${port}/\n`);
   }
 

@@ -35,6 +35,8 @@ export interface DaemonContext {
   /** Called by `/local/stop`. */
   stop(): void;
   now?: () => number;
+  /** How often sessions past their idle time or age are ended, with their sockets and streams (default a minute). */
+  sessionSweepMs?: number;
 }
 
 interface Route {
@@ -121,6 +123,16 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
   const sockets = attachSocketServer(context);
   const ptyPort = () => context.terminals?.port ?? context.ptyPort;
 
+  // A session that passes 12 idle hours or 7 days ends as a sign-out does: its /ws sockets close and its streams on port Q end.
+  const sweep = setInterval(() => {
+    for (const id of context.sessions.expire()) {
+      context.log('session: a session expired');
+      sockets.closeSession(id);
+      void context.terminals?.closeSession(id);
+    }
+  }, context.sessionSweepMs ?? 60_000);
+  sweep.unref();
+
   /** Runs a terminals action, turning its refusals into HTTP errors. */
   async function terminals<T>(action: (terminals: DaemonTerminals) => Promise<T>): Promise<T> {
     if (!context.terminals) throw new HttpError(503, 'This daemon runs without terminals.');
@@ -188,7 +200,6 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
         const body = await readJson(q, 4096);
         if (!isToken(body.challenge)) throw new HttpError(400, 'The challenge must be 32 bytes in base64url.');
         const challenge = challenges.issue(body.challenge);
-        if (!challenge) throw new HttpError(429, 'Too many open challenges. Try again in a minute.');
         json(r, 200, { challenge, proof: proof(context.key, 'daemon', context.port, body.challenge, challenge) });
       },
     },
@@ -311,7 +322,15 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
       else response.destroy();
     });
   });
-  server.on('upgrade', (request, socket, head) => sockets.upgrade(request, socket, head));
+  server.on('upgrade', (request, socket, head) => {
+    // An 'upgrade' listener that throws would end the daemon: answer 500 and log instead.
+    try {
+      sockets.upgrade(request, socket, head);
+    } catch (error) {
+      context.log(`ws: upgrade failed: ${redact(String((error as Error)?.message ?? error))}`);
+      socket.end('HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+    }
+  });
   server.on('clientError', (_error, socket) => socket.destroy());
 
   return {
@@ -333,6 +352,7 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
       });
     },
     async close() {
+      clearInterval(sweep);
       const closed = new Promise<void>(resolve => server.close(() => resolve()));
       server.closeAllConnections();
       await sockets.shutdown();

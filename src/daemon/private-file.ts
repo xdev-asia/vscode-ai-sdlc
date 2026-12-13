@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, closeSync, openSync, renameSync, rmSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, openSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 
@@ -24,13 +24,29 @@ export function currentUserSid(): string {
   return (sid = match[1]);
 }
 
-/** Restricts an existing file to this user: on Windows, inheritance removed and one grant of full control. */
-export function restrictToUser(path: string): void {
+/**
+ * A file that was just created has only the entries it inherits from its folder: removing inheritance and granting the user
+ * full control leaves that grant alone.
+ */
+function restrictNewFile(path: string): void {
   if (process.platform !== 'win32') {
     chmodSync(path, 0o600);
     return;
   }
   execFileSync(system32('icacls.exe'), [path, '/inheritance:r', '/grant:r', `*${currentUserSid()}:F`], { stdio: 'pipe', windowsHide: true });
+}
+
+/**
+ * Restricts an existing file to this user. On Windows an existing file can carry explicit entries (someone granted Users
+ * read), which `/inheritance:r` and `/grant:r` keep; so its content is written again into a new file that is restricted from
+ * the start, and that file replaces it.
+ */
+export function restrictToUser(path: string): void {
+  if (process.platform !== 'win32') {
+    chmodSync(path, 0o600);
+    return;
+  }
+  writePrivateFile(path, readFileSync(path));
 }
 
 /**
@@ -42,7 +58,7 @@ export function writePrivateFile(path: string, content: string | Buffer): void {
   const fd = openSync(temp, 'wx', 0o600);
   try {
     closeSync(fd);
-    restrictToUser(temp);
+    restrictNewFile(temp);
     const out = openSync(temp, 'w');
     try { writeSync(out, typeof content === 'string' ? Buffer.from(content, 'utf8') : content); } finally { closeSync(out); }
     renameSync(temp, path);

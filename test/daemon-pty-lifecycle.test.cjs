@@ -127,6 +127,57 @@ test('a live program on the recorded port that cannot prove itself is refused an
   }
 });
 
+test('review HIGH 1: a pty host that does not finish the handshake in time, or answers the upgrade with another status, is kept: ensurePtyHost fails and starts none', { timeout: 60_000 }, async () => {
+  const { data, key } = dataFolder();
+  const { createServer } = require('node:http');
+  // Accepts the WebSocket and never answers the hello: a busy pty host.
+  const silent = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  // Answers the upgrade with 500.
+  const failing = createServer((_request, response) => { response.statusCode = 500; response.end(); });
+  failing.on('upgrade', (_request, socket) => socket.end('HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n'));
+  try {
+    await new Promise(resolve => silent.once('listening', resolve));
+    await new Promise(resolve => failing.listen(0, '127.0.0.1', resolve));
+    for (const port of [silent.address().port, failing.address().port]) {
+      const record = JSON.stringify({ pid: process.pid, port, protocol: 1 });
+      writeFileSync(join(data, protocol.ptyHostFile), record);
+      await assert.rejects(client.ensurePtyHost({ dataFolder: data, key, daemonPort, script, timeoutMs: 500 }));
+      assert.equal(readFileSync(join(data, protocol.ptyHostFile), 'utf8'), record, `ptyhost.json naming port ${port} is kept and no pty host was started over it`);
+    }
+  } finally {
+    silent.close();
+    failing.close();
+    remove(data);
+  }
+});
+
+test('review HIGH 1: nothing listening on the recorded port of a live pid (ECONNREFUSED) replaces ptyhost.json with a new pty host started outside the data folder', { skip, timeout: 60_000 }, async () => {
+  const { data, key } = dataFolder();
+  let pid;
+  try {
+    const closed = require('node:net').createServer();
+    await new Promise(resolve => closed.listen(0, '127.0.0.1', resolve));
+    const port = closed.address().port;
+    await new Promise(resolve => closed.close(resolve));
+    writeFileSync(join(data, protocol.ptyHostFile), JSON.stringify({ pid: process.pid, port, protocol: 1 }));
+    const daemon = await client.ensurePtyHost({ dataFolder: data, key, daemonPort, script });
+    pid = daemon.pid;
+    assert.notEqual(pid, process.pid);
+    assert.equal(client.findPtyHost(data).pid, pid);
+    // review LOW: the pty host's working folder is not the data folder, so the folder can be moved or removed (Windows locks a cwd).
+    if (process.platform === 'win32') {
+      const moved = `${data}-moved`;
+      require('node:fs').renameSync(data, moved);
+      require('node:fs').renameSync(moved, data);
+    }
+    await daemon.request('shutdown');
+    await waitUntil(() => !client.processAlive(pid), 15_000, 'the pty host ends');
+  } finally {
+    if (pid) stop(pid);
+    remove(data);
+  }
+});
+
 function standIn(folder, provider) {
   if (process.platform === 'win32') {
     const file = join(folder, `fake-${provider}.cmd`);

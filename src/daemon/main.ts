@@ -1,6 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadOrCreateKey, redact, Sessions, sessionsFile } from './auth';
+import { logCrashes } from './crash-log';
 import { createDaemonServer, type DaemonServer } from './http';
 import { daemonFile, defaultPort, lockFile, type DaemonInfo } from './paths';
 import { DaemonTerminals } from './terminals';
@@ -18,6 +19,10 @@ export interface DaemonOptions {
    * `false` runs the daemon without terminals (tests of the HTTP server alone).
    */
   ptyHost?: false | { script?: string; args?: string[] };
+  /** The clock of sessions, codes, and challenges (tests). */
+  now?: () => number;
+  /** How often expired sessions are ended with their sockets and streams (default a minute). */
+  sessionSweepMs?: number;
 }
 
 export interface RunningDaemon {
@@ -67,7 +72,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   let terminals: DaemonTerminals | undefined;
   try {
     const key = loadOrCreateKey(data);
-    const sessions = new Sessions(join(data, sessionsFile));
+    const sessions = new Sessions(join(data, sessionsFile), { log, ...(options.now ? { now: options.now } : {}) });
     const version = packageVersion();
     if (options.ptyHost !== false) terminals = new DaemonTerminals({ dataFolder: data, key, log, ...(options.ptyHost ?? {}) });
     let finish!: () => void;
@@ -87,6 +92,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       port: 0, key, version, sessions, log, terminals,
       mediaFolder: options.mediaFolder ?? join(__dirname, '..', '..', 'media'),
       stop: () => { void stop(); },
+      ...(options.now ? { now: options.now } : {}),
+      ...(options.sessionSweepMs ? { sessionSweepMs: options.sessionSweepMs } : {}),
     };
     server = createDaemonServer(context);
     const sockets = server.sockets;
@@ -100,12 +107,13 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       log(`daemon: port ${preferred} is busy, taking a free one`);
       port = await server.listen(0);
     }
-    // The pty host needs the daemon's port: it accepts terminal streams only from the shell's origin http://127.0.0.1:<P>.
-    // A daemon whose pty host cannot start still serves its page; the terminals API answers 503 and tries again.
-    await terminals?.start(port).catch((error: unknown) => log(`terminals: ${error instanceof Error ? error.message : String(error)}`));
+    // daemon.json first: `xdev-ai start` waits for it, and the pty host can take up to 15 s to start.
     const info: DaemonInfo = { pid: process.pid, port, version, startedAt: new Date().toISOString() };
     writeFileSync(join(data, daemonFile), JSON.stringify(info, null, 2));
     log(`daemon: listening on http://127.0.0.1:${port}`);
+    // The pty host needs the daemon's port: it accepts terminal streams only from the shell's origin http://127.0.0.1:<P>.
+    // A daemon whose pty host cannot start still serves its page; the terminals API answers 503 and tries again.
+    await terminals?.start(port).catch((error: unknown) => log(`terminals: ${error instanceof Error ? error.message : String(error)}`));
     return { port, server, terminals, stopped, stop };
   } catch (error) {
     await terminals?.dispose().catch(() => undefined);
@@ -127,10 +135,9 @@ async function main(argv: string[]): Promise<void> {
   const port = argument(argv, '--port');
   const logFile = join(data, 'daemon.log');
   mkdirSync(data, { recursive: true });
-  const daemon = await startDaemon({
-    data, port: port === undefined ? undefined : Number(port),
-    log: line => { try { appendFileSync(logFile, `${new Date().toISOString()} ${line}\n`); } catch { /* no log */ } },
-  });
+  const log = (line: string) => { try { appendFileSync(logFile, `${new Date().toISOString()} ${redact(line)}\n`); } catch { /* no log */ } };
+  logCrashes(process, log);
+  const daemon = await startDaemon({ data, port: port === undefined ? undefined : Number(port), log });
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => { void daemon.stop(); });
   await daemon.stopped;
 }

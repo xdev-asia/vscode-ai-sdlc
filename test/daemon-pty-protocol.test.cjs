@@ -164,7 +164,7 @@ test('settings out of range read as the defaults', () => {
 // sides derive the same ticket key without sending it.
 
 /** A stand-in pty host on /control that follows the handshake of pty-protocol.ts, with knobs to break it. */
-function standIn(key, { protocol = p.ptyProtocolVersion, wrongProof = false, protocolError = false, onRequest } = {}) {
+function standIn(key, { protocol = p.ptyProtocolVersion, wrongProof = false, protocolError = false, deafAfterReady = false, onRequest } = {}) {
   const { createServer } = require('node:http');
   const { WebSocketServer } = require('ws');
   const server = createServer();
@@ -189,6 +189,8 @@ function standIn(key, { protocol = p.ptyProtocolVersion, wrongProof = false, pro
           state.daemonProven = true;
           state.ticketKey = p.ticketKey(key, port, daemonChallenge, hostChallenge);
           ws.send(JSON.stringify({ type: 'ready' }));
+          // A pty host that hangs: it reads nothing more, so a close frame is never answered.
+          if (deafAfterReady) ws._socket.pause();
         } else if (typeof message.id === 'number') {
           ws.send(JSON.stringify({ id: message.id, ...(onRequest ? onRequest(message) : { ok: true, result: {} }) }));
         }
@@ -238,4 +240,17 @@ test('control: another protocol version is refused by the daemon, whether the pt
       assert.deepEqual(host.state.received, ['hello'], 'no prove message');
     } finally { host.close(); }
   }
+});
+
+test('review LOW: closing the control connection to a pty host that does not answer the close frame ends within about 2 seconds', { timeout: 60_000 }, async () => {
+  const key = randomBytes(32);
+  const host = await standIn(key, { deafAfterReady: true });
+  try {
+    const daemon = await client.PtyHostClient.connect({ port: host.port, key, daemonPort: 8790 });
+    const started = Date.now();
+    await daemon.close();
+    const took = Date.now() - started;
+    assert.ok(took < 4_000, `close took ${took} ms`);
+    assert.equal(daemon.connected, false);
+  } finally { host.close(); }
 });

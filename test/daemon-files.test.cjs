@@ -56,6 +56,16 @@ test('a daemon.key written with wider rights is narrowed when the daemon reads i
   assertPrivate(path);
 }));
 
+test('review LOW: a daemon.key with an extra explicit entry (Users may read) loses it when the daemon reads it', { skip: process.platform !== 'win32' && 'Windows ACLs only' }, () => withFolder(folder => {
+  const path = join(folder, 'daemon.key');
+  writeFileSync(path, Buffer.alloc(32, 7));
+  execFileSync(system32('icacls.exe'), [path, '/inheritance:r', '/grant:r', `*${currentUserSid()}:F`, '/grant', '*S-1-5-32-545:R'], { stdio: 'pipe' });
+  assert.equal(aclEntries(path).length, 2, 'the test file has the extra entry');
+  loadOrCreateKey(folder);
+  assertPrivate(path);
+  assert.deepEqual(readdirSync(folder), ['daemon.key'], 'no temporary file is left');
+}));
+
 test('sessions.json is only this user\'s', () => withFolder(folder => {
   new Sessions(join(folder, 'sessions.json')).create();
   assertPrivate(join(folder, 'sessions.json'));

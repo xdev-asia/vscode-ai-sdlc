@@ -3,7 +3,8 @@
 // forwards the pty host's events to the shell over /ws, and keeps the terminal records as part 3.2 says.
 // Checks: 1 (the terminals routes need the secret), 4 (through the daemon), 8 (daemon restart, the record part).
 const assert = require('node:assert/strict');
-const { existsSync, mkdtempSync, readFileSync, rmSync } = require('node:fs');
+const { execFileSync } = require('node:child_process');
+const { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } = require('node:fs');
 const { request } = require('node:http');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
@@ -90,6 +91,19 @@ function remove(path) {
   try { rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* left in the temporary folder */ }
 }
 
+/** Only this user may read the file: one explicit full-control entry for the user on Windows (by SID or name), 0600 elsewhere. */
+function assertPrivate(path) {
+  if (process.platform !== 'win32') return assert.equal(statSync(path).mode & 0o777, 0o600);
+  const system32 = program => join(process.env.SystemRoot || 'C:\\Windows', 'System32', program);
+  const entries = execFileSync(system32('icacls.exe'), [path, '/q'], { encoding: 'utf8' }).replace(path, '').split(/\r?\n/).map(l => l.trim()).filter(l => /:\(/.test(l));
+  assert.equal(entries.length, 1, `${path}: ${entries.join(' | ')}`);
+  const { currentUserSid } = require('../dist/daemon/private-file.js');
+  const who = entries[0].slice(0, entries[0].indexOf(':('));
+  const user = execFileSync(system32('whoami.exe'), { encoding: 'utf8' }).trim().toLowerCase();
+  assert.ok(who.toLowerCase() === user || who === currentUserSid(), `${who} is not this user`);
+  assert.equal(entries[0].slice(entries[0].indexOf(':(')), ':(F)');
+}
+
 /** Ends the pty host of the folder, if one still runs. */
 function endPtyHost(data) {
   const record = client.findPtyHost(data);
@@ -141,11 +155,15 @@ describe('the terminals API (checks 1 and 4 through the daemon)', () => {
       assert.equal(opened.status, 200, opened.text);
       const id = opened.json.id;
       assert.equal(opened.json.name, 'fake echo');
+      assert.equal('env' in opened.json, false, 'review MEDIUM 4: the open answer carries no environment');
 
       const listed = await page.list();
       assert.equal(listed.status, 200);
       assert.deepEqual(listed.json.terminals.map(t => t.id), [id]);
+      assert.equal('env' in listed.json.terminals[0], false, 'review MEDIUM 4: the list carries no environment');
       assert.deepEqual(listed.json.records.map(r => r.id), [id], 'the terminal has a record');
+      assertPrivate(join(data, 'state', 'terminals.json'));
+      assert.deepEqual(readdirSync(join(data, 'state')), ['terminals.json'], 'review MEDIUM 5: no temporary file is left');
 
       const ticket = await page.ticket(id);
       assert.equal(ticket.status, 200, ticket.text);
@@ -162,6 +180,7 @@ describe('the terminals API (checks 1 and 4 through the daemon)', () => {
       await waitUntil(async () => (await page.list()).json.terminals[0].cols === 100, 10_000, 'the resize');
 
       await waitUntil(() => events.of('terminal.opened').some(m => m.terminal.id === id), 10_000, 'the opened event on /ws');
+      assert.equal('env' in events.of('terminal.opened').find(m => m.terminal.id === id).terminal, false, 'review MEDIUM 4: the opened event carries no environment');
 
       const closed = await page.close(id);
       assert.equal(closed.status, 200);
@@ -232,7 +251,7 @@ describe('daemon restart (check 8, the record part)', () => {
       assert.equal(listed.status, 200, 'sessions.json kept the session');
       assert.deepEqual(listed.json.terminals.map(t => t.id).sort(), [...ids].sort(), 'the new daemon lists the three terminals');
       assert.deepEqual(listed.json.records.map(r => r.id).sort(), [...ids].sort(), 'the record of the terminal that ended with `process` is gone');
-      assert.equal(listed.json.terminals.find(t => t.id === ids[1]).env.CLAUDE_CONFIG_DIR, join(data, 'account-1'));
+      assert.equal(daemon.terminals.host.envOf(ids[1]).CLAUDE_CONFIG_DIR, join(data, 'account-1'), 'the daemon itself still knows the environment');
 
       const again = (await page.ticket(ids[0])).json;
       const tab = await attach(again.port, ids[0], again.ticket, daemon.port);
@@ -244,18 +263,119 @@ describe('daemon restart (check 8, the record part)', () => {
       process.kill(ptyHost.pid); // the pty host ends without a goodbye
       await waitUntil(() => events.of('terminal.closed').length === 3, 15_000, 'three closed events');
       assert.deepEqual(events.of('terminal.closed').map(m => m.exit.reason), ['shutdown', 'shutdown', 'shutdown']);
+      const kept = JSON.parse(readFileSync(join(data, 'state', 'terminals.json'), 'utf8')).terminals;
+      assert.deepEqual(kept.map(r => r.id).sort(), [...ids].sort(), 'records of terminals ended with `shutdown` stay');
+      assert.equal(kept.find(r => r.id === ids[2]).name, 'fake echo');
+      // review MEDIUM 7: the next pty host does not know them; until step D reopens them (check 8), they are pruned then.
       const records = await waitUntil(async () => {
         const now = await page.list();
         return now.status === 200 && now.json.terminals.length === 0 ? now.json.records : undefined;
       }, 15_000, 'no live terminals');
-      assert.deepEqual(records.map(r => r.id).sort(), [...ids].sort(), 'records of terminals ended with `shutdown` stay');
-      assert.equal(records.find(r => r.id === ids[2]).name, 'fake echo');
-      assert.ok(existsSync(join(data, 'state', 'terminals.json')));
+      assert.notEqual(client.findPtyHost(data).pid, ptyHost.pid, 'a new pty host serves the daemon');
+      assert.deepEqual(records, [], 'records of the pty host that is gone are pruned');
       events.socket.close();
     } finally {
       await daemon.stop();
       endPtyHost(data);
       if (ptyHost) try { process.kill(ptyHost.pid); } catch { /* gone */ }
+      remove(data);
+    }
+  });
+});
+
+describe('review findings on the daemon with terminals', () => {
+  test('MEDIUM 3: a session that passes its idle time is closed on /ws and its streams on port Q end, with no sign-out', { skip, timeout: 60_000 }, async () => {
+    const data = folder();
+    let offset = 0;
+    const daemon = await startDaemon({ data, port: 0, log: () => {}, now: () => Date.now() + offset, sessionSweepMs: 50 });
+    try {
+      const key = readFileSync(join(data, 'daemon.key'));
+      const page = shell(daemon.port, (await signIn(daemon.port, key)).secret);
+      const other = shell(daemon.port, (await signIn(daemon.port, key)).secret);
+      const id = (await page.open(harness.cliOptions('echo', ['expiry']))).json.id;
+      const ticket = (await page.ticket(id)).json;
+      const tab = await attach(ticket.port, id, ticket.ticket, daemon.port);
+      await tab.waitFor('argv ["expiry"]');
+      const events = await page.events();
+      const closed = new Promise(resolve => events.socket.on('close', code => resolve(code)));
+      // The other session stays in use; the first one goes idle for 12 hours.
+      for (let hour = 0; hour < 12; hour++) {
+        offset += 3600_000;
+        assert.equal((await other.list()).status, 200);
+      }
+      offset += 1;
+      assert.equal(await closed, 4401, 'the shell socket of the expired session is closed');
+      await waitUntil(() => tab.closed, 10_000, 'the stream of the expired session ends');
+      assert.equal(tab.closed.code, 4003);
+      assert.equal((await page.list()).status, 401);
+      assert.deepEqual((await other.list()).json.terminals.map(t => t.id), [id], 'the terminal keeps running');
+    } finally {
+      await daemon.stop();
+      endPtyHost(data);
+      remove(data);
+    }
+  });
+
+  test('MEDIUM 6: daemon.json is written and the daemon answers before the pty host has started', { timeout: 60_000 }, async () => {
+    const data = folder();
+    // A pty host that takes 1.5 s and then fails at start.
+    const slow = join(data, 'slow-pty-host.cjs');
+    writeFileSync(slow, 'setTimeout(() => process.exit(1), 1500);\n');
+    const started = Date.now();
+    const starting = startDaemon({ data, port: 0, log: () => {}, ptyHost: { script: slow } });
+    let daemon;
+    try {
+      await waitUntil(() => existsSync(join(data, 'daemon.json')), 10_000, 'daemon.json');
+      assert.ok(Date.now() - started < 1_400, `daemon.json came after ${Date.now() - started} ms, as late as the pty host`);
+      const { provenRequest } = require('../dist/daemon/cli.js');
+      const info = JSON.parse(readFileSync(join(data, 'daemon.json'), 'utf8'));
+      const status = await provenRequest(info.port, readFileSync(join(data, 'daemon.key')), 'status');
+      assert.equal(status.port, info.port, 'the daemon answers xdev-ai while the pty host starts');
+      daemon = await starting;
+      assert.equal(daemon.port, info.port);
+    } finally {
+      await (daemon ?? await starting.catch(() => undefined))?.stop();
+      remove(data);
+    }
+  });
+
+  test('check 12: an env value null removes the variable; closeWhere on an account\'s CLAUDE_CONFIG_DIR ends exactly its terminals with reason host and removes their records', { skip, timeout: 90_000 }, async () => {
+    const data = folder();
+    process.env.XDEV_NULL_CHECK = 'inherited';
+    let daemon;
+    try {
+      daemon = await startDaemon({ data, port: 0, log: () => {} });
+      const page = shell(daemon.port, (await signIn(daemon.port, readFileSync(join(data, 'daemon.key')))).secret);
+      const events = await page.events();
+      const accountA = join(data, 'claude', 'a'), accountB = join(data, 'claude', 'b');
+      const open = async (name, env) => {
+        const opened = await page.open(harness.cliOptions('echo', [name], { env }));
+        assert.equal(opened.status, 200, opened.text);
+        return opened.json.id;
+      };
+      const a1 = await open('a1', { CLAUDE_CONFIG_DIR: accountA, XDEV_NULL_CHECK: null, XDEV_PTY_ENV_CHECK: 'XDEV_NULL_CHECK,CLAUDE_CONFIG_DIR' });
+      const a2 = await open('a2', { CLAUDE_CONFIG_DIR: accountA });
+      const b1 = await open('b1', { CLAUDE_CONFIG_DIR: accountB, XDEV_PTY_ENV_CHECK: 'XDEV_NULL_CHECK' });
+
+      const tabFor = async id => { const t = (await page.ticket(id)).json; return attach(t.port, id, t.ticket, daemon.port); };
+      const tabA = await tabFor(a1);
+      await tabA.waitFor('env CLAUDE_CONFIG_DIR=set');
+      assert.match(await tabA.text(), /env XDEV_NULL_CHECK=unset/, 'null removed the variable the pty host had');
+      const tabB = await tabFor(b1);
+      await tabB.waitFor('env XDEV_NULL_CHECK=set');
+
+      assert.equal(daemon.terminals.host.closeWhere(env => env.CLAUDE_CONFIG_DIR === accountA), 2);
+      await waitUntil(() => events.of('terminal.closed').length === 2, 15_000, 'two closed events');
+      assert.deepEqual(events.of('terminal.closed').map(m => m.terminal).sort(), [a1, a2].sort());
+      assert.deepEqual(events.of('terminal.closed').map(m => m.exit.reason), ['host', 'host']);
+      const listed = await page.list();
+      assert.deepEqual(listed.json.terminals.map(t => t.id), [b1], 'the other account\'s terminal goes on');
+      assert.deepEqual(listed.json.records.map(r => r.id), [b1], 'the records of the closed terminals are removed');
+      events.socket.close();
+    } finally {
+      delete process.env.XDEV_NULL_CHECK;
+      await daemon?.stop();
+      endPtyHost(data);
       remove(data);
     }
   });

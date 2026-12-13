@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { readFileSync, unlinkSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocket } from 'ws';
 import type { HostDisposable, HostEvent, HostTerminals, TerminalClosed, TerminalEnv, TerminalExitReason, TerminalHandle, TerminalOptions } from '../host';
@@ -90,8 +91,10 @@ export function findPtyHost(dataFolder: string): PtyHostRecord | undefined {
 /** Starts the pty host detached, without a window, so that it outlives the daemon; resolves when its ptyhost.json names it. */
 export async function startPtyHost(options: { dataFolder: string; script?: string; timeoutMs?: number; args?: string[] }): Promise<PtyHostRecord> {
   const script = options.script ?? join(__dirname, 'pty-host-main.js');
+  // The working folder is the user's home, not the data folder: Windows locks a process's working folder, and the pty host
+  // outlives the daemon, so the data folder could not be moved or removed while it runs.
   const child = spawn(process.execPath, [script, '--data', options.dataFolder, ...(options.args ?? [])], {
-    detached: true, windowsHide: true, stdio: 'ignore', cwd: options.dataFolder
+    detached: true, windowsHide: true, stdio: 'ignore', cwd: homedir()
   });
   child.unref();
   const deadline = Date.now() + (options.timeoutMs ?? 15_000);
@@ -202,10 +205,12 @@ export class PtyHostClient extends EventEmitter {
     return this.socket.readyState === WebSocket.OPEN;
   }
 
-  close(): Promise<void> {
+  /** Closes the connection; a pty host that does not answer the close frame within `timeoutMs` is cut off. */
+  close(timeoutMs = 2_000): Promise<void> {
     if (this.socket.readyState === WebSocket.CLOSED) return Promise.resolve();
     return new Promise(resolve => {
-      this.socket.once('close', () => resolve());
+      const timer = setTimeout(() => this.socket.terminate(), timeoutMs);
+      this.socket.once('close', () => { clearTimeout(timer); resolve(); });
       this.socket.close(1000, 'daemon stopped');
     });
   }
@@ -230,17 +235,19 @@ export class PtyHostClient extends EventEmitter {
 }
 
 /**
- * Connects to the pty host of the data folder, or starts one when none runs (a stale ptyhost.json is removed first). A program
- * on the recorded port that cannot prove itself is not replaced: the error says something else holds the port.
+ * Connects to the pty host of the data folder, or starts one when none runs (a stale ptyhost.json is removed first). Only a
+ * recorded port where nothing listens (ECONNREFUSED: the process id was reused by another program) is replaced. Any other
+ * failure (a squatter that cannot prove itself, another protocol, a handshake that timed out, another status, a reset) fails
+ * the call and keeps the running pty host and its record, so a second pty host never starts beside a busy one; the caller
+ * tries again later.
  */
-export async function ensurePtyHost(options: { dataFolder: string; key: Buffer; daemonPort: number; script?: string; args?: string[] }): Promise<PtyHostClient> {
+export async function ensurePtyHost(options: { dataFolder: string; key: Buffer; daemonPort: number; script?: string; args?: string[]; timeoutMs?: number }): Promise<PtyHostClient> {
   const known = findPtyHost(options.dataFolder);
   if (known) {
     try {
-      return await PtyHostClient.connect({ port: known.port, key: options.key, daemonPort: options.daemonPort });
+      return await PtyHostClient.connect({ port: known.port, key: options.key, daemonPort: options.daemonPort, timeoutMs: options.timeoutMs });
     } catch (error) {
-      if (error instanceof PtyHostProofError || error instanceof PtyHostProtocolError) throw error;
-      // Nothing listens there: the process id was reused by another program. Start a new pty host.
+      if ((error as NodeJS.ErrnoException)?.code !== 'ECONNREFUSED') throw error;
       try {
         unlinkSync(join(options.dataFolder, ptyHostFile));
       } catch {
@@ -249,7 +256,7 @@ export async function ensurePtyHost(options: { dataFolder: string; key: Buffer; 
     }
   }
   const started = await startPtyHost({ dataFolder: options.dataFolder, script: options.script, args: options.args });
-  return PtyHostClient.connect({ port: started.port, key: options.key, daemonPort: options.daemonPort });
+  return PtyHostClient.connect({ port: started.port, key: options.key, daemonPort: options.daemonPort, timeoutMs: options.timeoutMs });
 }
 
 function emitter<T>(): { event: HostEvent<T>; fire(value: T): void } {
