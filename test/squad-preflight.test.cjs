@@ -329,3 +329,45 @@ test('the note says why a repository has no checks: its own empty list, a refuse
   assert.match(elsewhere[0].text, /for other repositories, but no verify command is set for it\.$/);
   assert.match(notes({})[0].text, /no verify command is set in xdevAi\.sdlc\.verifyCommands or xdevAi\.sdlc\.repositoryVerifyCommands\.$/);
 });
+
+const accountTexts = {
+  'org-disabled': name => `The organization of account ${name} has turned off Claude Code for it, so a task on ${name} cannot start. Give the task another account, or disable ${name}.`,
+  'signed-out': name => `Account ${name} is signed out. Sign in again, or give the task another account.`
+};
+
+test('an account that cannot start is one stop, with the fixed sentence of its kind and the account name', () => {
+  for (const state of ['org-disabled', 'signed-out']) {
+    const found = preflight({
+      tasks: [{ role: 'Implement', account: 'a', accountName: 'Work', task: 1 }, { role: 'Review', account: 'b', accountName: 'Other', task: 2 }],
+      repos: {}, accounts: { a: { state }, b: { state: 'ok' } }
+    });
+    assert.deepEqual(found.map(finding => [finding.level, finding.code, finding.task]), [['stop', 'account', 1]]);
+    assert.equal(found[0].text, accountTexts[state]('Work'));
+  }
+  assert.equal(findingName('account'), 'Account cannot start');
+});
+
+test('ok, unknown and missing account facts add no stop; two tasks on one account give one finding listing both', () => {
+  for (const state of ['ok', 'unknown']) {
+    assert.deepEqual(preflight({ tasks: [{ role: 'Implement', account: 'a', task: 1 }], repos: {}, accounts: { a: { state } } }), []);
+  }
+  assert.deepEqual(preflight({ tasks: [{ role: 'Implement', account: 'a', task: 1 }], repos: {} }), []);
+  const found = preflight({
+    tasks: [{ role: 'Implement', account: 'a', accountName: 'Work', task: 1 }, { role: 'Tests', account: 'a', accountName: 'Work', task: 3 }],
+    repos: {}, accounts: { a: { state: 'org-disabled' } }
+  });
+  assert.equal(found.length, 1);
+  assert.deepEqual([found[0].task, found[0].tasks], [1, [1, 3]]);
+  assert.equal(found[0].text, accountTexts['org-disabled']('Work'));
+  // Without a name the account's id stands in.
+  assert.equal(preflight({ tasks: [{ role: 'Implement', account: 'a', task: 1 }], repos: {}, accounts: { a: { state: 'signed-out' } } })[0].text, accountTexts['signed-out']('a'));
+});
+
+test('classifyStartFailure reads the class of a failure and nothing else', () => {
+  const { classifyStartFailure } = require('../dist/squad-worker.js');
+  assert.equal(classifyStartFailure('Your organization has disabled Claude subscription access for Claude Code'), 'org-disabled');
+  assert.equal(classifyStartFailure(new Error('Your organization has disabled Claude subscription access for Claude Code.')), 'org-disabled');
+  assert.equal(classifyStartFailure("You've hit your usage limit. Your limit resets at 5pm."), 'ok');
+  assert.equal(classifyStartFailure('Not logged in · Please run /login'), 'signed-out');
+  for (const text of ['', undefined, 'something odd happened', 'Command timed out after 20000ms']) assert.equal(classifyStartFailure(text), 'unknown', String(text));
+});

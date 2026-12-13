@@ -12,6 +12,7 @@ import { codexWindowsSandboxes } from './squad-codex';
 import { allowedFor, listFor, repositoryLists, verifyPlanFor } from './squad-verify';
 import { readCommands, shellStuckNow, type DroppedCommand, type WorkerSettings, workerEffort } from './squad-worker';
 import { repoFacts, type PreflightFacts } from './squad-preflight';
+import { accountCheckModes, type AccountCheckMode } from './squad-account-check';
 import { validBranch } from './squad-worktree';
 import { execCli } from './sdlc-check';
 import type { IssueClis, IssueRef } from './sdlc-issues';
@@ -22,6 +23,18 @@ import { setupLists } from './command-agreement-lists';
 
 export function squadSetting<T>(key: string, fallback: T): T {
   return vscode.workspace.getConfiguration('xdevAi.squad').get<T>(key) ?? fallback;
+}
+
+/** xdevAi.squad.accountCheck; an unknown value is the default, `status`. */
+export function accountCheckMode(): AccountCheckMode {
+  const value = squadSetting<string>('accountCheck', 'status');
+  return accountCheckModes.find(mode => mode === value) ?? 'status';
+}
+
+/** xdevAi.squad.taskBudgetMaxUsd: the most a task's own budget may be; 5 unless set, within 0.05 to 50. */
+export function taskBudgetMaxUsd(): number {
+  const cap = Number(squadSetting<number>('taskBudgetMaxUsd', 5));
+  return Number.isFinite(cap) ? Math.min(Math.max(cap, 0.05), 50) : 5;
 }
 
 /** `xdevAi.squad.planApproval` and `xdevAi.squad.approver`; unset or unknown values leave every decision to the user. */
@@ -40,7 +53,8 @@ export function squadOptions(): SquadOptions {
     accountPool: poolModes.find(candidate => candidate === pool) ?? 'role',
     poolAccounts: squadSetting<unknown[]>('poolAccounts', []).filter((item): item is string => typeof item === 'string'),
     resumeFeedback: squadSetting('resumeFeedback', true),
-    maxParallel: Number(squadSetting<number>('maxParallelRuns', 3))
+    maxParallel: Number(squadSetting<number>('maxParallelRuns', 3)),
+    taskBudgetMaxUsd: taskBudgetMaxUsd()
   };
 }
 

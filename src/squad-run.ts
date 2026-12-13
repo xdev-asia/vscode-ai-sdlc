@@ -686,7 +686,9 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
         const configured = serviceNames.length ? { ...own, env: { ...own.env, ...serviceEnv } } : own;
         const codex = worker.profile.provider === 'codex';
         const chosen = !model ? configured : codex ? { ...configured, codexModel: model } : { ...configured, model };
-        const settings = step.effort ? { ...chosen, effort: step.effort } : chosen;
+        const efforted = step.effort ? { ...chosen, effort: step.effort } : chosen;
+        // The task's own budget replaces the global one for each attempt of the step, also when the global one is 0 (no cap).
+        const settings = step.budgetUsd !== undefined ? { ...efforted, budgetUsd: step.budgetUsd } : efforted;
         const commands = step.role === 'Review' || codex ? undefined : settings.allowedCommands;
         // A Codex reviewer that cannot run "git diff" gets the changes as the extension measured them.
         const blind = step.role === 'Review' ? readOnlyGitNote(worker.profile) : '';

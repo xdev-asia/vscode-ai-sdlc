@@ -14,7 +14,7 @@ const claude = index => ({ provider: 'claude', name: `Account ${index}`, configD
  * A Squad whose host answers the check of the setup with `facts(repos)` and the probe of the shell with `stuck()`.
  * `profiles` are the accounts; `seats` the account index of each role (a role of its own by default).
  */
-async function setup({ facts, stuck = () => false, withCheck = true, profiles, seats, options, repositories, holder } = {}) {
+async function setup({ facts, stuck = () => false, withCheck = true, profiles, seats, options, repositories, holder, accountFacts } = {}) {
   const storage = memento();
   const secrets = new Map();
   const accounts = new Accounts({ get: async key => secrets.get(key), store: async (key, value) => secrets.set(key, value) });
@@ -26,6 +26,7 @@ async function setup({ facts, stuck = () => false, withCheck = true, profiles, s
   const asked = [];
   const probes = [];
   const created = [];
+  const accountCalls = [];
   const host = {
     profiles: async () => profiles, executable: async () => '/bin/claude', folder: () => '/repo',
     settings: () => ({ budgetUsd: 1, allowedCommands: ['npm test'], timeoutMs: 60_000 }),
@@ -33,6 +34,12 @@ async function setup({ facts, stuck = () => false, withCheck = true, profiles, s
     ...(options ? { options: () => options } : {}),
     ...(repositories ? { repositories: async () => repositories } : {}),
     ...(holder ? { gitBashHolder: holder } : {}),
+    ...(accountFacts ? {
+      accountFacts: async (list, signal, how) => {
+        accountCalls.push({ ids: list.map(profile => `${profile.provider}:${profile.configDir.split('/').at(-1)}`), call: how?.call });
+        return accountFacts(list, how);
+      }
+    } : {}),
     worktrees: {
       async create(folder, id) { created.push(folder); return { repo: folder, path: `${folder}/.wt/${id.slice(0, 8)}`, branch: `xdev/squad/${id.slice(0, 8)}`, base: 'base0' }; },
       async commit() { return { commit: 'c0ffee', stat: '', files: 0 }; }, async remove() {}, async changedFiles() { return []; }, async changes() { return []; }, async discard() {}
@@ -43,7 +50,7 @@ async function setup({ facts, stuck = () => false, withCheck = true, profiles, s
     } : {})
   };
   const chat = new SquadChat(storage, accounts, store, () => {}, host);
-  return { chat, accounts, profiles, asked, probes, created, storage, store, host };
+  return { chat, accounts, profiles, asked, probes, created, accountCalls, storage, store, host };
 }
 
 function memento() {
@@ -392,6 +399,156 @@ test('the check has a note while the Git Bash holder of the window is stuck, for
   // A host that cannot say, or that throws, gives no note.
   assert.deepEqual((await (await setup()).chat.checkSetup()).findings, []);
   assert.deepEqual((await (await setup({ holder: () => { throw new Error('no'); } })).chat.checkSetup()).findings, []);
+});
+
+const onAccounts = (...names) => names.map((account, index) => ({ role: index ? 'Review' : 'Implement', brief: 'Do it', account }));
+const noVerify = () => ({ repos: { '.': { verify: [], allowed: ['npm test'] } } });
+const idsOf = list => list.map(profile => `${profile.provider}:${profile.configDir.split('/').at(-1)}`);
+
+test('an account the host says cannot start is a stop on the plan, with the fixed sentence; ok and unknown are not', async () => {
+  const states = { [idOf(1)]: 'org-disabled', [idOf(2)]: 'ok' };
+  const made = await setup({ facts: noVerify, accountFacts: async list => Object.fromEntries(idsOf(list).map(id => [id, { state: states[id] }])) });
+  const plan = await submit(made.chat, onAccounts('Account 1', 'Account 2'));
+  const found = await made.chat.setupFor(plan.id, 1_000);
+  assert.deepEqual(found.map(finding => [finding.level, finding.code, finding.task]), [['stop', 'account', 1], ['note', 'no-verify', undefined]]);
+  assert.equal(found[0].text, 'The organization of account Account 1 has turned off Claude Code for it, so a task on Account 1 cannot start. Give the task another account, or disable Account 1.');
+  await assert.rejects(made.chat.approve(plan.id), /turned off Claude Code|Account cannot start|cannot start/i, 'a stop refuses the approval');
+  for (const state of ['unknown', 'ok']) {
+    const other = await setup({ facts: noVerify, accountFacts: async list => Object.fromEntries(idsOf(list).map(id => [id, { state }])) });
+    const next = await submit(other.chat, onAccounts('Account 1'));
+    assert.deepEqual(codes(await other.chat.setupFor(next.id, 1_000)), ['no-verify'], state);
+  }
+});
+
+test('a host that throws or has no accountFacts gives the other findings and no stop', async () => {
+  const throwing = await setup({ facts: noVerify, accountFacts: async () => { throw new Error('boom'); } });
+  assert.deepEqual(codes(await throwing.chat.setupFor((await submit(throwing.chat, onAccounts('Account 1'))).id, 1_000)), ['no-verify']);
+  assert.equal(throwing.accountCalls.length, 1);
+  const without = await setup({ facts: noVerify });
+  assert.deepEqual(codes(await without.chat.setupFor((await submit(without.chat, onAccounts('Account 1'))).id, 1_000)), ['no-verify']);
+});
+
+test('the host is asked once for the distinct Claude Code accounts of the plan, with the call allowed; Codex accounts are left out', async () => {
+  const codex = { provider: 'codex', name: 'Codex one', configDir: '/profiles/codex/11111111-0000-0000-0000-000000000000' };
+  const made = await setup({ facts: noVerify, profiles: [...roleNames.map((_, index) => claude(index)), codex], seats: [0, 1, 2, 3], accountFacts: async () => ({}) });
+  const plan = await submit(made.chat, [...onAccounts('Account 1', 'Account 1'), { role: 'Tests', brief: 'Test it', account: 'Codex one' }, { role: 'Tests', brief: 'Test it', account: 'Account 2' }]);
+  await made.chat.setupFor(plan.id, 1_000);
+  assert.deepEqual(made.accountCalls, [{ ids: [idOf(1), idOf(2)], call: true }]);
+});
+
+test('the workspace check without a plan asks for stage 1 only, for the accounts of the seats or of the pool', async () => {
+  const seats = await setup({ facts: noVerify, accountFacts: async () => ({}) });
+  await seats.chat.checkSetup();
+  assert.deepEqual(seats.accountCalls, [{ ids: [idOf(1), idOf(2)], call: false }]);
+  const pooled = await setup({ facts: noVerify, accountFacts: async () => ({}), options: { accountPool: 'roundRobin', poolAccounts: [] } });
+  await pooled.chat.checkSetup();
+  assert.deepEqual(pooled.accountCalls.map(call => call.call), [false]);
+  assert.deepEqual(pooled.accountCalls[0].ids, [0, 1, 2, 3].map(idOf));
+  // An account of a seat that is signed out is a stop in the workspace view as well.
+  const signedOut = await setup({ facts: noVerify, accountFacts: async () => ({ [idOf(1)]: { state: 'signed-out' } }) });
+  assert.deepEqual((await signedOut.chat.checkSetup()).findings.map(finding => [finding.level, finding.code]), [['stop', 'account'], ['note', 'no-verify']]);
+});
+
+test('secrets: the host\'s settings.env, a .env value and the CLI output never reach the findings, the card or the MCP views', async t => {
+  const { mkdir, mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
+  const { tmpdir } = require('node:os');
+  const { join } = require('node:path');
+  const { probeAccount } = require('../dist/account-usage.js');
+  const windows = process.platform === 'win32';
+  const secret = 's3cr3t-value';
+  const root = (await mkdtemp(join(tmpdir(), 'xdevsec'))).replace(/\\/g, '/');
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const profiles = roleNames.map((_, index) => ({ provider: 'claude', name: `Account ${index}`, configDir: `${root}/claude/0000000${index}-0000-0000-0000-000000000000` }));
+  for (const profile of profiles) await mkdir(profile.configDir, { recursive: true });
+  await writeFile(join(root, 'cli.cjs'), `${windows ? '' : `#!${process.execPath}\n`}
+const fs = require('node:fs'); const path = require('node:path');
+const dir = process.env.CLAUDE_CONFIG_DIR;
+fs.writeFileSync(path.join(dir, 'seen.json'), JSON.stringify(process.env));
+process.stderr.write('${secret} CLI-OUTPUT Your organization has disabled Claude subscription access for Claude Code');
+process.exitCode = 1;
+`, { mode: 0o700 });
+  const cli = join(root, windows ? 'cli.cmd' : 'cli');
+  if (windows) await writeFile(cli, `@echo off\r\n"${process.execPath}" "%~dp0cli.cjs" %*\r\n`);
+  else await writeFile(cli, await readFile(join(root, 'cli.cjs')), { mode: 0o700 });
+  const made = await setup({
+    profiles, facts: noVerify,
+    accountFacts: async list => Object.fromEntries(await Promise.all(list.map(async profile => [`claude:${profile.configDir.split('/').at(-1)}`, await probeAccount(profile, cli, new AbortController().signal, { call: true })])))
+  });
+  // The project's .env values and a service variable are in the settings a worker gets; the probe must not see them.
+  made.host.settings = () => ({ budgetUsd: 1, allowedCommands: ['npm test'], timeoutMs: 60_000, env: { API_SECRET: secret, DB_URL: `postgres://${secret}` } });
+  const submitTool = mcpTool(t, made, 'xdev_squad_submit_plan');
+  const status = mcpTool(t, made, 'xdev_squad_status');
+  const result = await submitTool({ request: 'Add a health endpoint', summary: 'One step', tasks: [{ role: 'Implement', brief: 'Do it', account: 'Account 1' }] });
+  const stops = result.preflight.filter(finding => finding.code === 'account');
+  assert.deepEqual(stops.map(finding => finding.level), ['stop']);
+  assert.equal(stops[0].text, 'The organization of account Account 1 has turned off Claude Code for it, so a task on Account 1 cannot start. Give the task another account, or disable Account 1.');
+  const views = JSON.stringify([result, (await status()).pendingPlan, made.chat.snapshot().plan, made.chat.pendingPlan()]);
+  assert.equal(views.includes(secret), false);
+  assert.equal(views.includes('CLI-OUTPUT'), false);
+  const seen = JSON.parse(await readFile(`${profiles[1].configDir}/seen.json`, 'utf8'));
+  assert.equal(JSON.stringify(seen).includes(secret), false, 'the CLI never saw the settings');
+  assert.equal(seen.API_SECRET, undefined);
+});
+
+test('in the workspace check one bad pool account is a warning that names it; a stop only when every candidate is bad', async () => {
+  const pool = { accountPool: 'roundRobin', poolAccounts: [] };
+  const one = await setup({ facts: noVerify, options: pool, accountFacts: async () => ({ [idOf(1)]: { state: 'signed-out' }, [idOf(2)]: { state: 'ok' } }) });
+  const found = (await one.chat.checkSetup()).findings.filter(finding => finding.code === 'account');
+  assert.deepEqual(found.map(finding => [finding.level, finding.task]), [['warn', undefined]]);
+  assert.match(found[0].text, /Account 1/);
+  const all = await setup({ facts: noVerify, options: pool, accountFacts: async list => Object.fromEntries(idsOf(list).map(id => [id, { state: 'org-disabled' }])) });
+  const stops = (await all.chat.checkSetup()).findings.filter(finding => finding.code === 'account');
+  assert.deepEqual(stops.map(finding => finding.level), ['stop', 'stop', 'stop', 'stop']);
+});
+
+test('the account check keeps one probe per account, remembers a good answer 10 minutes and a bad one 1 minute, and follows the setting', async () => {
+  const { accountChecker } = require('../dist/squad-account-check.js');
+  const calls = [];
+  let clock = 1_000_000;
+  let state = 'ok';
+  let mode = 'status';
+  const check = accountChecker({
+    mode: () => mode, now: () => clock,
+    probe: async (profile, signal, how) => { calls.push({ name: profile.name, call: how.call }); return { state }; }
+  });
+  const signal = new AbortController().signal;
+  const [one, two] = [claude(1), claude(2)];
+  // Two entries for one account call the probe once; the default setting is stage 1 only, even when the call is allowed.
+  assert.deepEqual(await check([one, one, two], signal, { call: true }), { [idOf(1)]: { state: 'ok' }, [idOf(2)]: { state: 'ok' } });
+  assert.deepEqual(calls, [{ name: 'Account 1', call: false }, { name: 'Account 2', call: false }]);
+  // A second check within 10 minutes calls it zero times.
+  clock += 9 * 60_000;
+  await check([one, two], signal, { call: true });
+  assert.equal(calls.length, 2);
+  // After 10 minutes it asks again.
+  clock += 2 * 60_000;
+  await check([one], signal, { call: true });
+  assert.equal(calls.length, 3);
+  // A bad answer is kept 1 minute only.
+  state = 'signed-out';
+  assert.deepEqual(await check([two], signal), { [idOf(2)]: { state: 'signed-out' } });
+  assert.equal(calls.length, 4);
+  clock += 30_000;
+  await check([two], signal);
+  assert.equal(calls.length, 4, 'inside the minute');
+  clock += 31_000;
+  await check([two], signal);
+  assert.equal(calls.length, 5, 'after the minute');
+  // "call" adds stage 2 for a check that asks for it; "off" asks nothing and gives no fact.
+  mode = 'call';
+  state = 'ok';
+  await check([claude(3)], signal, { call: true });
+  await check([claude(0)], signal, { call: false });
+  await check([claude(0)], signal);
+  assert.deepEqual(calls.slice(5), [{ name: 'Account 3', call: true }, { name: 'Account 0', call: false }]);
+  mode = 'off';
+  clock += 60 * 60_000;
+  assert.deepEqual(await check([one, two], signal, { call: true }), {});
+  assert.equal(calls.length, 7);
+  // A probe that fails gives no fact.
+  mode = 'status';
+  const failing = accountChecker({ mode: () => mode, now: () => clock, probe: async () => { throw new Error('x'); } });
+  assert.deepEqual(await failing([one], signal), {});
 });
 
 test('reading the plan starts no check and no probe: xdev_squad_status at read level shows what is in memory', async t => {

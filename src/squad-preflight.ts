@@ -10,7 +10,7 @@ import { readCommands, splitCommand, type DroppedCommand } from './squad-worker'
  * says what will go wrong; a `note` says what cannot be done, such as checking a run.
  */
 export type PreflightLevel = 'stop' | 'warn' | 'note';
-export type PreflightCode = 'shell' | 'dropped-command' | 'no-verify' | 'same-account' | 'command-not-allowed' | 'service' | 'setup-commands' | 'check-commands' | 'git-bash-holder';
+export type PreflightCode = 'shell' | 'dropped-command' | 'no-verify' | 'same-account' | 'command-not-allowed' | 'service' | 'setup-commands' | 'check-commands' | 'git-bash-holder' | 'account' | 'budget';
 
 export interface PreflightFinding {
   level: PreflightLevel;
@@ -19,6 +19,13 @@ export interface PreflightFinding {
   text: string;
   repo?: string;
   task?: number;
+  /** Every task a finding about one account is about, when there are several. */
+  tasks?: number[];
+}
+
+/** What the check of an account found; a state and nothing else, never a text from the CLI. */
+export interface AccountFact {
+  state: 'ok' | 'signed-out' | 'org-disabled' | 'unknown';
 }
 
 export interface PreflightTask {
@@ -27,6 +34,12 @@ export interface PreflightTask {
   repo?: string;
   /** The account the task will run on; undefined when it is not known. */
   account?: string;
+  /** The account's name, for the sentence of a finding; the id stands in when it is not given. */
+  accountName?: string;
+  /** What one attempt of the task may spend (USD) when it runs on Claude Code; 0 is no limit. */
+  budgetUsd?: number;
+  /** The task asked for its budget itself, instead of taking the global one. */
+  ownBudget?: boolean;
   /** The brief, when there is one to read. */
   brief?: string;
   /** The task's number in the plan, from 1. */
@@ -71,6 +84,8 @@ export interface PreflightInput {
   holder?: HolderState;
   /** How many accounts the person can use in all; with one, Review and Implement cannot be on different ones. */
   accountsAvailable?: number;
+  /** What the host found out about the accounts of the tasks, by the id in `PreflightTask.account`. */
+  accounts?: Readonly<Record<string, AccountFact>>;
 }
 
 /** What the host found out about the setup of some repositories. */
@@ -91,7 +106,7 @@ export const holderFindingText = 'The Git Bash process that xDev AI keeps runnin
 const names: Record<PreflightCode, string> = {
   shell: 'Shell cannot start', 'dropped-command': 'Dropped command', 'no-verify': 'No checks',
   'same-account': 'Same account', 'command-not-allowed': 'Command not allowed', service: 'Service', 'setup-commands': 'Worktree set-up',
-  'check-commands': 'Check commands', 'git-bash-holder': 'Git Bash holder'
+  'check-commands': 'Check commands', 'git-bash-holder': 'Git Bash holder', account: 'Account cannot start', budget: 'Budget'
 };
 
 /** The short plain name of a finding's code. */
@@ -210,6 +225,15 @@ const settingName = (setting: string) => setting.startsWith('xdevAi.') ? setting
 const repoLabel = (repo: string) => repo === '.' ? 'the workspace folder' : repo;
 const rank: Record<PreflightLevel, number> = { stop: 0, warn: 1, note: 2 };
 
+/** The fixed sentence of a state that stops a task; built from the name and the kind only, never from the CLI's own text. */
+export function accountFindingText(state: 'org-disabled' | 'signed-out', name: string): string {
+  return state === 'org-disabled'
+    ? `The organization of account ${name} has turned off Claude Code for it, so a task on ${name} cannot start. Give the task another account, or disable ${name}.`
+    : `Account ${name} is signed out. Sign in again, or give the task another account.`;
+}
+
+const dollars = (value: number) => `$${value.toFixed(2)}`;
+
 export function preflight(input: PreflightInput): PreflightFinding[] {
   const found: PreflightFinding[] = [];
   const tasks = input.tasks;
@@ -247,6 +271,31 @@ export function preflight(input: PreflightInput): PreflightFinding[] {
     if (facts.setupAgreement) found.push({ level: 'stop', code: 'setup-commands', repo, text: agreementFindingText(repo, facts.setupAgreement, facts.setupChanged, 'setup') });
     // The steps run; only the checks fail, with one check that names the setting, until a person here agrees.
     if (facts.checksAgreement) found.push({ level: 'warn', code: 'check-commands', repo, text: agreementFindingText(repo, facts.checksAgreement, facts.checksChanged, 'checks') });
+  }
+  // One stop per account that cannot start, listing its tasks. Other states (ok, unknown) add nothing.
+  const stopped = new Map<string, { state: 'org-disabled' | 'signed-out'; list: PreflightTask[] }>();
+  for (const task of tasks) {
+    const state = task.account ? input.accounts?.[task.account]?.state : undefined;
+    if (!task.account || (state !== 'org-disabled' && state !== 'signed-out')) continue;
+    const entry = stopped.get(task.account) ?? { state, list: [] };
+    entry.list.push(task);
+    stopped.set(task.account, entry);
+  }
+  for (const [id, { state, list }] of stopped) {
+    const numbers = list.flatMap(task => task.task ? [task.task] : []);
+    found.push({
+      level: 'stop', code: 'account', text: accountFindingText(state, list.find(task => task.accountName)?.accountName ?? id),
+      ...(numbers.length ? { task: numbers[0] } : {}), ...(numbers.length > 1 ? { tasks: numbers } : {})
+    });
+  }
+  // A budget the tasks asked for is shown with the most a plan may spend, per attempt of each step. Never a stop.
+  const budgeted = tasks.filter(task => task.budgetUsd !== undefined);
+  const own = budgeted.filter(task => task.ownBudget && task.budgetUsd! > 0);
+  if (own.length) {
+    const each = own.map((task, index) => index ? `task ${task.task ?? '?'} up to ${dollars(task.budgetUsd!)}` : `Task ${task.task ?? '?'} may spend up to ${dollars(task.budgetUsd!)} per attempt`).join(', ');
+    const total = budgeted.reduce((sum, task) => sum + task.budgetUsd!, 0);
+    const unlimited = budgeted.some(task => task.budgetUsd === 0);
+    found.push({ level: 'note', code: 'budget', text: `${each}; the plan up to ${dollars(total)} in all${unlimited ? ', not counting tasks with no limit' : ''}.` });
   }
   const accounts = new Set(tasks.filter(task => task.role === 'Implement' && task.account).map(task => task.account));
   if ((input.accountsAvailable ?? 2) > 1) {

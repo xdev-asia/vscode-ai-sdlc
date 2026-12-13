@@ -50,7 +50,12 @@ function mountSquadChat(vscode, roles) {
     byId('chat-jobs').replaceChildren(...(plan?.jobs ?? []).map((job, index) => {
       const row = document.createElement('li');
       const label = document.createElement('strong');
-      label.textContent = `${job.role} · ${job.profile}${job.model ? ` · ${job.model}` : ''}${job.effort ? ` · ${job.effort} effort` : ''}`;
+      // What one attempt may spend: the task's own budget, or "default $X" (a Codex task reports no cost, so it shows none).
+      const money = value => `$${Number(value).toFixed(2)}`;
+      const budget = job.kind !== 'claude' || job.cli === 'codex' ? ''
+        : typeof job.budgetUsd === 'number' ? ` · ${money(job.budgetUsd)} per attempt`
+          : plan.budgetDefaultUsd > 0 ? ` · default ${money(plan.budgetDefaultUsd)} per attempt` : '';
+      label.textContent = `${job.role} · ${job.profile}${job.model ? ` · ${job.model}` : ''}${job.effort ? ` · ${job.effort} effort` : ''}${budget}`;
       const badge = document.createElement('span');
       badge.className = `badge ${job.kind}`;
       badge.textContent = job.kind === 'claude'
@@ -134,7 +139,8 @@ function mountSquadChat(vscode, roles) {
       const level = order[finding.level] === undefined ? 'warn' : finding.level;
       // The note about checks names its repository itself.
       const named = finding.repo && finding.code !== 'no-verify' && (finding.repo !== '.' || several) ? `${finding.repo}: ` : '';
-      return row(level, `${finding.task ? `Task ${finding.task}: ` : named}${finding.text}`);
+      const place = Array.isArray(finding.tasks) && finding.tasks.length > 1 ? `Tasks ${finding.tasks.join(', ')}: ` : finding.task ? `Task ${finding.task}: ` : named;
+      return row(level, `${place}${finding.text}`);
     });
   }
 

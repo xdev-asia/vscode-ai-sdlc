@@ -147,7 +147,7 @@ export class SquadChat {
       workflowStages: stagesOf(workflow),
       workflowIssue: this.workflowIssue?.id === workflow?.id && this.workflowIssue?.step === workflow?.approved.length
         ? this.workflowIssue?.text : undefined,
-      plan: plan && { id: plan.id, jobs: plan.jobs, repos: plan.repos, parallel: plan.parallel, preflight: this.setupOf(plan.id, false) },
+      plan: plan && { id: plan.id, jobs: plan.jobs, repos: plan.repos, parallel: plan.parallel, preflight: this.setupOf(plan.id, false), budgetDefaultUsd: this.defaultBudget() },
       workers: Boolean(this.host),
       maxParallel: options.maxParallel,
       /** Anything at all is in flight, here or in another window. */
@@ -175,10 +175,11 @@ export class SquadChat {
       id: plan.id,
       repos: plan.repos,
       ...(plan.parallel ? { parallel: true } : {}),
-      jobs: plan.jobs.map(({ role, brief, profile, kind, repo, model, effort, accountId }) => {
+      jobs: plan.jobs.map(({ role, brief, profile, kind, repo, model, effort, budgetUsd, accountId }) => {
         const commands = this.workerCommands({ role, kind, accountId, repo });
         return {
           role, brief, profile, kind: kind ?? 'api' as AgentKind, ...(repo ? { repo } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}),
+          ...(budgetUsd !== undefined ? { budgetUsd } : {}),
           // The CLI a headless task runs, when it is not Claude Code.
           ...(workerCli({ kind, accountId }) === 'codex' ? { cli: 'codex' as const } : {}),
           // The commands a headless Claude Code worker gets, and the configured entries it does not.
@@ -582,6 +583,15 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
     if (steps >= limit) {
       throw new Error(limit === 1 ? 'Wait for the current run or stop it first.'
         : `${steps} runs are working, which is the most allowed at once (xdevAi.squad.maxParallelRuns). Wait for one to finish.`);
+    }
+  }
+
+  /** What one attempt of a Claude Code step may spend when its task asked for no budget of its own (xdevAi.squad.workerBudgetUsd; 0 is no limit). */
+  defaultBudget(): number | undefined {
+    try {
+      return this.host?.settings('Implement').budgetUsd;
+    } catch {
+      return undefined;
     }
   }
 

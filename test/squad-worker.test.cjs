@@ -383,3 +383,13 @@ test('a stop that comes right after the start is not missed', async () => {
   await assert.rejects(pending);
   assert.ok(!hanging.calls.length || hanging.calls[0].child.killed, 'the CLI was not started, or was ended at once');
 });
+
+test('the budget of a step reaches --max-budget-usd unchanged, and 0 leaves the flag out', () => {
+  const budget = budgetUsd => {
+    const args = workerArguments({ role: 'Implement', mode: 'work', prompt: 'p', system: 's', settings: { ...settings, budgetUsd } }, { system: '/tmp/x/system.md' });
+    return args.includes('--max-budget-usd') ? args[args.indexOf('--max-budget-usd') + 1] : undefined;
+  };
+  assert.equal(budget(2), '2');
+  assert.equal(budget(0.25), '0.25');
+  assert.equal(budget(0), undefined);
+});

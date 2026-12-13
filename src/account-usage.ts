@@ -1,9 +1,11 @@
 import { execFile, spawn } from 'node:child_process';
-import { readFile, unlink } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { mkdtemp, readFile, rm, unlink } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, extname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { powershellArguments } from './powershell';
+import type { AccountFact } from './squad-preflight';
+import { classifyStartFailure } from './squad-worker';
 import { findTerminalExecutable, terminalArguments, terminalProfileEnv, type TerminalProfile } from './terminal-profiles';
 
 export interface UsageWindow {
@@ -201,25 +203,99 @@ export async function canCaptureClaudeQuota(configDir: string, cwd?: string): Pr
   return !conflicts.includes(true);
 }
 
+const probeNames = ['PATH', 'HOME', 'USERPROFILE'];
+// PATHEXT is needed too: without it PowerShell starts a .cmd install of the CLI and gets no output (measured).
+const probeWindowsNames = ['SystemRoot', 'ComSpec', 'PATHEXT', 'TEMP', 'TMP'];
+
+/**
+ * The environment a probe of an account's CLI runs in, built from nothing: the account's own variables (its config
+ * directory, which sign-in needs), PATH, HOME and USERPROFILE and, on Windows, SystemRoot, ComSpec, TEMP and TMP.
+ * Nothing else is copied: not the project's .env values, not a service's variables, not the rest of the environment,
+ * because a CLI's failure text can echo its environment.
+ */
+export function probeEnvironment(profile: TerminalProfile, base: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+  const windows = platform === 'win32';
+  const env: NodeJS.ProcessEnv = {};
+  for (const name of [...probeNames, ...(windows ? probeWindowsNames : [])]) {
+    const key = windows ? Object.keys(base).find(candidate => candidate.toLowerCase() === name.toLowerCase()) : name in base ? name : undefined;
+    if (key !== undefined && base[key] !== undefined) env[name] = base[key];
+  }
+  for (const [key, value] of Object.entries(terminalProfileEnv(profile))) if (value !== null) env[key] = value;
+  return env;
+}
+
+interface CliRun {
+  /** Everything the CLI printed. Read for its class only (classifyStartFailure) and then dropped: never stored, shown or logged. */
+  text: string;
+  stdout: string;
+  failed: boolean;
+}
+
+function runCli(executable: string, args: readonly string[], env: NodeJS.ProcessEnv, cwd: string, signal: AbortSignal, timeout: number): Promise<CliRun> {
+  const cli = commandLine(executable, args, env);
+  return new Promise(resolve => {
+    execFile(cli.executable, cli.args, { cwd, env: cli.env, windowsHide: true, signal, timeout, maxBuffer: 64 * 1024 }, (error, stdout, stderr) => {
+      resolve({ text: `${stdout}\n${stderr}`, stdout, failed: Boolean(error) });
+    });
+  });
+}
+
+/** Stage 2 of the check of an account: the smallest headless call Squad's own arguments allow. */
+const probeCallArguments = ['-p', '--output-format', 'json', '--model', 'haiku', '--max-budget-usd', '0.02', '--no-session-persistence', '--tools', 'Read', 'Reply with: ok'];
+
+/**
+ * Whether a Claude Code account can start a step: `claude auth status` (free) and, with `call`, one small call in an empty
+ * temporary folder. The answer is a state and nothing else; the CLI's own text is classified and dropped. A failure that is
+ * not recognised, a timeout or an abort is `unknown`, which never stops a plan.
+ */
+export async function probeAccount(profile: TerminalProfile, preferred: string, signal: AbortSignal, options: { call?: boolean } = {}): Promise<AccountFact> {
+  let folder: string | undefined;
+  try {
+    const executable = await findTerminalExecutable(profile.provider, preferred);
+    if (!executable) return { state: 'unknown' };
+    const env = probeEnvironment(profile);
+    signal.throwIfAborted();
+    const status = await runCli(executable, ['auth', 'status'], env, profile.configDir, signal, 8_000);
+    let auth: Record<string, unknown> | undefined;
+    try { auth = object(JSON.parse(status.stdout)); } catch { /* not JSON: classified below */ }
+    if (auth?.loggedIn === false) return { state: 'signed-out' };
+    if (!auth || status.failed) {
+      const state = classifyStartFailure(status.text);
+      // A recognised failure stands. One that is not recognised is `unknown`, and the call, when asked for, looks again.
+      if (state === 'org-disabled' || state === 'signed-out' || !options.call) return { state: state === 'ok' ? 'unknown' : state };
+    } else if (!options.call) return { state: 'ok' };
+    folder = await mkdtemp(join(tmpdir(), 'xdev-probe-'));
+    signal.throwIfAborted();
+    const call = await runCli(executable, probeCallArguments, env, folder, signal, 20_000);
+    let result: Record<string, unknown> = {};
+    try { result = object(JSON.parse(call.stdout)); } catch { /* the text is classified as it is */ }
+    if (!call.failed && result.is_error !== true) return { state: 'ok' };
+    return { state: classifyStartFailure(call.text) };
+  } catch {
+    return { state: 'unknown' };
+  } finally {
+    if (folder) await rm(folder, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
 export async function readAccountUsage(profile: TerminalProfile, preferred: string, version: string, signal: AbortSignal): Promise<AccountUsage> {
   if (profile.provider === 'gemini') return { windows: [] };
   try {
     const executable = await findTerminalExecutable(profile.provider, preferred);
     if (!executable) return { windows: [], unavailable: true };
-    const env = { ...process.env };
-    for (const [key, value] of Object.entries(terminalProfileEnv(profile))) {
-      if (value === null) delete env[key];
-      else env[key] = value;
-    }
     const cwd = profile.configDir;
     signal.throwIfAborted();
-    if (profile.provider === 'codex') return await readCodex(executable, env, cwd, version, signal);
-    const cli = commandLine(executable, ['auth', 'status'], env);
-    const status = await new Promise<unknown>(resolve => {
-      execFile(cli.executable, cli.args, { cwd, env: cli.env, windowsHide: true, signal, timeout: 8_000, maxBuffer: 64 * 1024 }, (_, stdout) => {
-        try { resolve(JSON.parse(stdout)); } catch { resolve(undefined); }
-      });
-    });
+    if (profile.provider === 'codex') {
+      const env = { ...process.env };
+      for (const [key, value] of Object.entries(terminalProfileEnv(profile))) {
+        if (value === null) delete env[key];
+        else env[key] = value;
+      }
+      return await readCodex(executable, env, cwd, version, signal);
+    }
+    const run = await runCli(executable, ['auth', 'status'], probeEnvironment(profile), cwd, signal, 8_000);
+    let status: unknown;
+    try { status = JSON.parse(run.stdout); } catch { status = undefined; }
     const auth = object(status);
     const plan = label(auth.subscriptionType);
     return { plan, seat: await claudeTeamSeat(cwd, plan), windows: [], signedOut: auth.loggedIn === false, unavailable: !status };
