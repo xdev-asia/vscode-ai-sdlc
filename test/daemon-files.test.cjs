@@ -60,7 +60,8 @@ test('review LOW: a daemon.key with an extra explicit entry (Users may read) los
   const path = join(folder, 'daemon.key');
   writeFileSync(path, Buffer.alloc(32, 7));
   execFileSync(system32('icacls.exe'), [path, '/inheritance:r', '/grant:r', `*${currentUserSid()}:F`, '/grant', '*S-1-5-32-545:R'], { stdio: 'pipe' });
-  assert.equal(aclEntries(path).length, 2, 'the test file has the extra entry');
+  // An elevated creator (the CI runner) also leaves explicit SYSTEM and Administrators entries, so only the Users grant is asserted.
+  assert.match(dacl(path), /\(A;[^)]*;BU\)/, 'the test file has the extra entry for Users');
   loadOrCreateKey(folder);
   assertPrivate(path);
   assert.deepEqual(readdirSync(folder), ['daemon.key'], 'no temporary file is left');
@@ -85,7 +86,9 @@ test('CI fix: explicit grants for SYSTEM and Administrators (as an elevated crea
   assert.match(dacl(path), /\(A;[^)]*;BA\)/, 'and one for Administrators');
   restrictAclToUser(path);
   const aces = dacl(path).match(/\([^)]*\)/g);
-  assert.deepEqual(aces, [`(A;;FA;;;${currentUserSid()})`], dacl(path));
+  // SDDL writes the built-in Administrator account (RID 500, the CI runner's user) as LA instead of its SID.
+  const me = /-500$/.test(currentUserSid()) ? 'LA' : currentUserSid();
+  assert.deepEqual(aces, [`(A;;FA;;;${me})`], dacl(path));
   assert.match(dacl(path), /^D:P/, 'inheritance is off');
   assertPrivate(path);
   assert.deepEqual(readdirSync(folder), ['elevated.json'], 'no helper file is left');
