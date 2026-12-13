@@ -59,6 +59,7 @@ export {
   type SquadTeamRequests, type TerminalKnowledge, type ServicesConfig
 } from './squad-types';
 import { addCounts, type TokenCounts } from './squad-tokens';
+import { releaseDigests } from './squad-digest';
 export { dataNote } from './squad-prompts';
 
 export class SquadChat {
@@ -468,6 +469,7 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
       }
     });
     if (left.length) this.host?.audit?.('services_left_running', true, { runId: record.id, repos: left });
+    await releaseDigests(this, record);
   }
 
   /** Removes a run whose work is merged or pushed, with its worktrees, local branches, and worker transcripts. @internal */
@@ -495,6 +497,7 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
       const branch = record.trees?.[0]?.branch;
       state.entries.push({ author: 'Squad', text: `Cleaned up the run “${runName(record)}”${branch ? ` (${branch})` : ''} ${reason}; its work is merged or pushed.` });
     });
+    await releaseDigests(this, record);
   }
 
   /** Removes one run whose work is merged or pushed, at the user's request. */

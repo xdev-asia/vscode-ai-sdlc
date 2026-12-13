@@ -300,6 +300,7 @@ Assign a **Claude Code** terminal account (instead of an API profile) to a role 
   ```
 
   The worker is told to run `cd api && python -m uv run --python 3.14 pytest` exactly as listed. Claude Code's permission rule covers the command part (`Bash(python -m uv run --python 3.14 pytest:*)`), and Claude Code allows the `cd` into a folder of the worktree.
+- **Shorter test output (tip).** A long test run fills a worker's context. Turn on `xdevAi.squad.filterTestOutput` and Implement and Tests run an allowed command by its id, `xdev-run t1` (ids follow the allowed list), and read only the failures and a summary, with the path of the full log. Without it, a repository whose runner has a quiet mode can add a script such as `npm run test:quiet` to the allowed list instead; that gives no log file. Do not add `| tail` or `| grep`: pipes are left out of the list.
 - **Entries a worker does not get.** An entry with a pipe, a redirect, `;`, a backslash, quotes, or PowerShell syntax is left out, because Claude Code checks each part of a chained command on its own. **Squad → Project** lists each entry under **Not given to workers** with the reason. Through MCP, every task of `xdev_squad_submit_plan` and `xdev_squad_approve_plan`, and every step of `xdev_squad_run`, carries `effectiveAllowedCommands` (what the worker gets) and `droppedCommands` (each left-out entry, its setting, and the reason).
 - **Prepare each new worktree.** A new worktree has no virtual environment or build output. `xdevAi.squad.worktreeSetupCommands` runs once in each new worktree, before its first worker, with the same entry forms. Give one list for every repository, or one per repository:
 
@@ -423,6 +424,8 @@ The reviewer is the account assigned to Lead and must differ from the account th
 | --- | --- | --- |
 | `xdevAi.squad.workerAllowedCommands` | `npm test`, `npm run build`, `npm run lint` | Command prefixes Implement and Tests may run, as text or `{ "cwd", "command" }`. Read-only git is always allowed. |
 | `xdevAi.squad.repositoryAllowedCommands` | `{}` | Commands per repository, added to `workerAllowedCommands`. |
+| `xdevAi.squad.filterTestOutput` | `false` | Implement and Tests run an allowed command as `xdev-run <id>` and read only the failures and a summary; the full log stays in a read-only folder of the run. |
+| `xdevAi.squad.specDigest` | `true` | When two or more tasks of a plan name the same long `.md` spec, each step gets a digest of it (`spec_digest`); the full file stays the authority. Limits: `specDigestMinLines` (120, least 20) and `specDigestMaxChars` (3,000; 500 to 20,000). |
 | `xdevAi.squad.worktreeSetupCommands` | `[]` | Commands that run once in each new worktree before its first worker, such as `uv sync` or `npm ci`. A failure fails the step. |
 | `xdevAi.squad.services` | `{}` | A service per repository for the tests of a run, such as a database: `start`, `ready`, `stop`, `env`, `readySeconds`. An entry from the workspace settings runs only after you agree on this computer. See **Give the tests a service**. |
 | `xdevAi.squad.commitConvention` | `""` | How Implement writes commit messages. Empty: the repository's own convention. |

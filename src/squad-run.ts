@@ -13,9 +13,10 @@ import { checksSetting, leftRunningText, mayRun, notAgreedText, type AgreementSt
 import { sessionFolder } from './squad-storage';
 import { readCodexTranscript, readTranscript, type TranscriptItem } from './squad-transcript';
 import {
-  cannotClose, cmdRefuses, limitReached, parseGateOutput, parseWorkerOutput, sameFolder, shellProblem, shellStuck, summaryLimit, withTrailers, type DroppedCommand, type WorkerRequest,
-  type WorkerResult
+  cannotClose, cmdRefuses, editsFiles, limitReached, parseGateOutput, parseWorkerOutput, sameFolder, shellProblem, shellStuck, summaryLimit, validCommand, withTrailers,
+  type DroppedCommand, type WorkerRequest, type WorkerResult
 } from './squad-worker';
+import { commandTable, testRunnerPrompt } from './xdev-run';
 import { addCounts, addRunUsage } from './squad-tokens';
 import { terminalProfileId, terminalProviders, type TerminalProfile } from './terminal-profiles';
 import type { VerifyCheck } from './workflow';
@@ -27,9 +28,10 @@ import {
   type WorkerHost, type ServicesConfig
 } from './squad-types';
 import {
-  artifactNote, dataNote, gateEvidence, headlessFor, knowledgeChanged, knowledgeUnchecked, knowledgeWithheld, readOnlyGitNote, roleInstructions, textOnly, withNotices, workerInstructions,
-  workerText
+  artifactNote, dataNote, gateEvidence, headlessFor, knowledgeChanged, knowledgeUnchecked, knowledgeWithheld, readOnlyGitNote, roleInstructions, specDigestNote, testRunnerNote, textOnly, withNotices,
+  workerInstructions, workerText
 } from './squad-prompts';
+import { releaseDigests, stepDigests } from './squad-digest';
 import { completeBuild } from './squad-workflow';
 
 /**
@@ -665,6 +667,8 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
         ? await chat.host!.worktrees.changedFiles?.(tree).catch(() => []) ?? [] : [];
       const graph = await chat.host!.codegraphRoot?.(tree.target).catch(() => undefined);
       const shared = await chat.artifacts?.context().catch(() => []) ?? [];
+      // A digest of each long spec that two tasks of the plan name, from this worktree as it is now; none for a step that continues its session.
+      const digests = await stepDigests(chat, record, tree, brief, !!step.resume).catch(() => []);
       /** The account doing the step; another one takes over when this one has no usage left. */
       let worker = agent;
       let model = step.model;
@@ -690,6 +694,8 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
         // The task's own budget replaces the global one for each attempt of the step, also when the global one is 0 (no cap).
         const settings = step.budgetUsd !== undefined ? { ...efforted, budgetUsd: step.budgetUsd } : efforted;
         const commands = step.role === 'Review' || codex ? undefined : settings.allowedCommands;
+        // The ids of xdev-run, for the roles that edit; the same table the worker's rules file gets (runClaude).
+        const testRunner = commands && settings.filterOutput && editsFiles(step.role, 'work') ? testRunnerPrompt(commandTable(commands.filter(validCommand))) : undefined;
         // A Codex reviewer that cannot run "git diff" gets the changes as the extension measured them.
         const blind = step.role === 'Review' ? readOnlyGitNote(worker.profile) : '';
         const measured = blind ? gateChanges(await chat.host!.worktrees.changes(tree).catch(() => [])) : undefined;
@@ -706,15 +712,15 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
             taken_over: takenOver,
             // The step was blocked on a question; this is the answer.
             your_question: step.answer ? step.question : undefined, answer: step.answer, merge: mergeNote || undefined,
-            allowed_commands: commands,
+            allowed_commands: commands, test_runner: testRunner,
             commit_convention: step.role === 'Implement' ? chat.host!.commitOptions?.().convention || undefined : undefined,
             // Names only: the values reach the worker's commands as environment variables, never the prompt.
             environment_variables: environment,
             previous: context.previous.length ? context.previous : undefined, changed_files: changed.length ? changed : undefined,
             changes: measured?.files.length ? measured : undefined, memory: context.memory,
-            artifacts: shared.length ? shared : undefined
+            artifacts: shared.length ? shared : undefined, spec_digest: digests.length ? digests : undefined
           }),
-          system: `${headlessFor(worker.profile)}${dataNote}${chat.artifacts ? artifactNote : ''} You are ${step.role}. ${workerInstructions[step.role]}${target ? ` Your working directory is the root of the repository "${target}"; read a leading "${target}/" in a path as this directory.` : ''}${others.length ? ' Other steps of this run work in the other repositories; change only this one, and read "previous" for what they did.' : ''}${serviceNames.length ? ` A service for this repository's tests runs for this run; the environment variables ${serviceNames.slice(0, 30).join(', ')} are already set for your commands and point to it. Do not start or stop it yourself.` : ''}${graph ? ` A CodeGraph index of the workspace is at ${graph}: run \`codegraph explore -p ${graph} "<symbols or question>"\` to locate code before searching files. Its paths point to the main checkout; edit the matching files in this worktree.` : ''}${blind}${blind && measured?.files.length ? ` "changes" holds the uncommitted changes of this worktree as measured with git${measured.truncated ? '; it is cut short, so read the changed files themselves as well' : ''}.` : ''} Reply in the user's language.`,
+          system: `${headlessFor(worker.profile)}${testRunner ? testRunnerNote : ''}${dataNote}${chat.artifacts ? artifactNote : ''}${digests.length ? specDigestNote : ''} You are ${step.role}. ${workerInstructions[step.role]}${target ? ` Your working directory is the root of the repository "${target}"; read a leading "${target}/" in a path as this directory.` : ''}${others.length ? ' Other steps of this run work in the other repositories; change only this one, and read "previous" for what they did.' : ''}${serviceNames.length ? ` A service for this repository's tests runs for this run; the environment variables ${serviceNames.slice(0, 30).join(', ')} are already set for your commands and point to it. Do not start or stop it yourself.` : ''}${graph ? ` A CodeGraph index of the workspace is at ${graph}: run \`codegraph explore -p ${graph} "<symbols or question>"\` to locate code before searching files. Its paths point to the main checkout; edit the matching files in this worktree.` : ''}${blind}${blind && measured?.files.length ? ` "changes" holds the uncommitted changes of this worktree as measured with git${measured.truncated ? '; it is cut short, so read the changed files themselves as well' : ''}.` : ''} Reply in the user's language.`,
           settings: graph ? { ...settings, codegraph: true } : settings, signal: run.signal, onActivity: chat.track(run, step.role, worker.name)
         };
         try {
@@ -730,7 +736,7 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
                     ? { answer: step.answer, note: 'This answers the question you reported as "blocked". Continue your earlier session in this worktree and finish the task.' }
                     : { task: brief, note: 'Continue your earlier session in this worktree.' }),
                   merge: mergeNote || undefined,
-                  allowed_commands: commands, environment_variables: environment,
+                  allowed_commands: commands, test_runner: testRunner, environment_variables: environment,
                   changed_files: changed.length ? changed : undefined
                 })
               }, [tree.repo], notices, given);
@@ -1328,6 +1334,8 @@ export async function closeRun(chat: SquadChat, id: string, status: 'done' | 'st
     completeBuild(state);
     return [...checks.keys()];
   }, update => chat.write(update, run));
+  // The run is over: when it was the last one of its plan that was open, the plan's spec digests have no use.
+  await releaseDigests(chat, record);
 }
 
 function readGate(answer: string): { verdict: GateVerdict; reason: string } {

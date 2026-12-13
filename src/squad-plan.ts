@@ -22,6 +22,7 @@ import {
   type AgentKind, type Thread, type WorkerRole
 } from './squad-types';
 import { completeStage, linkPlan } from './squad-workflow';
+import { shareSpecs } from './squad-digest';
 
 /**
  * The check of the setup for the pending plan: its findings, 'running' while the host works them out, or undefined
@@ -511,6 +512,9 @@ export async function approve(chat: SquadChat, id: unknown, signal?: AbortSignal
     // The person is the one git names where the run works; a run without a worktree is asked in the workspace folder.
     const names = new Map<string, Promise<string | undefined>>();
     for (const record of records) addGate(record, 'plan', await chat.gateBy(origin, record.trees?.[0]?.repo ?? folder, names));
+    // Specs that two or more tasks name: one digest each, for the steps to read instead of the whole file (best effort).
+    const specs = await shareSpecs(chat, plan.id, jobs, records, repo => chat.host!.repositoryPath ? chat.host!.repositoryPath(repo) : repo !== '.' ? join(folder!, repo) : folder);
+    if (specs.length) for (const record of records) Object.assign(record, { planId: plan.id, specs });
     await chat.write(state => {
       state.runs = keptRuns([...records, ...(state.runs ?? [])]);
       linkRuns(state, records.map(record => record.id));
@@ -530,7 +534,11 @@ export async function approve(chat: SquadChat, id: unknown, signal?: AbortSignal
           ? `Branch ${branch} is ready${from} in ${trees.length} repositories (${trees.map(tree => repoName(tree.target)).join(', ')}), each in a separate worktree; your checkouts are not changed. `
           : `Branch ${branch} is ready${from} in a separate worktree; your checkout is not changed. `}Nothing has run yet. Start each step under Worker runs: run it, open it in a terminal, or skip it.${setupNotes.length ? ` Setup: ${setupNotes.join('; ')}` : ''}`
       });
-    }, run);
+    }, run).catch(async (error: unknown) => {
+      // No run came of the plan: its digests have no use.
+      await chat.artifacts?.removeDigests(plan.id).catch(() => undefined);
+      throw error;
+    });
   });
 }
 

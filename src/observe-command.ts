@@ -12,7 +12,8 @@ import {
   artifactHash, emptyLibraryBase, libraryBase, planCounts, planLibrarySync, type LibraryArtifact, type LibraryBase, type LibraryIndex, type LibraryLocal, type LibrarySkill
 } from './observe-library';
 import type { Overview } from './overview';
-import { artifactKinds } from './squad-artifacts';
+import { artifactKinds, isDigest } from './squad-artifacts';
+import { isDigestName } from './spec-digest';
 import { webBy, type SquadChat } from './squad-chat';
 import { skillDescriptionLimit, skillInstructionsLimit, skillNameLimit } from './squad-customizations';
 import type { MemoryNote } from './squad-memory';
@@ -195,7 +196,8 @@ function libraryIndex(data: Record<string, unknown>): LibraryIndex {
       ? [{ id: item.id, text: item.text, source: typeof item.source === 'string' ? item.source.slice(0, 40) : 'Team', pinned: item.pinned === true, time: typeof item.time === 'number' ? item.time : Date.now() }] : []),
     artifacts: list(data.artifacts).flatMap((item): LibraryArtifact[] => {
       const kind = artifactKinds.find(candidate => candidate === item.kind);
-      return single(item.name, 80) && kind && typeof item.hash === 'string'
+      // A spec digest belongs to one plan on one machine: never taken from the server, so never saved here (the name is reserved).
+      return single(item.name, 80) && !isDigestName(item.name) && kind && typeof item.hash === 'string'
         ? [{ name: item.name, kind, description: typeof item.description === 'string' ? item.description : '', hash: item.hash, by: typeof item.by === 'string' ? item.by.slice(0, 60) : undefined }] : [];
     })
   };
@@ -374,6 +376,8 @@ export function registerObserve(
   async function localLibrary(): Promise<LibraryLocal> {
     const artifacts: { name: string; hash: string }[] = [];
     for (const artifact of await squad.artifacts?.list() ?? []) {
+      // Spec digests stay on this machine: not sent, and so never removed on the server when one is removed here.
+      if (isDigest(artifact)) continue;
       const key = `${artifact.id}:${artifact.version}:${artifact.updated}`;
       let hash = hashes.get(key);
       if (!hash) {

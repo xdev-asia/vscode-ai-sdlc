@@ -3,6 +3,7 @@ import { agreementFindingText, type AgreementPart } from './command-agreement';
 import { readService } from './squad-services';
 import { allowedFor, listFor, repositoryLists, verifyPlanFor } from './squad-verify';
 import { readCommands, splitCommand, type DroppedCommand } from './squad-worker';
+import { commandTable } from './xdev-run';
 
 /**
  * The check of the setup before a plan is approved (and for the workspace without a plan). Plain facts in, findings
@@ -61,6 +62,8 @@ export interface PreflightRepo {
   allowed?: readonly string[];
   /** Why the repository's entry of xdevAi.squad.services is not used. */
   service?: string;
+  /** xdevAi.squad.filterTestOutput. Only `false` makes `xdev-run <id>` not allowed; when the host does not say, it is read as allowed. */
+  filterOutput?: boolean;
   /** The entry comes from a workspace file and is not agreed to on this computer (command-agreement.ts). A refused entry has none. */
   serviceAgreement?: 'needed' | 'changed';
   /** What changed since the agreement, for `changed`. */
@@ -182,9 +185,19 @@ const running = /\b(?:run|runs|running|execute|executes|build with)\b/i;
 const version = /^[v<>=~^]*\d[\w.+-]*$/;
 const leadingVariables = /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/;
 
-/** Whether the command is covered by `Bash(<allowed>:*)`: the same words, or the allowed words followed by more. */
-function covered(command: string, allowed: readonly string[]): boolean {
+/**
+ * Whether the command is covered by `Bash(<allowed>:*)`: the same words, or the allowed words followed by more.
+ * `xdev-run <id>` is the allowed command of that id, so it is covered when the id exists; `xdev-run` with anything else
+ * (`xdev-run npm test`) is not.
+ */
+function covered(command: string, allowed: readonly string[], filterOutput?: boolean): boolean {
   const text = command.replace(leadingVariables, '').trim().replace(/\s+/g, ' ');
+  if (text === 'xdev-run' || text.startsWith('xdev-run ')) {
+    // Without xdevAi.squad.filterTestOutput the worker has no xdev-run at all.
+    if (filterOutput === false) return false;
+    const id = /^xdev-run (t[1-9]\d*)(?: |$)/.exec(text)?.[1];
+    return Boolean(id) && commandTable(allowed).some(entry => entry.id === id);
+  }
   return [...alwaysAllowed, ...allowed.map(entry => splitCommand(entry).command.trim().replace(/\s+/g, ' '))]
     .some(rule => text === rule || text.startsWith(`${rule} `));
 }
@@ -313,12 +326,16 @@ export function preflight(input: PreflightInput): PreflightFinding[] {
     const repo = task.repo;
     const allowed = input.repos[repo]?.allowed;
     if (!allowed || allowed.includes('*')) continue;
-    const words = new Set([...commandWords, ...allowed.map(entry => splitCommand(entry).command.trim().split(/\s+/)[0])]);
+    const words = new Set([...commandWords, 'xdev-run', ...allowed.map(entry => splitCommand(entry).command.trim().split(/\s+/)[0])]);
     for (const command of briefCommands(task.brief, words)) {
-      if (covered(command, allowed)) continue;
+      const filterOutput = input.repos[repo]?.filterOutput;
+      if (covered(command, allowed, filterOutput)) continue;
+      const runner = filterOutput === false && /^xdev-run(?: |$)/.test(command.replace(leadingVariables, '').trim());
       found.push({
         level: 'warn', code: 'command-not-allowed', repo, ...(task.task ? { task: task.task } : {}),
-        text: `The brief names \`${command.length > 80 ? `${command.slice(0, 79)}…` : command}\`, which workers may not run in ${repoLabel(repo)}. Allow it in xdevAi.squad.workerAllowedCommands or xdevAi.squad.repositoryAllowedCommands, or change the brief.`
+        text: `The brief names \`${command.length > 80 ? `${command.slice(0, 79)}…` : command}\`, which workers may not run in ${repoLabel(repo)}. `
+          + (runner ? 'xdev-run exists only with xdevAi.squad.filterTestOutput: turn it on, or change the brief to name the command itself.'
+            : 'Allow it in xdevAi.squad.workerAllowedCommands or xdevAi.squad.repositoryAllowedCommands, or change the brief.')
       });
     }
   }
