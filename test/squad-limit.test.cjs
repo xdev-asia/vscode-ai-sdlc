@@ -164,7 +164,7 @@ test('with "switch" another account of the same CLI takes the step over and the 
   assert.deepEqual(status.runs[0].steps.map(item => [item.account, item.tookOverFrom]), [['spare', ['main']]]);
 });
 
-test('a resumed session is not carried to the account that takes over', async () => {
+test('B2 check 7: a limit during a resumed session reaches the takeover without a fresh re-ask, and the session is not carried over', async () => {
   let asked = false;
   const { chat, start, work } = await setup({ onLimit: 'switch' }, request => {
     if (!asked) {
@@ -177,8 +177,8 @@ test('a resumed session is not carried to the account that takes over', async ()
   const runId = await start();
   await (await chat.runStep(runId)).finished;
   await (await chat.runStep(runId, undefined, undefined, 'v2')).finished;
-  // The answer goes into main's session, which is at its limit; main is asked afresh, then spare takes over.
-  assert.deepEqual(work().map(request => [request.profile.name, request.resume ?? null]), [['main', null], ['main', 'session-main'], ['main', null], ['spare', null]]);
+  // The answer goes into main's session, which is at its limit; spare takes over at once, without asking main afresh.
+  assert.deepEqual(work().map(request => [request.profile.name, request.resume ?? null]), [['main', null], ['main', 'session-main'], ['spare', null]]);
   const last = JSON.parse(work().at(-1).prompt);
   assert.deepEqual([last.your_question, last.answer], ['v1 or v2?', 'v2'], 'the account that takes over gets the question and its answer');
   const [step] = chat.run(runId).steps;

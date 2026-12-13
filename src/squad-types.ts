@@ -8,7 +8,7 @@ import type { DeployState } from './deploy-link';
 import { runCheckState } from './run-check';
 import type { AccountFact, PreflightFacts } from './squad-preflight';
 import type { TokenCounts } from './squad-tokens';
-import type { ActivityKind, WorkerEffort, WorkerRequest, WorkerSettings } from './squad-worker';
+import type { ActivityKind, WorkerCause, WorkerEffort, WorkerRequest, WorkerSettings } from './squad-worker';
 import type { FileChange, PushResult, RunWorktree, Worktrees } from './squad-worktree';
 import { terminalProfileId, type TerminalProfile, type TerminalProvider } from './terminal-profiles';
 import type { Issue, IssueRef } from './sdlc-issues';
@@ -137,12 +137,28 @@ export interface SquadOptions {
   maxParallel: number;
   /** The most a task's own `budgetUsd` may be (xdevAi.squad.taskBudgetMaxUsd). It limits a task's value only, not the global budget. */
   taskBudgetMaxUsd: number;
+  /**
+   * How often a step that stopped (time, budget, turn limit, exit, Stop) may continue its session (xdevAi.squad.maxContinues);
+   * 0 keeps no session of a failed step. Without a host it is 0, as before this setting.
+   */
+  maxContinues: number;
 }
 
 export const defaultSquadOptions: SquadOptions = {
   leadSessionTurns: 0, planApproval: 'manual', approver: 'human', accountPool: 'role', poolAccounts: [], onLimit: 'stop', resumeFeedback: false, maxParallel: 3,
-  taskBudgetMaxUsd: 5
+  taskBudgetMaxUsd: 5, maxContinues: 0
 };
+
+/** The most continues a step may have, whatever the setting says. */
+export const continueLimit = 5;
+
+/** The causes of a failed step after which its session is kept to continue. */
+export const continuableCauses: readonly WorkerCause[] = ['timeout', 'budget', 'turns', 'exit', 'stopped'];
+
+/** Whether a failed step can continue its session: it stopped with one, and has continued fewer than `maxContinues` times. */
+export function canContinue(step: RunStep, maxContinues: number): boolean {
+  return step.status === 'failed' && Boolean(step.resume) && Boolean(step.stoppedBy) && !step.resolves && (step.continued ?? 0) < maxContinues;
+}
 
 /** How long an account that reached its usage limit is not asked to take over another account's step. */
 export const limitMemoryMs = 30 * 60_000;
@@ -168,6 +184,10 @@ export interface StepGate {
   verdict: GateVerdict;
   reason: string;
   by: string;
+  /** What this review cost, in USD, when a Claude Code reviewer reported it. */
+  costUsd?: number;
+  /** The tokens of this review, when the reviewer reported all four counts. */
+  usage?: TokenCounts;
 }
 
 export interface RunStep extends Job {
@@ -188,6 +208,13 @@ export interface RunStep extends Job {
   usage?: TokenCounts;
   /** Accounts that reached their usage limit on this step, before the step's account took it over. */
   tookOver?: string[];
+  /**
+   * Why the step's last run stopped with its session kept in `resume`, and when. Running the step again continues
+   * that session; Start over (`fresh`) clears both. A step saved before this was kept has none.
+   */
+  stoppedBy?: { cause: WorkerCause; time: number };
+  /** How often the step continued a stopped session; at most xdevAi.squad.maxContinues. */
+  continued?: number;
   /** Commands the allowed list blocked, over all attempts. */
   problems?: number;
   /** Commands that did not run because Git Bash could not start, over all attempts. */
@@ -561,6 +588,8 @@ export interface WorkerHost {
   folder(): string | undefined;
   /** Worker settings for a role, with the allowed commands of the repository the step works in. */
   settings(role: Role, repo?: string): WorkerSettings;
+  /** Lead's settings (`base`) with the model and effort set for the AI review; `codex` for a Codex reviewer. Lead's own when absent. */
+  gateSettings?(base: WorkerSettings, codex?: boolean): WorkerSettings;
   run(request: WorkerRequest): Promise<string>;
   worktrees: Pick<Worktrees, 'create' | 'commit' | 'remove' | 'changes' | 'changedFiles' | 'discard'> & Partial<Pick<Worktrees, 'setup' | 'mergeBranch' | 'mergedInto' | 'startMerge' | 'finishMerge' | 'abortMerge'>>;
   /** Paths, such as node_modules, linked from the main checkout into each new worktree. */

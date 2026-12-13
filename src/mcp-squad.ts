@@ -31,6 +31,9 @@ ${item.entry}`, item);
     resolvesRunId: step.resolves,
     // Accounts that reached their usage limit on this step before "account" took it over.
     tookOverFrom: step.tookOver,
+    // A failed step that stopped with its session kept: xdev_squad_run_step continues it, or starts over with fresh true.
+    ...(step.status === 'failed' ? { canContinue: squad.canContinue(step), ...(step.stoppedBy ? { cause: step.stoppedBy.cause } : {}) } : {}),
+    ...(step.continued ? { continued: step.continued } : {}),
     ...(brief ? {} : {
       brief: clip(step.brief, 1_000), summary: step.summary === undefined ? undefined : clip(step.summary, 4_000),
       question: step.status === 'blocked' ? step.question : undefined,
@@ -38,7 +41,7 @@ ${item.entry}`, item);
       effectiveAllowedCommands: squad.workerCommands(step)?.allowed,
       // The commit message the Implement worker wrote; finishing the run commits with it and xdevAi.squad.commitTrailers.
       commitMessage: step.commitMessage,
-      files: step.files?.slice(0, 80), review: step.gate && { verdict: step.gate.verdict, reason: step.gate.reason, by: step.gate.by },
+      files: step.files?.slice(0, 80), review: step.gate && { verdict: step.gate.verdict, reason: step.gate.reason, by: step.gate.by, ...(step.gate.costUsd !== undefined ? { costUsd: step.gate.costUsd } : {}) },
       costUsd: step.costUsd, tokens: step.tokens, seconds: step.ms === undefined ? undefined : Math.round(step.ms / 1_000), attempts: step.attempts
     }),
     // The tokens by kind, added up over the step's runs, without an attempt that stopped at a usage limit; in the brief view too,

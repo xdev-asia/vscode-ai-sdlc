@@ -1,11 +1,13 @@
 import { spawn as spawnProcess, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { readdir, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, sep, win32 } from 'node:path';
 import { gitProgram } from './git-program';
 import type { Role } from './squad';
 import { envDenyRules, rulePath } from './squad-env';
 import type { WorkerMcp } from './squad-mcp';
+import { sessionFolder } from './squad-storage';
 import { noCounts, totalOf, type TokenCounts } from './squad-tokens';
 import { shellCrashed } from './team-git';
 import { terminalProfileEnv, type TerminalProfile } from './terminal-profiles';
@@ -66,6 +68,46 @@ export function limitReached(error: unknown): boolean {
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
   return limitPattern.test(message);
 }
+
+/**
+ * Why a worker run ended without its answer: its time limit, its budget or turn limit, a failing exit of the CLI, a
+ * Claude Code error, a stop by the person, too much output on one line, or an account with no usage left.
+ */
+export const workerCauses = ['timeout', 'budget', 'turns', 'exit', 'error', 'stopped', 'output', 'limit'] as const;
+export type WorkerCause = typeof workerCauses[number];
+
+/** What is known of a run that failed: its session, when one was seen, and what it cost when the CLI reported it. */
+export interface AttemptFacts {
+  sessionId?: string;
+  costUsd?: number;
+  /** The tokens of this run alone, when Claude Code reported them. */
+  usedTokens?: number;
+  usage?: TokenCounts;
+}
+
+/**
+ * A worker run that ended without its answer. The message is the one shown before this type existed, so
+ * `limitReached` and the text a person reads stay the same; `cause` says why in a form code can test.
+ */
+export class WorkerError extends Error {
+  override readonly cause: WorkerCause;
+  sessionId?: string;
+  costUsd?: number;
+  usedTokens?: number;
+  usage?: TokenCounts;
+
+  constructor(cause: WorkerCause, message: string, facts: AttemptFacts = {}) {
+    super(message);
+    this.cause = cause;
+    if (facts.sessionId) this.sessionId = facts.sessionId;
+    if (facts.costUsd !== undefined) this.costUsd = facts.costUsd;
+    if (facts.usedTokens !== undefined) this.usedTokens = facts.usedTokens;
+    if (facts.usage) this.usage = facts.usage;
+  }
+}
+
+/** The cause of a failure that is not a WorkerError: a usage limit by its text, else a plain error. */
+const causeOf = (error: unknown): WorkerCause => error instanceof WorkerError ? error.cause : limitReached(error) ? 'limit' : 'error';
 
 /** What a check of an account found out; never holds text from the CLI. */
 export type AccountState = 'ok' | 'signed-out' | 'org-disabled' | 'unknown';
@@ -709,20 +751,31 @@ function readResult(stdout: string): ResultMessage {
   try {
     value = JSON.parse(stdout.trim());
   } catch {
-    throw new Error('Claude Code did not return a JSON result. Update Claude Code and try again.');
+    throw new WorkerError('error', 'Claude Code did not return a JSON result. Update Claude Code and try again.');
   }
   if (!value || typeof value !== 'object' || (value as ResultMessage).type !== 'result') {
-    throw new Error('Claude Code returned an unexpected result.');
+    throw new WorkerError('error', 'Claude Code returned an unexpected result.');
   }
   return value as ResultMessage;
 }
 
-function failure(message: ResultMessage): string | undefined {
-  if (message.subtype === 'error_max_budget_usd') return 'The worker reached its budget limit. Raise xdevAi.squad.workerBudgetUsd or narrow the task.';
-  if (message.subtype === 'error_max_turns') return 'The worker reached its turn limit before finishing.';
+/** The session and the cost of a run, from its result message. */
+function attemptFacts(message: ResultMessage): AttemptFacts {
+  return {
+    ...(typeof message.session_id === 'string' && message.session_id ? { sessionId: message.session_id } : {}),
+    ...(typeof message.total_cost_usd === 'number' && Number.isFinite(message.total_cost_usd) && message.total_cost_usd >= 0 ? { costUsd: message.total_cost_usd } : {}),
+    ...tokenUsage(message)
+  };
+}
+
+function failure(message: ResultMessage): WorkerError | undefined {
+  const facts = attemptFacts(message);
+  if (message.subtype === 'error_max_budget_usd') return new WorkerError('budget', 'The worker reached its budget limit. Raise xdevAi.squad.workerBudgetUsd or narrow the task.', facts);
+  if (message.subtype === 'error_max_turns') return new WorkerError('turns', 'The worker reached its turn limit before finishing.', facts);
   if (message.is_error || message.subtype !== 'success') {
     const detail = typeof message.result === 'string' && message.result.trim() ? message.result.trim().slice(0, 300) : message.subtype;
-    return `Claude Code stopped: ${detail ?? 'unknown error'}.`;
+    const text = `Claude Code stopped: ${detail ?? 'unknown error'}.`;
+    return new WorkerError(limitReached(text) ? 'limit' : 'error', text, facts);
   }
   return undefined;
 }
@@ -770,11 +823,11 @@ export function withTrailers(message: string, trailers: readonly string[]): stri
 export function parseWorkerOutput(stdout: string): WorkerResult {
   const message = readResult(stdout);
   const error = failure(message);
-  if (error) throw new Error(error);
+  if (error) throw error;
   const report = (message.structured_output ?? {}) as Record<string, unknown>;
   const status = workerStatuses.find(candidate => candidate === report.status);
   const summary = typeof report.summary === 'string' ? report.summary.trim().slice(0, summaryLimit) : '';
-  if (!status || !summary) throw new Error('The worker did not return a structured report.');
+  if (!status || !summary) throw new WorkerError('error', 'The worker did not return a structured report.', attemptFacts(message));
   const question = status === 'blocked' && typeof report.question === 'string' ? report.question.trim().slice(0, 1_000) : '';
   const commitMessage = cleanCommitMessage(report.commit_message);
   return {
@@ -799,8 +852,8 @@ export function parseWorkerOutput(stdout: string): WorkerResult {
 export function parsePlanOutput(stdout: string): PlanReport & { costUsd: number; tokens: number; usedTokens?: number; usage?: TokenCounts } {
   const message = readResult(stdout);
   const error = failure(message);
-  if (error) throw new Error(error);
-  const plan = (message.structured_output ?? {}) as Record<string, unknown>;
+  if (error) throw error;
+  const plan =(message.structured_output ?? {}) as Record<string, unknown>;
   if (typeof plan.reply !== 'string' || !Array.isArray(plan.tasks)) throw new Error('Lead did not return a structured plan.');
   return {
     reply: plan.reply,
@@ -822,8 +875,8 @@ export function parsePlanOutput(stdout: string): PlanReport & { costUsd: number;
 export function parseGateOutput(stdout: string): { verdict: 'pass' | 'changes'; reason: string; costUsd: number; tokens: number; usedTokens?: number; usage?: TokenCounts } {
   const message = readResult(stdout);
   const error = failure(message);
-  if (error) throw new Error(error);
-  const gate = (message.structured_output ?? {}) as Record<string, unknown>;
+  if (error) throw error;
+  const gate =(message.structured_output ?? {}) as Record<string, unknown>;
   if ((gate.verdict !== 'pass' && gate.verdict !== 'changes') || typeof gate.reason !== 'string') {
     throw new Error('The reviewer did not return a verdict.');
   }
@@ -914,8 +967,8 @@ export function runProcess(run: ProcessRun): Promise<void> {
       if (child.exitCode !== null) finish();
       else grace = setTimeout(() => finish(), stopGraceMs);
     };
-    const abort = () => end(signal?.reason instanceof Error ? signal.reason : new Error('The worker was stopped.'));
-    const timer = setTimeout(() => end(new Error(`The worker did not finish within ${Math.round(run.timeoutMs / 60_000)} minutes.`)), run.timeoutMs);
+    const abort = () => end(signal?.reason instanceof Error ? signal.reason : new WorkerError('stopped', 'The worker was stopped.'));
+    const timer = setTimeout(() => end(new WorkerError('timeout', `The worker did not finish within ${Math.round(run.timeoutMs / 60_000)} minutes.`)), run.timeoutMs);
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
     const line = (text: string) => {
@@ -942,19 +995,20 @@ export function runProcess(run: ProcessRun): Promise<void> {
       const lines = buffer.split('\n');
       buffer = lines.pop() ?? '';
       for (const text of lines) line(text);
-      if (buffer.length > outputLimit) end(new Error('The worker output was too large.'));
+      if (buffer.length > outputLimit) end(new WorkerError('output', 'The worker output was too large.'));
     });
     child.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
       stderr = (stderr + chunk).slice(-2_000);
     });
-    child.on('error', error => finish(new Error(`Could not start ${name}: ${error.message}`)));
+    child.on('error', error => finish(new WorkerError('error', `Could not start ${name}: ${error.message}`)));
     child.on('close', code => {
       line(buffer);
       buffer = '';
       if (ending) return finish(ending);
       if (code === 0 || run.done()) return finish();
       const detail = stderr.trim().split('\n').at(-1)?.slice(0, 300);
-      finish(new Error(`${name} exited with code ${code}${detail ? `: ${detail}` : ''}. ${run.hint}`));
+      const text = `${name} exited with code ${code}${detail ? `: ${detail}` : ''}. ${run.hint}`;
+      finish(new WorkerError(limitReached(text) ? 'limit' : 'exit', text));
     });
   });
 }
@@ -1157,9 +1211,12 @@ export function runClaude(request: WorkerRequest, spawn: Spawn = spawnProcess, s
   const mcp = runMcp(request.mode, settings);
   const folder = mkdtempSync(join(tmpdir(), 'xdev-squad-run-'));
   let result = '';
+  /** The session of this run, from the last stream event that named one. */
+  let seen: string | undefined;
   const calls = new Map<string, WorkerActivity>();
   // One environment for the probe and for the CLI.
   const env = workerEnvironment(profile, { ...process.env, ...settings.env });
+  const since = Date.now();
   return Promise.resolve().then(() => shell ? shellReady(request, env, shell) : undefined).then(() => {
     const files: WorkerFiles = { system: join(folder, 'system.md'), ...(mcp ? { mcp: join(folder, 'mcp.json') } : {}) };
     writeFileSync(files.system, request.system, { mode: 0o600 });
@@ -1169,6 +1226,7 @@ export function runClaude(request: WorkerRequest, spawn: Spawn = spawnProcess, s
       env, input: request.prompt, signal, timeoutMs: settings.timeoutMs, spawn,
       hint: 'Sign in to the terminal account again if its session expired.',
       line: (event, text) => {
+        if (typeof event.session_id === 'string' && sessionIdPattern.test(event.session_id)) seen = event.session_id;
         if (event.type === 'result') result = text;
         else if (request.onActivity) {
           for (const activity of streamActivities(event, cwd, calls)) {
@@ -1182,5 +1240,37 @@ export function runClaude(request: WorkerRequest, spawn: Spawn = spawnProcess, s
       },
       done: () => Boolean(result)
     });
-  }).then(() => result).finally(() => rmSync(folder, { recursive: true, force: true }));
+  }).then(() => result, async (error: unknown) => {
+    throw await failedAttempt(error, seen, signal?.aborted === true, () => newestSession(profile.configDir, cwd, since));
+  }).finally(() => rmSync(folder, { recursive: true, force: true }));
+}
+
+/** A session id as Claude Code writes it, and as a transcript's file name can hold it. */
+const sessionIdPattern = /^[\w-]{1,80}$/;
+
+/**
+ * The failure of a run as a WorkerError with its session: the one a stream event named, else the newest transcript
+ * `fallback` finds. A stop by the person is `stopped` whatever the error says. The message stays as it was.
+ */
+async function failedAttempt(error: unknown, seen: string | undefined, aborted: boolean, fallback: () => Promise<string | undefined>): Promise<WorkerError> {
+  const message = error instanceof Error ? error.message : String(error);
+  const typed = error instanceof WorkerError ? error : new WorkerError(aborted ? 'stopped' : causeOf(error), message);
+  const failed = aborted && typed.cause !== 'stopped' ? new WorkerError('stopped', message, typed) : typed;
+  failed.sessionId ??= seen ?? await fallback().catch(() => undefined);
+  return failed;
+}
+
+/**
+ * The newest transcript Claude Code wrote for `cwd` under the account in `configDir` since `since`: its session id, or
+ * undefined. The folder is that of `cwd` alone (`sessionFolder`), so a run in another worktree is never taken.
+ */
+export async function newestSession(configDir: string, cwd: string, since: number): Promise<string | undefined> {
+  const folder = sessionFolder(configDir, cwd);
+  const names = (await readdir(folder).catch(() => [] as string[])).filter(name => name.endsWith('.jsonl') && sessionIdPattern.test(name.slice(0, -6)));
+  let newest: { id: string; time: number } | undefined;
+  for (const name of names) {
+    const time = await stat(join(folder, name)).then(info => info.isFile() ? info.mtimeMs : -1, () => -1);
+    if (time >= since && (!newest || time > newest.time)) newest = { id: name.slice(0, -6), time };
+  }
+  return newest?.id;
 }

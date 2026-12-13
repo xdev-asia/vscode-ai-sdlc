@@ -164,7 +164,8 @@ export async function receiveViewMessage(view: MessageView, input: unknown): Pro
         await view.teamChat.resolveConflicts(message.id);
         return;
       case 'stepRun':
-        await view.teamChat.runStep(message.id, message.brief);
+        // Start over drops the session a stopped step kept; Continue and Run again leave it to continue.
+        await view.teamChat.runStep(message.id, message.brief, undefined, undefined, message.fresh === true);
         return;
       case 'stepTerminal': return view.terminalStep(message.id, message.brief);
       case 'stepDone': return view.teamChat.completeStep(message.id, message.summary);

@@ -13,15 +13,15 @@ import { checksSetting, leftRunningText, mayRun, notAgreedText, type AgreementSt
 import { sessionFolder } from './squad-storage';
 import { readCodexTranscript, readTranscript, type TranscriptItem } from './squad-transcript';
 import {
-  cannotClose, cmdRefuses, limitReached, parseGateOutput, parseWorkerOutput, sameFolder, shellProblem, shellStuck, summaryLimit, withTrailers, type DroppedCommand, type WorkerRequest,
-  type WorkerResult
+  cannotClose, cmdRefuses, limitReached, parseGateOutput, parseWorkerOutput, sameFolder, shellProblem, shellStuck, summaryLimit, withTrailers, WorkerError, type DroppedCommand,
+  type WorkerCause, type WorkerRequest, type WorkerResult
 } from './squad-worker';
-import { addCounts, addRunUsage } from './squad-tokens';
+import { addCounts, addRunUsage, type TokenCounts } from './squad-tokens';
 import { terminalProfileId, terminalProviders, type TerminalProfile } from './terminal-profiles';
 import type { VerifyCheck } from './workflow';
 import type { SquadChat } from './squad-chat';
 import {
-  checksStopped, claudeAgent, formatCost, formatTokens, gateChanges, historyLimit, limitMemoryMs, runName, ServiceFailure, shorten, stepLogLimit, stoppedWork, tokensUsed,
+  checksStopped, claudeAgent, continuableCauses, formatCost, formatTokens, gateChanges, historyLimit, limitMemoryMs, runName, ServiceFailure, shorten, stepLogLimit, stoppedWork, tokensUsed,
   workerCli, type ActiveRun, type Agent, type AgentKind, type CliAgent, type GateVerdict, type Job, type ResumedSession, type RunRecord, type RunService,
   type RunSession, type RunStep, type RunTree, type StartedRun, type StepActivity, type StepGate, type StepStatus, type TerminalKnowledge, type Thread,
   type WorkerHost, type ServicesConfig
@@ -554,8 +554,11 @@ export function updateRun(chat: SquadChat, id: string, change: (record: RunRecor
  * Runs the current step once, headless or through its text API. With an AI approver the step is then
  * reviewed by a different account; in "ai" mode a passing review starts the next step, and anything
  * else pauses the run for the user. Merging always stays with the user.
+ *
+ * `fresh` starts over a step that stopped with its session kept: the session and why it stopped are cleared, and the
+ * worker gets the full task. Without it such a step continues its session.
  */
-export async function runStep(chat: SquadChat, id: unknown, briefInput?: unknown, signal?: AbortSignal, answerInput?: unknown): Promise<StartedRun> {
+export async function runStep(chat: SquadChat, id: unknown, briefInput?: unknown, signal?: AbortSignal, answerInput?: unknown, fresh?: boolean): Promise<StartedRun> {
   const { record, index, step } = chat.activeRun(id);
   chat.requireFree(record.id);
   chat.requireNotInTerminal(step);
@@ -579,6 +582,10 @@ export async function runStep(chat: SquadChat, id: unknown, briefInput?: unknown
     const saved = state.runs?.find(candidate => candidate.id === record.id);
     if (!saved || saved.status !== 'active' || chat.currentStep(saved) !== index) throw new Error('This step has changed. Check Worker runs.');
     if (answer && asked) Object.assign(saved.steps[index], { resume: asked.sessionId, answer });
+    else if (fresh === true) {
+      delete saved.steps[index].stoppedBy;
+      if (saved.steps[index].resume) saved.steps[index].resume = undefined;
+    }
     state.entries.push({ author: 'You', to: step.role, run: record.id, text: answer ?? brief });
   }, async run => {
     let current = { index, brief, agent };
@@ -608,12 +615,35 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
   const record = chat.run(id)!;
   const step = record.steps[index];
   const started = Date.now();
-  await chat.updateRun(id, saved => Object.assign(saved.steps[index], { brief, status: 'running', gate: undefined, attempts: (saved.steps[index].attempts ?? 0) + 1 }), run);
+  const { maxContinues } = chat.options();
+  /** Why the step's last run stopped, when this run continues its session; undefined for a run with the full task. */
+  const stop = agent.kind === 'claude' && step.stoppedBy && step.resume && !step.resolves ? step.stoppedBy : undefined;
+  const continuing = stop && (step.continued ?? 0) < maxContinues ? stop.cause : undefined;
+  /** The session this run resumes, when it resumes one. */
+  const resumeId = stop && !continuing ? undefined : step.resume;
+  await chat.updateRun(id, (saved, state) => {
+    const current = saved.steps[index];
+    Object.assign(current, { brief, status: 'running', gate: undefined, attempts: (current.attempts ?? 0) + 1 });
+    if (continuing) current.continued = (current.continued ?? 0) + 1;
+    else if (stop) {
+      // The bound is reached: the run starts over, and the person reads why.
+      delete current.stoppedBy;
+      current.resume = undefined;
+      state.entries.push({
+        author: 'Squad', run: id,
+        text: maxContinues > 0
+          ? `${step.role} continued its stopped session ${current.continued ?? 0} time${current.continued === 1 ? '' : 's'}, the most xdevAi.squad.maxContinues (${maxContinues}) allows, so this run starts over with the full task.`
+          : `xdevAi.squad.maxContinues is 0, so ${step.role} starts over with the full task instead of continuing its stopped session.`
+      });
+    }
+  }, run);
   const context = chat.stepContext(record, index);
   const elapsed = (saved: RunStep) => (saved.ms ?? 0) + Date.now() - started;
   /** The step's account as planned. A step that fails after another account took it over goes back to it. */
   const planned = { profile: step.profile, accountId: step.accountId, revision: step.revision, pooled: step.pooled, model: step.model, resume: step.resume };
   let moved = false;
+  /** The last worker run that failed, the account it ran under, whether it resumed `resumeId`, and its budget; for the record of a failed step. */
+  let attempt: { error: unknown; worker: CliAgent; resumed: boolean; budgetUsd: number } | undefined;
   /** What Squad saw while the step's workers ran, such as a change in the knowledge repository. It goes on the step, after the summary. */
   const notices: string[] = [];
   /** The merge this step has open in its worktree, until it is committed or undone. */
@@ -717,27 +747,39 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
           system: `${headlessFor(worker.profile)}${dataNote}${chat.artifacts ? artifactNote : ''} You are ${step.role}. ${workerInstructions[step.role]}${target ? ` Your working directory is the root of the repository "${target}"; read a leading "${target}/" in a path as this directory.` : ''}${others.length ? ' Other steps of this run work in the other repositories; change only this one, and read "previous" for what they did.' : ''}${serviceNames.length ? ` A service for this repository's tests runs for this run; the environment variables ${serviceNames.slice(0, 30).join(', ')} are already set for your commands and point to it. Do not start or stop it yourself.` : ''}${graph ? ` A CodeGraph index of the workspace is at ${graph}: run \`codegraph explore -p ${graph} "<symbols or question>"\` to locate code before searching files. Its paths point to the main checkout; edit the matching files in this worktree.` : ''}${blind}${blind && measured?.files.length ? ` "changes" holds the uncommitted changes of this worktree as measured with git${measured.truncated ? '; it is cut short, so read the changed files themselves as well' : ''}.` : ''} Reply in the user's language.`,
           settings: graph ? { ...settings, codegraph: true } : settings, signal: run.signal, onActivity: chat.track(run, step.role, worker.name)
         };
+        let resumed = false;
+        /** The failure of the resumed run, kept when a stop replaces it with the stop's reason. */
+        let resumeFailure: unknown;
         try {
           let stdout: string | undefined;
           // A session belongs to one account: the account that takes over starts a new one.
-          if (step.resume && !stopped) {
+          if (resumeId && !stopped) {
             // The earlier session already holds the request and the context; send only the new task.
+            resumed = true;
             try {
               stdout = await chat.work({
-                ...request, resume: step.resume,
+                ...request, resume: resumeId,
                 prompt: JSON.stringify({
-                  ...(step.answer
-                    ? { answer: step.answer, note: 'This answers the question you reported as "blocked". Continue your earlier session in this worktree and finish the task.' }
-                    : { task: brief, note: 'Continue your earlier session in this worktree.' }),
+                  ...(continuing
+                    ? { task: brief, note: `Your previous run stopped (${continuing}). Continue your earlier session in this worktree and finish the task.` }
+                    : step.answer
+                      ? { answer: step.answer, note: 'This answers the question you reported as "blocked". Continue your earlier session in this worktree and finish the task.' }
+                      : { task: brief, note: 'Continue your earlier session in this worktree.' }),
                   merge: mergeNote || undefined,
                   allowed_commands: commands, environment_variables: environment,
                   changed_files: changed.length ? changed : undefined
                 })
               }, [tree.repo], notices, given);
             } catch (error) {
+              resumeFailure = error;
               run.signal.throwIfAborted();
               // The shell was probed until the step was refused; a start without the session would only probe again.
               if (shellStuck(error)) throw error;
+              // A run that stopped (time, budget, turns, a usage limit) is reported as such. Only a session that is gone,
+              // an exit or an error with no session of its own, starts again without it.
+              if (!sessionGone(error)) throw error;
+              resumed = false;
+              resumeFailure = undefined;
               request.onActivity = chat.track(run, step.role, worker.name);
             }
           }
@@ -749,6 +791,7 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
           result = parseWorkerOutput(stdout);
           break;
         } catch (error) {
+          attempt = { error: error instanceof WorkerError ? error : resumeFailure ?? error, worker, resumed, budgetUsd: settings.budgetUsd };
           run.signal.throwIfAborted();
           if (!limitReached(error)) throw error;
           const from = worker;
@@ -824,6 +867,8 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
         }
         const current = saved.steps[index];
         if (current.resume && result.sessionId) current.resume = result.sessionId;
+        // The stopped run is finished now; the session stays for an answer or a later continue.
+        delete current.stoppedBy;
         Object.assign(current, {
           question: result.question, answer: undefined,
           status: result.status, summary: result.summary, files: result.filesChanged, ms: elapsed(current),
@@ -869,12 +914,95 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
     // The account that took the step over did not finish it, so the next run starts with the planned account again.
     const back = moved ? ` The step is back with ${planned.profile}.` : '';
     const detail = `${run.signal.aborted ? 'Step stopped.' : error instanceof Error ? error.message : 'The step failed.'}${trouble}${back}${[...new Set(notices)].map(notice => ` ${notice}`).join('')}`;
+    const failed = failedRun(error, attempt, run.signal.aborted, resumeId);
+    // The session of the failed run is kept to continue it, unless the step merges (it reopens its merge from scratch), the
+    // step went back to its planned account (the session is another account's), or xdevAi.squad.maxContinues is 0.
+    const keep = failed?.sessionId && maxContinues > 0 ? failed : undefined;
+    const resumable = keep && !moved && !step.resolves && continuableCauses.includes(keep.cause) ? keep : undefined;
     // The reason replaces the summary of an earlier attempt, which no longer describes the step.
-    await chat.updateRun(id, saved => {
-      Object.assign(saved.steps[index], { status: 'failed', summary: shorten(detail, 600), ms: elapsed(saved.steps[index]), ended: Date.now() }, moved ? { ...planned, tookOver: undefined } : {});
-    }).catch(() => undefined);
+    await chat.updateRun(id, (saved, state) => {
+      const current = saved.steps[index];
+      Object.assign(current, { status: 'failed', summary: shorten(detail, 600), ms: elapsed(current), ended: Date.now() }, moved ? { ...planned, tookOver: undefined } : {});
+      if (failed) recordFailedRun(saved, current, failed);
+      if (keep && !saved.sessions.some(session => session.sessionId === keep.sessionId && session.profileId === keep.worker.id)) {
+        saved.sessions.push({ role: step.role, profileId: keep.worker.id, profile: keep.worker.name, sessionId: keep.sessionId!, repo: chat.treeFor(saved, current)?.target, step: index });
+      }
+      if (resumable) {
+        Object.assign(current, { resume: resumable.sessionId, stoppedBy: { cause: resumable.cause, time: Date.now() } });
+        state.entries.push({ author: 'Squad', run: id, text: continueLine(step.role, resumable.cause, resumable.budgetUsd, current.continued ?? 0, maxContinues) });
+      }
+    }, run).catch(() => undefined);
     throw new Error(`${step.role}: ${detail}`, { cause: error });
   }
+}
+
+/** What is known of the worker run a step failed in: why, its session, its cost, and the account it ran under. */
+interface FailedRun {
+  cause: WorkerCause;
+  sessionId?: string;
+  costUsd?: number;
+  usedTokens?: number;
+  usage?: TokenCounts;
+  worker: CliAgent;
+  budgetUsd: number;
+}
+
+/**
+ * The failed worker run of a step, or undefined when the step failed before or after its worker. A stop by the person is
+ * `stopped`. A resumed run that told no session of its own was still in the session it resumed.
+ */
+function failedRun(error: unknown, attempt: { error: unknown; worker: CliAgent; resumed: boolean; budgetUsd: number } | undefined, aborted: boolean, resumeId: string | undefined): FailedRun | undefined {
+  if (!attempt) return undefined;
+  const typed = error instanceof WorkerError ? error : attempt.error instanceof WorkerError ? attempt.error : undefined;
+  if (!typed && !aborted) return undefined;
+  const sessionId = typed?.sessionId ?? (attempt.resumed ? resumeId : undefined);
+  return {
+    cause: aborted ? 'stopped' : typed!.cause, ...(sessionId ? { sessionId } : {}),
+    ...(typed?.costUsd ? { costUsd: typed.costUsd } : {}), ...(typed?.usedTokens ? { usedTokens: typed.usedTokens } : {}), ...(typed?.usage ? { usage: typed.usage } : {}),
+    worker: attempt.worker, budgetUsd: attempt.budgetUsd
+  };
+}
+
+/** Adds what a failed run cost, when its CLI reported it, to the step and the run. */
+function recordFailedRun(saved: RunRecord, current: RunStep, failed: FailedRun): void {
+  if (failed.costUsd) {
+    saved.costUsd += failed.costUsd;
+    current.costUsd = (current.costUsd ?? 0) + failed.costUsd;
+  }
+  if (failed.usedTokens) {
+    saved.tokens = (saved.tokens ?? 0) + failed.usedTokens;
+    current.tokens = (current.tokens ?? 0) + failed.usedTokens;
+  }
+  if (failed.usage) {
+    addRunUsage(saved, failed.worker.id, failed.usage);
+    current.usage = addCounts(current.usage, failed.usage);
+  }
+}
+
+/**
+ * Whether a resumed run failed because its session is gone, so the step may start it again without the session: an
+ * exit or an error that named no session. Any other failure (time, budget, turns, a usage limit, a stop) is reported.
+ */
+function sessionGone(error: unknown): boolean {
+  if (error instanceof WorkerError) return (error.cause === 'exit' || error.cause === 'error') && !error.sessionId;
+  return !limitReached(error);
+}
+
+const causeText: Record<WorkerCause, string> = {
+  timeout: 'at its time limit', budget: 'at its budget limit', turns: 'at its turn limit', exit: 'when Claude Code exited',
+  error: 'with an error', stopped: 'because it was stopped', output: 'with too much output', limit: 'at a usage limit'
+};
+
+/** The line after a step stopped with its session kept: what Continue and Start over do, and for a budget stop what a continue may spend. */
+export function continueLine(role: string, cause: WorkerCause, budgetUsd: number, continued: number, maxContinues: number): string {
+  const left = Math.max(0, maxContinues - continued);
+  const offer = left > 0
+    ? `Continue resumes its session in this worktree (${left} continue${left === 1 ? '' : 's'} left, xdevAi.squad.maxContinues); Start over runs the task from the beginning. Nothing continues by itself.`
+    : 'It has continued as often as xdevAi.squad.maxContinues allows, so running it again starts over.';
+  const spend = cause === 'budget' && budgetUsd > 0
+    ? ` Continue with the same budget, or raise xdevAi.squad.workerBudgetUsd first. A continue never raises the budget of $${budgetUsd.toFixed(2)} per run, so the step may spend up to ${1 + maxContinues} × $${budgetUsd.toFixed(2)} (1 + xdevAi.squad.maxContinues runs).`
+    : '';
+  return `${role} stopped ${causeText[cause]}. ${offer}${spend}`;
 }
 
 /**
@@ -902,16 +1030,23 @@ export async function gateStep(chat: SquadChat, id: string, index: number, run: 
     const changes = tree ? gateChanges(await chat.host!.worktrees.changes(tree)) : undefined;
     const evidence = { request: record.request, step: { role: step.role, brief: step.brief, summary: step.summary, files: step.files }, changes };
     if (reviewer.kind === 'claude') {
+      // Lead's settings, with the model and effort set for the review (xdevAi.squad.gateModel, gateEffort).
+      const lead = chat.host!.settings('Lead');
+      const leadSettings = chat.host!.gateSettings?.(lead, reviewer.profile.provider === 'codex') ?? lead;
       const stdout = await chat.work({
         executable: await chat.host!.executable(reviewer.profile.provider), profile: reviewer.profile, cwd: tree?.path ?? chat.host!.folder()!, role: 'Lead', mode: 'gate',
         prompt: JSON.stringify(evidence),
         system: `You review one step of an xDev Squad run. ${gateEvidence} ${!tree ? '' : readOnlyGitNote(reviewer.profile)
           ? `When "changes" is marked truncated, read the changed files themselves as well.${readOnlyGitNote(reviewer.profile)} `
           : 'Inspect the uncommitted changes yourself with git diff as well, always when "changes" is marked truncated. '}Do not edit files. ${criteria}`,
-        settings: chat.host!.settings('Lead'), signal: run.signal, onActivity: chat.track(run, 'Lead', reviewer.name)
+        settings: leadSettings,
+        signal: run.signal, onActivity: chat.track(run, 'Lead', reviewer.name)
       });
       const verdict = parseGateOutput(stdout);
-      gate = { verdict: verdict.verdict, reason: verdict.reason, by: reviewer.name };
+      gate = {
+        verdict: verdict.verdict, reason: verdict.reason, by: reviewer.name,
+        ...(verdict.costUsd > 0 ? { costUsd: verdict.costUsd } : {}), ...(verdict.usage ? { usage: verdict.usage } : {})
+      };
       await chat.updateRun(id, saved => {
         saved.costUsd += verdict.costUsd;
         const used = verdict.usedTokens ?? verdict.tokens;

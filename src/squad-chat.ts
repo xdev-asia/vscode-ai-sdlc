@@ -24,7 +24,7 @@ import { terminalProfileId, terminalProviders, type TerminalProfile, type Termin
 import type { SpecSource } from './spec-kit';
 import { stagesOf, type EvidenceFile, type GateFrom, type RunGate, type StageRecord, type TraceRun, type VerifyCheck, type Workflow, type WorkflowStage } from './workflow';
 import {
-  approvers, archiveChat, chatPromptLimit, claudeAgent, defaultSquadOptions, disposableRun, formatCost, formatTokens, heartbeatMs, liveItems, normalizeRun, parallelLimit,
+  approvers, archiveChat, canContinue, chatPromptLimit, claudeAgent, continueLimit, defaultSquadOptions, disposableRun, formatCost, formatTokens, heartbeatMs, liveItems, normalizeRun, parallelLimit,
   poolModes, responseLimit, runName, runTitle, settledAt, shorten, sinceLead, squadMetrics, staleMs, stepLogLimit, storageKey, tokensUsed, workerCli, workerProviders,
   workerRoles, type ActiveRun, type Agent, type AgentKind, type CliAgent, type GateOrigin, type GateVerdict, type InFlight, type Job, type LeadSession, type LegacyRun,
   type Plan, type ResumedSession, type RunRecord, type RunService, type RunSession, type RunStep, type RunTree, type SquadChatEntry, type SquadDelivery, type SquadNotion,
@@ -51,7 +51,7 @@ import {
 } from './squad-merge';
 
 export {
-  checksStopped, chatPromptLimit, approvers, poolModes, limitActions, defaultSquadOptions, parallelLimit, approvalSettings, webBy, workerProviders, workerCli, venvNotes,
+  checksStopped, chatPromptLimit, approvers, poolModes, limitActions, defaultSquadOptions, parallelLimit, approvalSettings, continueLimit, webBy, workerProviders, workerCli, venvNotes,
   disposableRun, settledAt, gateChanges, formatTokens, squadMetrics, runName, runTitle, type SquadChatEntry, type AgentKind, type RunSession, type StepStatus, type Approver,
   type PoolMode, type LimitAction, type SquadOptions, type StepGate, type RunStep, type RunTree, type CombinedRun, type RunRecord, type GateOrigin, type RunService,
   type RunMetric, type SquadMetrics, type LiveActivity, type StepActivityItem, type StepActivity, type WorkerHost, type DeliveryPlan, type SquadLeftover, type SquadStorage,
@@ -140,6 +140,8 @@ export class SquadChat {
       approver: options.approver,
       accountPool: options.accountPool,
       onLimit: options.onLimit,
+      /** How often a stopped step may continue its session; the view offers Continue below it. */
+      maxContinues: options.maxContinues,
       /** The saved runs; a finished one that has a worktree carries its check state, which is worked out here and never saved. */
       runs: (runs ?? []).map(run => (check => check ? { ...run, check } : run)(shownCheck(run))),
       workflow,
@@ -731,8 +733,14 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
       accountPool: poolModes.find(candidate => candidate === options.accountPool) ?? 'role',
       poolAccounts: Array.isArray(options.poolAccounts) ? options.poolAccounts.filter(item => typeof item === 'string') : [],
       onLimit: options.onLimit === 'switch' ? 'switch' : 'stop',
-      maxParallel: Math.max(1, Math.min(parallelLimit, Math.floor(Number(options.maxParallel) || 1)))
+      maxParallel: Math.max(1, Math.min(parallelLimit, Math.floor(Number(options.maxParallel) || 1))),
+      maxContinues: Math.max(0, Math.min(continueLimit, Math.floor(Number(options.maxContinues) || 0)))
     };
+  }
+
+  /** Whether a failed step stopped with its session kept and may continue it (xdevAi.squad.maxContinues). */
+  canContinue(step: RunStep): boolean {
+    return canContinue(step, this.options().maxContinues);
   }
 
   /** Starts an empty chat session; the current one is kept in the session list. */
@@ -939,7 +947,7 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
   /** @internal */ checksFor(repo: string, planned: readonly string[], id?: string): Promise<{ commands: readonly string[]; failed?: VerifyCheck }> { return checksFor(this, repo, planned, id); }
   /** @internal */ stopServices(id: string, run?: ActiveRun, only?: string, given?: ServicesConfig): Promise<void> { return stopServices(this, id, run, only, given); }
   /** @internal */ updateRun(id: string, change: (record: RunRecord, state: Thread) => void, run?: ActiveRun): Promise<void> { return updateRun(this, id, change, run); }
-  runStep(id: unknown, briefInput?: unknown, signal?: AbortSignal, answerInput?: unknown): Promise<StartedRun> { return runStep(this, id, briefInput, signal, answerInput); }
+  runStep(id: unknown, briefInput?: unknown, signal?: AbortSignal, answerInput?: unknown, fresh?: boolean): Promise<StartedRun> { return runStep(this, id, briefInput, signal, answerInput, fresh); }
   /** @internal */ executeStep(id: string, index: number, brief: string, agent: Agent, run: ActiveRun): Promise<StepStatus> { return executeStep(this, id, index, brief, agent, run); }
   /** @internal */ gateStep(id: string, index: number, run: ActiveRun): Promise<GateVerdict | undefined> { return gateStep(this, id, index, run); }
   startTerminalStep(id: unknown, briefInput?: unknown, cmdScript = false) { return startTerminalStep(this, id, briefInput, cmdScript); }

@@ -20,7 +20,7 @@ import { runCheck, writeChangelog } from './sdlc-check';
 import { commentIssue, fetchIssue, parseIssueRef } from './sdlc-issues';
 import { readSpecFile } from './spec-kit';
 import {
-  accountCheckMode, baseBranchFor, checkTimeoutMs, codegraphTimeoutMs, commitOptions, issueClis, issueExec, minFreeBytes, preflightFacts, probeShell,
+  accountCheckMode, baseBranchFor, checkTimeoutMs, codegraphTimeoutMs, commitOptions, gateSettings, issueClis, issueExec, minFreeBytes, preflightFacts, probeShell,
   repositoryCommands, repositoryPath, squadOptions, squadSetting, verifyCommandsFor, workerEnv, workerSettings,
   workspaceFolder, workspaceRoots
 } from './squad-settings';
@@ -45,6 +45,7 @@ export function squadHost(view: HostView, { profiles, worktrees, worktreeRoot, u
     executable: provider => view.cliExecutable(provider === 'codex' ? 'codex' : 'claude'),
     folder: workspaceFolder,
     settings: workerSettings,
+    gateSettings,
     run: request => runWorker(request),
     worktrees,
     repositoryCommands,
