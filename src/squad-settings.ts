@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
 import type { Role } from './squad';
-import { approvalSettings, limitActions, poolModes, type SquadOptions } from './squad-chat';
+import { approvalSettings, continueLimit, limitActions, poolModes, type SquadOptions } from './squad-chat';
 import { allEnvFiles, envFilesFor, loadEnv } from './squad-env';
 import { readMcpGrants, readProjectMcp, workerMcp, type McpGrant } from './squad-mcp';
 import { labelRoots, resolveRepository, type LabeledRoot } from './squad-codegraph';
@@ -43,6 +43,15 @@ export function taskBudgetMaxUsd(): number {
   return Number.isFinite(cap) ? Math.min(Math.max(cap, 0.05), 50) : 5;
 }
 
+/**
+ * xdevAi.squad.maxContinues: how often a stopped step may continue its session; 2 unless set, a whole number from 0 to 5.
+ * An application setting: a continue spends again, so a project's settings cannot raise it.
+ */
+export function maxContinues(): number {
+  const count = Math.floor(Number(squadSetting<number>('maxContinues', 2)));
+  return Number.isFinite(count) ? Math.min(Math.max(count, 0), continueLimit) : 2;
+}
+
 /** `xdevAi.squad.planApproval` and `xdevAi.squad.approver`; unset or unknown values leave every decision to the user. */
 export function approval(): Pick<SquadOptions, 'planApproval' | 'approver'> {
   const config = vscode.workspace.getConfiguration('xdevAi.squad');
@@ -60,7 +69,8 @@ export function squadOptions(): SquadOptions {
     poolAccounts: squadSetting<unknown[]>('poolAccounts', []).filter((item): item is string => typeof item === 'string'),
     resumeFeedback: squadSetting('resumeFeedback', true),
     maxParallel: Number(squadSetting<number>('maxParallelRuns', 3)),
-    taskBudgetMaxUsd: taskBudgetMaxUsd()
+    taskBudgetMaxUsd: taskBudgetMaxUsd(),
+    maxContinues: maxContinues()
   };
 }
 
@@ -251,6 +261,25 @@ export function workerSettings(role: Role, repo?: string): WorkerSettings {
     timeoutMs: (Number.isFinite(minutes) ? Math.min(Math.max(minutes, 1), 120) : 20) * 60_000,
     mcp: workerMcp(mcpGrants(), role),
     ...workerEnv(role, repo)
+  };
+}
+
+/**
+ * The settings of the AI review: Lead's (`base`) with the model of xdevAi.squad.gateModel and the effort of
+ * xdevAi.squad.gateEffort when they are set and valid. A value that is not valid is ignored. For a Codex reviewer
+ * (`codex`) the model goes to `codexModel`, and a Claude alias (haiku, sonnet, opus, fable, claude-…) is not used there.
+ */
+export function gateSettings(base: WorkerSettings, codex = false): WorkerSettings {
+  const configured = squadSetting<unknown>('gateModel', '');
+  const model = typeof configured === 'string' ? configured.trim() : '';
+  const effort = workerEffort(squadSetting<unknown>('gateEffort', ''));
+  const valid = /^[\w.:[\]-]{1,80}$/.test(model);
+  const alias = /^(?:haiku|sonnet|opus|fable|claude)(?:[-.:\w[\]]*)$/i.test(model);
+  return {
+    ...base,
+    ...(valid && !codex ? { model } : {}),
+    ...(valid && codex && !alias ? { codexModel: model } : {}),
+    ...(effort ? { effort } : {})
   };
 }
 

@@ -75,10 +75,11 @@ export function squadRunTools(ctx: SquadContext): McpTool[] {
       await squad.discard(planId);
       return { done: true };
     }),
-    squadRunTool('squad_run_step', 'Run the current step of a run once: its account’s Claude Code or Codex works headless in the worktree (or its text API answers) and stops. Optionally replace the step’s brief. Returns the step’s result, or finished false when it is still working after waitSeconds. Steps of different runs can work at the same time: start each with waitSeconds 0, then call xdev_squad_wait.', {
-      ...runArg, brief: { type: 'string', maxLength: 4_000 }, ...waitArg
-    }, async ({ runId, brief, waitSeconds }, signal) => {
-      await squad.runStep(runId, brief || undefined);
+    squadRunTool('squad_run_step', 'Run the current step of a run once: its account’s Claude Code or Codex works headless in the worktree (or its text API answers) and stops. Optionally replace the step’s brief. A failed step with canContinue true (it stopped at its time, budget or turn limit, on an exit, or by Stop) continues its session in the same worktree; fresh true starts it over with the full task instead. A continue keeps the same budget per run. Returns the step’s result, or finished false when it is still working after waitSeconds. Steps of different runs can work at the same time: start each with waitSeconds 0, then call xdev_squad_wait.', {
+      ...runArg, brief: { type: 'string', maxLength: 4_000 },
+      fresh: { type: 'boolean', description: 'Start a stopped step over: drop its kept session and send the full task.' }, ...waitArg
+    }, async ({ runId, brief, fresh, waitSeconds }, signal) => {
+      await squad.runStep(runId, brief || undefined, undefined, undefined, fresh === true);
       return outcome(await settle(waitSeconds, signal, maxWaitSeconds, runId), runId);
     }, ['runId']),
     squadRunTool('squad_verify', 'Run the quality-gate commands (xdevAi.sdlc.verifyCommands, or the allowed test, lint, and build commands; a repository’s own list in xdevAi.sdlc.repositoryVerifyCommands replaces them) in every worktree of a run, and return each command’s exit code and the end of its output. Nothing is changed or committed. Returns finished false when the checks still run after waitSeconds; call it again for the result.', {

@@ -1169,6 +1169,27 @@
           "maximum": 50,
           "markdownDescription": "Spending cap in USD for each headless worker run (`--max-budget-usd`). `0` turns the cap off."
         },
+        "xdevAi.squad.gateModel": {
+          "type": "string",
+          "default": "",
+          "pattern": "^$|^[\\w.:[\\]-]{1,80}$",
+          "scope": "window",
+          "markdownDescription": "The model for the AI review of a step (an alias such as `haiku` or `sonnet`, or a model id). Empty uses Lead's model. A value with a space or other characters is ignored. Under a Codex reviewer a Claude alias is not used."
+        },
+        "xdevAi.squad.gateEffort": {
+          "type": "string",
+          "enum": [
+            "",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "",
+          "scope": "window",
+          "markdownDescription": "How much the AI review of a step thinks. Empty uses Lead's effort."
+        },
         "xdevAi.squad.taskBudgetMaxUsd": {
           "type": "number",
           "default": 5,
@@ -1176,6 +1197,14 @@
           "maximum": 50,
           "scope": "application",
           "markdownDescription": "The most a lead may give one task as its `budgetUsd` (per attempt, in USD), when it submits a plan. A task's budget replaces `xdevAi.squad.workerBudgetUsd` for that task; a task without one keeps `workerBudgetUsd`, whatever this is. Set only in user settings, not by a workspace, so that a project cannot raise what a lead may spend."
+        },
+        "xdevAi.squad.maxContinues": {
+          "type": "integer",
+          "default": 2,
+          "minimum": 0,
+          "maximum": 5,
+          "scope": "application",
+          "markdownDescription": "How often a headless step that stopped at its time limit, its budget or turn limit, on an exit of Claude Code, or by Stop may continue its session in the same worktree instead of starting over. The Squad view then offers **Continue** and **Start over**; nothing continues by itself. A continue keeps the same `--max-budget-usd` per run, so such a step may spend up to (1 + this) × its budget. After that many continues the step starts over. `0` keeps no session of a failed step. Set only in user settings, not by a workspace, because each continue spends again."
         },
         "xdevAi.squad.specDigest": {
           "type": "boolean",

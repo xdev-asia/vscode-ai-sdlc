@@ -499,7 +499,7 @@ function mountSquadChat(vscode, roles) {
     for (const id of diffs.keys()) if (!runs.some(run => run.id === id)) diffs.delete(id);
     const deployTargets = lastState?.sync?.deploy ?? {};
     const deployFor = target => deployTargets[target] ?? deployTargets[target.split('/').at(-1)];
-    const key = JSON.stringify(runs) + String(blocked) + JSON.stringify([...busyRuns]) + JSON.stringify([...checkingRuns]) + String((snapshot.working ?? []).length) + JSON.stringify([...diffs]) + JSON.stringify(deployTargets);
+    const key = JSON.stringify(runs) + String(blocked) + JSON.stringify([...busyRuns]) + JSON.stringify([...checkingRuns]) + String((snapshot.working ?? []).length) + JSON.stringify([...diffs]) + JSON.stringify(deployTargets) + String(snapshot.maxContinues ?? 0);
     if (key === runsKey) return;
     runsKey = key;
     const ready = run => run.batch && run.status !== 'active' && !run.combined && !run.combinedInto && (run.trees ?? []).some(tree => tree.commit && !tree.merged);
@@ -551,7 +551,8 @@ function mountSquadChat(vscode, roles) {
         // The step's account is the one that finished it; these stopped at their usage limit before.
         if (step.tookOver?.length) row.append(element('p', `Took over from ${step.tookOver.join(', ')}, which reached its usage limit.`, 'subtle took-over'));
         if (step.gate) {
-          row.append(element('p', `AI review (${step.gate.by}): ${step.gate.verdict === 'pass' ? 'pass' : 'changes requested'}. ${step.gate.reason}`,
+          const spent = typeof step.gate.costUsd === 'number' ? ` (cost $${step.gate.costUsd.toFixed(2)})` : '';
+          row.append(element('p', `AI review (${step.gate.by})${spent}: ${step.gate.verdict === 'pass' ? 'pass' : 'changes requested'}. ${step.gate.reason}`,
             `gate ${step.gate.verdict}`));
         }
         if (index === current) {
@@ -747,8 +748,19 @@ function mountSquadChat(vscode, roles) {
         });
         actions.append(sendAnswer);
       }
-      add(step.kind === 'claude' ? (again ? 'Run again' : 'Run headless') : (again ? 'Ask again' : 'Ask API'), 'stepRun',
-        () => ({ brief: brief.value }), true);
+      // A step that stopped (time, budget, turns, exit, Stop) kept its session: Continue resumes it, Start over drops it.
+      // Nothing continues by itself.
+      const continuable = step.status === 'failed' && step.kind === 'claude' && step.resume && step.stoppedBy && !step.resolves
+        && (step.continued ?? 0) < (snapshot.maxContinues ?? 0);
+      if (continuable) {
+        const left = snapshot.maxContinues - (step.continued ?? 0);
+        box.append(element('p', `Stopped (${step.stoppedBy.cause}). Continue resumes the session in this worktree with the same budget per run (${left} continue${left === 1 ? '' : 's'} left); Start over runs the task from the beginning.`, 'subtle continue-note'));
+        add('Continue', 'stepRun', () => ({ brief: brief.value }), true);
+        add('Start over', 'stepRun', () => ({ brief: brief.value, fresh: true }));
+      } else {
+        add(step.kind === 'claude' ? (again ? 'Run again' : 'Run headless') : (again ? 'Ask again' : 'Ask API'), 'stepRun',
+          () => ({ brief: brief.value }), true);
+      }
       // A merge step stays headless: Squad opens the merge before the worker and commits it after.
       if (step.kind === 'claude' && !step.resolves && !isCodex(step)) add('Open in terminal', 'stepTerminal', () => ({ brief: brief.value }));
     }

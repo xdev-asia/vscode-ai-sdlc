@@ -4,8 +4,8 @@ const { existsSync, readFileSync } = require('node:fs');
 const { PassThrough } = require('node:stream');
 const { test } = require('node:test');
 const {
-  describeTool, launch, parseGateOutput, parsePlanOutput, parseWorkerOutput, resumeArguments, runClaude, streamActivities, terminalArguments, workerArguments,
-  workerEnvironment, workerSummary, workerTools
+  describeTool, launch, limitReached, newestSession, parseGateOutput, parsePlanOutput, parseWorkerOutput, resumeArguments, runClaude, streamActivities, terminalArguments,
+  workerArguments, workerEnvironment, WorkerError, workerSummary, workerTools
 } = require('../dist/squad-worker.js');
 
 const settings = { budgetUsd: 1, allowedCommands: ['npm test', 'rm -rf /; echo', 'dotnet test'], timeoutMs: 60_000 };
@@ -382,6 +382,90 @@ test('a stop that comes right after the start is not missed', async () => {
   controller.abort();
   await assert.rejects(pending);
   assert.ok(!hanging.calls.length || hanging.calls[0].child.killed, 'the CLI was not started, or was ended at once');
+});
+
+test('B2 check 1: a budget stop with a session throws a WorkerError with cause budget, the same message, and no usage limit', () => {
+  const stdout = result({ subtype: 'error_max_budget_usd', is_error: true, session_id: 's1', total_cost_usd: 0.5, usage: { input_tokens: 10, output_tokens: 5 } });
+  let thrown;
+  try { parseWorkerOutput(stdout); } catch (error) { thrown = error; }
+  assert.ok(thrown instanceof WorkerError);
+  assert.equal(thrown.cause, 'budget');
+  assert.equal(thrown.sessionId, 's1');
+  assert.equal(thrown.message, 'The worker reached its budget limit. Raise xdevAi.squad.workerBudgetUsd or narrow the task.');
+  assert.equal(thrown.costUsd, 0.5);
+  assert.equal(thrown.usedTokens, 15);
+  assert.deepEqual(thrown.usage, { input: 10, cacheCreation: 0, cacheRead: 0, output: 5 });
+  assert.equal(limitReached(thrown), false);
+  // The other causes keep their messages too.
+  assert.throws(() => parseWorkerOutput(result({ subtype: 'error_max_turns', is_error: true })), error => error.cause === 'turns' && error.message === 'The worker reached its turn limit before finishing.');
+  assert.throws(() => parseWorkerOutput(result({ subtype: 'error_during_execution', is_error: true, result: 'boom' })), error => error.cause === 'error' && error.message === 'Claude Code stopped: boom.');
+  assert.throws(() => parseWorkerOutput(result({ is_error: true, result: 'You\'ve hit your session limit · resets 3pm' })), error => error.cause === 'limit' && limitReached(error));
+  assert.throws(() => parsePlanOutput(result({ subtype: 'error_max_budget_usd', is_error: true })), error => error.cause === 'budget' && error.sessionId === 'session-1');
+  assert.throws(() => parseGateOutput(result({ subtype: 'error_max_turns', is_error: true })), error => error.cause === 'turns');
+});
+
+test('B2 check 2: a run that times out after a stream event named its session rejects with cause timeout and that id; with none, no id', async t => {
+  const request = { executable: '/bin/claude', profile, cwd: '/repo/wt', role: 'Implement', mode: 'work', prompt: 'p', system: 's', settings: { ...settings, timeoutMs: 30 } };
+  const named = fakeSpawn(child => child.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_id: 's-stream' }) + '\n'));
+  const error = await runClaude(request, named.spawn).then(() => assert.fail('resolved'), failure => failure);
+  assert.ok(error instanceof WorkerError);
+  assert.deepEqual([error.cause, error.sessionId], ['timeout', 's-stream']);
+  assert.equal(error.message, 'The worker did not finish within 0 minutes.');
+
+  const silent = fakeSpawn(child => child.stdout.write(JSON.stringify({ type: 'system', subtype: 'init' }) + '\n'));
+  const none = await runClaude(request, silent.spawn).then(() => assert.fail('resolved'), failure => failure);
+  assert.deepEqual([none.cause, none.sessionId], ['timeout', undefined]);
+
+  // A failing exit and a stop are typed as well; a stop keeps the session the stream named.
+  const exited = fakeSpawn(child => { child.stderr.end('boom\n'); child.emit('close', 1); });
+  const exit = await runClaude({ ...request, settings }, exited.spawn).then(() => assert.fail('resolved'), failure => failure);
+  assert.equal(exit.cause, 'exit');
+  const controller = new AbortController();
+  const stopping = fakeSpawn(child => { child.stdout.write(JSON.stringify({ type: 'system', session_id: 's-stop' }) + '\n'); setTimeout(() => controller.abort(), 10); });
+  const stopped = await runClaude({ ...request, settings, signal: controller.signal }, stopping.spawn).then(() => assert.fail('resolved'), failure => failure);
+  assert.deepEqual([stopped.cause, stopped.sessionId], ['stopped', 's-stop']);
+});
+
+test('B2 fallback: without a named session the newest transcript of this worktree since the start is taken, never another worktree\'s', async t => {
+  const { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } = require('node:fs');
+  const { tmpdir } = require('node:os');
+  const { join } = require('node:path');
+  const { sessionFolder } = require('../dist/squad-storage.js');
+  const configDir = mkdtempSync(join(tmpdir(), 'xdev-b2-'));
+  t.after(() => rmSync(configDir, { recursive: true, force: true }));
+  const mine = '/trees/run-a';
+  const other = '/trees/run-b';
+  for (const cwd of [mine, other]) mkdirSync(sessionFolder(configDir, cwd), { recursive: true });
+  // From before the run: not this run's.
+  const old = join(sessionFolder(configDir, mine), 'older.jsonl');
+  writeFileSync(old, '{}\n');
+  utimesSync(old, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
+  const request = { executable: '/bin/claude', profile: { ...profile, configDir }, cwd: mine, role: 'Implement', mode: 'work', prompt: 'p', system: 's', settings: { ...settings, timeoutMs: 80 } };
+  const running = fakeSpawn(() => {
+    writeFileSync(join(sessionFolder(configDir, mine), 'this-run.jsonl'), '{}\n');
+    // Another run, in another worktree, writes later: it is newer, and still not taken.
+    setTimeout(() => writeFileSync(join(sessionFolder(configDir, other), 'other-run.jsonl'), '{}\n'), 20);
+  });
+  const error = await runClaude(request, running.spawn).then(() => assert.fail('resolved'), failure => failure);
+  assert.deepEqual([error.cause, error.sessionId], ['timeout', 'this-run']);
+  assert.equal(await newestSession(configDir, other, 0), 'other-run');
+  assert.equal(await newestSession(configDir, mine, Date.now() + 60_000), undefined, 'nothing written since then');
+  assert.equal(await newestSession(configDir, '/trees/none', 0), undefined);
+
+  // File times can lag behind the clock: a transcript the run wrote counts even with a time from before the start,
+  // and one that was there before and was not written again does not.
+  const lagging = fakeSpawn(() => {
+    const file = join(sessionFolder(configDir, mine), 'lagging-run.jsonl');
+    writeFileSync(file, '{}\n');
+    utimesSync(file, new Date(Date.now() - 1_000), new Date(Date.now() - 1_000));
+  });
+  const lagged = await runClaude(request, lagging.spawn).then(() => assert.fail('resolved'), failure => failure);
+  assert.equal(lagged.sessionId, 'lagging-run');
+  const idle = await runClaude(request, fakeSpawn(() => {}).spawn).then(() => assert.fail('resolved'), failure => failure);
+  assert.equal(idle.sessionId, undefined, 'no transcript was written by this run');
+  // A resumed session's transcript was there before; written again, it is this run's.
+  const resumed = fakeSpawn(() => writeFileSync(old, '{}\n{}\n'));
+  assert.equal((await runClaude(request, resumed.spawn).then(() => assert.fail('resolved'), failure => failure)).sessionId, 'older');
 });
 
 test('the budget of a step reaches --max-budget-usd unchanged, and 0 leaves the flag out', () => {

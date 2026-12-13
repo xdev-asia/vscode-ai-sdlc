@@ -295,7 +295,7 @@ Counters this spec adds, stored so the table can be read: `step.checks` (A1), `s
 
 | Name | Type | Default | Scope |
 | --- | --- | --- | --- |
-| `xdevAi.squad.maxContinues` | integer, min 0, max 5 (`0` turns the feature off) | 2 | window |
+| `xdevAi.squad.maxContinues` | integer, min 0, max 5 (`0` turns the feature off) | 2 | application (decided in the spec review: a continue spends again, so a project file must not raise it) |
 
 **Options turned down.** Resume automatically after a timeout (spends again without the person; for a budget stop it may repeat the same stop). Keep the session on every failure including "the session is gone" (`exit` without a transcript: a fresh start is right). Store the session only in memory (a window reload would lose it; the run record already holds sessions, `src/squad-types.ts:262`). Change the timeout default (a different question).
 
@@ -496,7 +496,7 @@ All **proposed**; nothing is declared in `package.json` yet.
 | `xdevAi.squad.gateEffort` | effort level or `""` | `""` | window | A3 |
 | `xdevAi.squad.takeoverHandoff` | `none \| summary` | `summary` | window | B1 |
 | `xdevAi.squad.takeoverCopySession` | boolean | `false` | application | B1 |
-| `xdevAi.squad.maxContinues` | integer 0–5 | 2 | window | B2 |
+| `xdevAi.squad.maxContinues` | integer 0–5 | 2 | application | B2 |
 | `xdevAi.squad.stablePrompt` | `off \| prompt \| prompt+flag` | `off` | window | C1 |
 | `xdevAi.squad.workerAdvisors` | object by role | `{}` | window | C2 |
 | `xdevAi.squad.memorySelection` | `recent \| relevant` | `recent` | window | D1 |
@@ -505,7 +505,7 @@ All **proposed**; nothing is declared in `package.json` yet.
 | `xdevAi.squad.codegraphRefreshMinutes` | integer 5–1,440 | 30 | window | D2 |
 | `xdevAi.squad.templates` | `off \| suggest` | `off` | window | D3 |
 
-"Window" is VS Code's default scope, which a project file can set; "application" cannot be set by a project file (the reason the token spec gives for `taskBudgetMaxUsd`). Defaults that change what a worker does or spends are `off` until measured, as in the token spec; only A3 (an empty default that changes nothing), B1 `summary` (no call, at most 3,000 characters) and B2 (an offer that the person takes) change a run by default.
+"Window" is VS Code's default scope, which a project file can set; "application" cannot be set by a project file (the reason the token spec gives for `taskBudgetMaxUsd`). `maxContinues` has application scope for the same reason, a decision of the spec review: each continue spends again. Defaults that change what a worker does or spends are `off` until measured, as in the token spec; only A3 (an empty default that changes nothing), B1 `summary` (no call, at most 3,000 characters) and B2 (an offer that the person takes) change a run by default.
 
 ## Rollout
 

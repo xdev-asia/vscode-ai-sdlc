@@ -2396,6 +2396,472 @@ test('one read of the setting for each action: what runs is the entry whose stat
   assert.equal(calls.at(-1).command, `docker compose rm -sf db-${short}`);
 });
 
+/** The real gateSettings of src/squad-settings.ts, read with a stand-in VS Code whose settings are `config`. */
+let gateConfig = {};
+function realGate(config) {
+  const Module = require('node:module');
+  const load = Module._load;
+  const noop = () => ({ dispose() {} });
+  const emitter = class { constructor() { this.event = noop; } fire() {} dispose() {} };
+  const base = {
+    EventEmitter: emitter,
+    workspace: {
+      isTrusted: true, workspaceFolders: [], getConfiguration: () => ({ get: key => gateConfig[key] }),
+      onDidChangeConfiguration: noop, onDidGrantWorkspaceTrust: noop, onDidChangeWorkspaceFolders: noop
+    }
+  };
+  const vscode = new Proxy(base, { get: (target, key) => key in target ? target[key] : new Proxy(function () {}, { get: () => noop, apply: noop }) });
+  Module._load = function (name, ...args) { return name === 'vscode' ? vscode : load.call(this, name, ...args); };
+  try {
+    const { gateSettings } = require('../dist/squad-settings.js');
+    return (base, codex) => { gateConfig = config; return gateSettings(base, codex); };
+  } finally { Module._load = load; }
+}
+
+function gateHost(config) {
+  const gateSettings = realGate(config);
+  return {
+    settings: role => ({ budgetUsd: 1, allowedCommands: ['npm test'], timeoutMs: 60_000, ...(role === 'Lead' ? { model: 'opus', effort: 'high' } : { model: 'sonnet', effort: 'medium' }) }),
+    gateSettings: (base, codex) => gateSettings(base, codex)
+  };
+}
+
+async function gateRun(t, config, verdict = {}) {
+  const { open, runs } = await setup(t, request => {
+    if (request.mode === 'plan') return report({ reply: 'Go', tasks: [{ role: 'Implement', brief: 'Build it' }] });
+    if (request.mode === 'gate') return report({ verdict: 'pass', reason: 'ok' }, { total_cost_usd: 0.25, ...verdict });
+    return report({ status: 'done', summary: 'done', files_changed: [], tests: '', memory: [] });
+  }, gateHost(config));
+  const chat = open();
+  const runId = await approvedRun(chat, 'ai+human');
+  await (await chat.runStep(runId)).finished;
+  return { run: open().snapshot().runs[0], gate: runs.find(request => request.mode === 'gate'), work: runs.find(request => request.mode === 'work') };
+}
+
+test('A3 check 1: with both gate settings empty the gate runs with the Lead settings', async t => {
+  const { gate } = await gateRun(t, { gateModel: '', gateEffort: '' });
+  assert.equal(gate.settings.model, 'opus');
+  assert.equal(gate.settings.effort, 'high');
+});
+
+test('A3 check 2: gateModel and gateEffort reach the gate and not an Implement step', async t => {
+  const { gate, work } = await gateRun(t, { gateModel: 'haiku', gateEffort: 'low' });
+  assert.equal(gate.settings.model, 'haiku');
+  assert.equal(gate.settings.effort, 'low');
+  assert.equal(work.settings.model, 'sonnet');
+  assert.equal(work.settings.effort, 'medium');
+});
+
+test('A3 check 3: a Codex reviewer never gets a Claude alias as codexModel', () => {
+  const base = { model: 'opus', effort: 'high', codexModel: 'gpt-lead', budgetUsd: 1, allowedCommands: [], timeoutMs: 1 };
+  const codex = realGate({ gateModel: 'haiku', gateEffort: 'low' })(base, true);
+  assert.equal(codex.codexModel, 'gpt-lead');
+  assert.equal(codex.effort, 'low');
+  assert.equal(realGate({ gateModel: 'gpt-5-mini' })(base, true).codexModel, 'gpt-5-mini');
+});
+
+test('A3 check 4: workerArguments for the gate holds --model haiku --effort low', async t => {
+  const { gate } = await gateRun(t, { gateModel: 'haiku', gateEffort: 'low' });
+  const { workerArguments } = require('../dist/squad-worker.js');
+  const args = workerArguments(gate, { system: 'system.txt' });
+  assert.deepEqual(args.slice(args.indexOf('--model'), args.indexOf('--model') + 2), ['--model', 'haiku']);
+  assert.deepEqual(args.slice(args.indexOf('--effort'), args.indexOf('--effort') + 2), ['--effort', 'low']);
+});
+
+test('A3 check 5: step.gate.costUsd is the verdict cost and the run total adds it once', async t => {
+  const { run } = await gateRun(t, { gateModel: 'haiku' });
+  assert.equal(run.steps[0].gate.costUsd, 0.25);
+  assert.ok(Math.abs(run.costUsd - 0.35) < 1e-9, `the work step 0.1 and the gate 0.25 once, got ${run.costUsd}`);
+});
+
+test('A3 check 6: an invalid gateModel is ignored and the Lead model is used', async t => {
+  const { gate } = await gateRun(t, { gateModel: 'not valid', gateEffort: 'bogus' });
+  assert.equal(gate.settings.model, 'opus');
+  assert.equal(gate.settings.effort, 'high');
+});
+
+test('A3: step.gate.usage carries the four token counts the verdict reports', async t => {
+  const { run } = await gateRun(t, {}, { usage: { input_tokens: 10, cache_creation_input_tokens: 20, cache_read_input_tokens: 30, output_tokens: 40 } });
+  assert.deepEqual(run.steps[0].gate.usage, { input: 10, cacheCreation: 20, cacheRead: 30, output: 40 });
+});
+
+// B2: a step that stopped keeps its session, and continues it when it runs again.
+const { WorkerError } = require('../dist/squad-worker.js');
+const continuePrompt = cause => `Your previous run stopped (${cause}). Continue your earlier session in this worktree and finish the task.`;
+const timedOut = (sessionId, facts = {}) => new WorkerError('timeout', 'The worker did not finish within 20 minutes.', { ...(sessionId ? { sessionId } : {}), ...facts });
+const finished = sessionId => report({ status: 'done', summary: 'done', files_changed: [], tests: '', memory: [] }, { session_id: sessionId });
+
+/** A run of one Implement task whose worker runs answer with `respond`; `options` are the Squad options. */
+async function stoppedRun(t, respond, options = { maxContinues: 2 }) {
+  const setupResult = await setup(t, request => {
+    if (request.mode === 'plan') return report({ reply: 'Go', tasks: [{ role: 'Implement', brief: 'Build it' }] });
+    return respond(request, setupResult.runs.filter(item => item.mode === 'work').length);
+  }, { options: () => options });
+  const { open, runs, accounts } = setupResult;
+  const chat = open();
+  const runId = await approvedRun(chat, 'human');
+  return {
+    ...setupResult, chat, runId, accounts,
+    work: () => runs.filter(item => item.mode === 'work'),
+    step: () => chat.run(runId).steps[0],
+    runOnce: async fresh => (await chat.runStep(runId, undefined, undefined, undefined, fresh)).finished
+  };
+}
+
+test('B2 check 3: a failed step keeps its session, why it stopped, and what the failed run cost', async t => {
+  const usage = { input: 40, cacheCreation: 0, cacheRead: 50, output: 10 };
+  const { chat, runId, step, runOnce } = await stoppedRun(t, () => { throw timedOut('s1', { costUsd: 0.3, usedTokens: 100, usage }); });
+  const before = chat.run(runId);
+  const entries = await runOnce();
+  const saved = chat.run(runId);
+  assert.deepEqual([step().status, step().resume, step().stoppedBy.cause], ['failed', 's1', 'timeout']);
+  assert.equal(typeof step().stoppedBy.time, 'number');
+  assert.equal(step().summary, 'The worker did not finish within 20 minutes.', 'the summary is the message, as before');
+  assert.deepEqual(saved.sessions.map(session => [session.role, session.sessionId, session.step]), [['Implement', 's1', 0]]);
+  assert.ok(Math.abs(saved.costUsd - before.costUsd - 0.3) < 1e-9, 'the run adds the failed run\'s cost');
+  assert.equal((saved.tokens ?? 0) - (before.tokens ?? 0), 100);
+  assert.deepEqual([step().costUsd, step().tokens, step().usage], [0.3, 100, usage]);
+  assert.equal(chat.canContinue(step()), true);
+  assert.ok(entries.some(entry => entry.author === 'Squad' && /^Implement stopped at its time limit\. Continue resumes its session in this worktree \(2 continues left/.test(entry.text)));
+});
+
+test('B2 check 3: a budget stop says what a continue may spend, and a merge step keeps no session to continue', async t => {
+  const budget = new WorkerError('budget', 'The worker reached its budget limit. Raise xdevAi.squad.workerBudgetUsd or narrow the task.', { sessionId: 's1' });
+  const { step, runOnce } = await stoppedRun(t, () => { throw budget; });
+  const entries = await runOnce();
+  assert.equal(step().stoppedBy.cause, 'budget');
+  const line = entries.find(entry => entry.author === 'Squad' && /stopped at its budget limit/.test(entry.text)).text;
+  assert.match(line, /Continue with the same budget, or raise xdevAi\.squad\.workerBudgetUsd first\./);
+  assert.match(line, /may spend up to 3 × \$1\.00/, '(1 + maxContinues) × the budget');
+
+  const merge = await stoppedRun(t, () => { throw timedOut('s1'); });
+  const aborted = [];
+  Object.assign(merge.worktrees, {
+    startMerge: async () => ({ conflicts: ['src/a.ts'] }), finishMerge: async () => [], abortMerge: async () => { aborted.push(true); }
+  });
+  await merge.chat.write(state => {
+    const record = state.runs.find(candidate => candidate.id === merge.runId);
+    record.steps[0].resolves = 'other';
+    record.combined = [{ run: 'other', title: 'Other change', branch: 'xdev/squad/other', merged: false }];
+    state.runs.push({ id: 'other', request: 'Other', prompt: 'Other', time: 1, status: 'done', steps: [], costUsd: 0, sessions: [],
+      trees: [{ target: record.trees[0].target, repo: '/repo', path: '/repo/.wt/other', branch: 'xdev/squad/other', base: 'base0', commit: 'c1' }] });
+  });
+  await merge.runOnce();
+  assert.equal(merge.work().length, 1, 'the merge worker ran');
+  assert.equal(aborted.length, 1, 'the merge was undone');
+  assert.deepEqual([merge.step().status, merge.step().resume ?? null, merge.step().stoppedBy ?? null], ['failed', null, null]);
+});
+
+test('B2 check 4: running a stopped step again continues its session with the continue prompt and the same budget', async t => {
+  let failing = true;
+  const { step, work, runOnce } = await stoppedRun(t, () => { if (failing) throw timedOut('s1'); return finished('s1'); });
+  await runOnce();
+  failing = false;
+  await runOnce();
+  const [first, again] = work();
+  assert.equal(again.resume, 's1');
+  assert.deepEqual([JSON.parse(again.prompt).task, JSON.parse(again.prompt).note], ['Build it', continuePrompt('timeout')]);
+  assert.equal(JSON.parse(again.prompt).request, undefined, 'the session already holds the request');
+  assert.equal(again.settings.budgetUsd, first.settings.budgetUsd, 'a continue never raises --max-budget-usd');
+  assert.deepEqual([step().status, step().stoppedBy ?? null, step().continued, step().attempts], ['done', null, 1, 2]);
+});
+
+test('B2 check 4: fresh true starts a stopped step over, through the view and through xdev_squad_run_step', async t => {
+  let failing = true;
+  const { chat, step, work, runOnce, accounts, runId } = await stoppedRun(t, () => { if (failing) throw timedOut('s1'); return finished('s2'); });
+  await runOnce();
+  failing = false;
+  await runOnce(true);
+  assert.equal(work()[1].resume, undefined);
+  assert.equal(JSON.parse(work()[1].prompt).request, 'Build a feature', 'the full prompt');
+  assert.deepEqual([step().status, step().stoppedBy ?? null, step().continued ?? 0], ['done', null, 0]);
+
+  // The MCP tool: the failed step says it can continue and why; fresh true starts it over.
+  failing = true;
+  const other = await stoppedRun(t, () => { if (failing) throw timedOut('s1'); return finished('s2'); });
+  await other.runOnce();
+  const Module = require('node:module');
+  const originalLoad = Module._load;
+  t.mock.method(Module, '_load', function (name, ...args) {
+    return name === 'vscode' ? { window: { showWarningMessage: async () => undefined } } : originalLoad.call(this, name, ...args);
+  });
+  const { xdevMcpTools } = require('../dist/mcp.js');
+  const profiles = await other.chat.host.profiles();
+  const tools = xdevMcpTools(other.chat, other.accounts, { list: async () => profiles }, { level: () => 'off', squadLevel: () => 'run', confirm: async () => true });
+  const call = (name, args) => tools.find(tool => tool.name === name).run(args, new AbortController().signal).then(value => JSON.parse(JSON.stringify(value)));
+  const shown = await call('xdev_squad_run', { runId: other.runId });
+  assert.deepEqual([shown.steps[0].canContinue, shown.steps[0].cause], [true, 'timeout']);
+  failing = false;
+  const ran = await call('xdev_squad_run_step', { runId: other.runId, fresh: true, waitSeconds: 5 });
+  assert.equal(other.work()[1].resume, undefined);
+  assert.equal(ran.finished, true);
+  assert.equal(other.step().status, 'done');
+  void chat; void runId; void accounts;
+});
+
+test('B2 check 5: after two continues the next run starts over and says why; maxContinues 0 keeps no session', async t => {
+  const { chat, step, work, runOnce } = await stoppedRun(t, () => { throw timedOut('s1'); });
+  await runOnce();
+  await runOnce();
+  await runOnce();
+  assert.deepEqual(work().map(request => request.resume ?? null), [null, 's1', 's1']);
+  assert.equal(step().continued, 2);
+  assert.equal(chat.canContinue(step()), false, 'no continue is left');
+  const entries = await runOnce();
+  assert.equal(work()[3].resume, undefined, 'the third run after the first starts over');
+  assert.equal(JSON.parse(work()[3].prompt).request, 'Build a feature');
+  assert.ok(entries.some(entry => entry.author === 'Squad' && /continued its stopped session 2 times, the most xdevAi\.squad\.maxContinues \(2\) allows, so this run starts over with the full task\./.test(entry.text)));
+
+  const off = await stoppedRun(t, () => { throw timedOut('s1'); }, { maxContinues: 0 });
+  await off.runOnce();
+  assert.deepEqual([off.step().status, off.step().resume ?? null, off.step().stoppedBy ?? null], ['failed', null, null]);
+  assert.deepEqual(off.chat.run(off.runId).sessions, []);
+  assert.equal(off.chat.canContinue(off.step()), false);
+  await off.runOnce();
+  assert.equal(off.work()[1].resume, undefined);
+});
+
+test('B2 check 6: a resumed run that times out fails the step without a fresh run; one whose session is gone starts fresh', async t => {
+  const { step, work, runOnce } = await stoppedRun(t, () => { throw timedOut('s1'); });
+  await runOnce();
+  await runOnce();
+  assert.equal(work().length, 2, 'two requests, not three');
+  assert.deepEqual([step().status, step().stoppedBy.cause, step().resume], ['failed', 'timeout', 's1']);
+
+  // An answer resumes the session where the worker asked; that session is gone, so the run starts fresh, as before.
+  const gone = await stoppedRun(t, (request, count) => {
+    if (count === 1) return report({ status: 'blocked', summary: 'Which table?', question: 'Which table?', files_changed: [], tests: '', memory: [] }, { session_id: 'b1' });
+    if (request.resume) throw new WorkerError('exit', 'Claude Code exited with code 1: No conversation found. Sign in to the terminal account again if its session expired.');
+    return finished('b2');
+  });
+  await gone.runOnce();
+  await (await gone.chat.runStep(gone.runId, undefined, undefined, 'users')).finished;
+  assert.deepEqual(gone.work().map(request => request.resume ?? null), [null, 'b1', null]);
+  assert.equal(gone.step().status, 'done');
+});
+
+test('B2 check 8: a step stopped with Stop offers Continue and is not continued by itself', async t => {
+  const { chat, runId, step, work, open } = await stoppedRun(t, request => new Promise((resolve, reject) => {
+    request.signal.addEventListener('abort', () => reject(new WorkerError('stopped', 'The worker was stopped.', { sessionId: 's-stop' })), { once: true });
+  }));
+  const started = await chat.runStep(runId);
+  while (!work().length) await tick();
+  chat.cancel(runId);
+  await started.finished;
+  await settle(chat);
+  assert.deepEqual([step().status, step().resume, step().stoppedBy.cause], ['failed', 's-stop', 'stopped']);
+  assert.equal(chat.canContinue(step()), true);
+  for (let wait = 0; wait < 20; wait++) await tick();
+  assert.equal(work().length, 1, 'nothing continued by itself');
+  assert.equal(open().snapshot().maxContinues, 2, 'the view gets the bound to offer Continue');
+});
+
+/** The Squad view, as mcp-control.test.cjs mounts it, showing `teamChat`. Returns the buttons of the current step and what clicks send. */
+function squadView(teamChat) {
+  const { readFileSync } = require('node:fs');
+  const { JSDOM } = require('jsdom');
+  const { squadPage } = require('../dist/squad-html.js');
+  const html = squadPage({ cspSource: 'test:', nonce: 'n', script: 'squad.js', chatScript: 'squad-chat.js', workspaceScript: 'squad-workspace.js', style: 'squad.css' })
+    .replace(/<script[^>]*><\/script>/g, '').replace(/<link[^>]*>/g, '');
+  const { window } = new JSDOM(html, { runScripts: 'outside-only', pretendToBeVisual: true });
+  const sent = [];
+  window.acquireVsCodeApi = () => ({ postMessage: message => sent.push(JSON.parse(JSON.stringify(message))), getState: () => undefined, setState: () => undefined });
+  for (const file of ['squad-chat.js', 'squad-workspace.js', 'squad.js']) window.eval(readFileSync(join(__dirname, '..', 'media', file), 'utf8'));
+  const seats = Object.fromEntries(roleNames.map(role => [role, { account: '', brief: '', status: 'Ready', blocker: '' }]));
+  window.dispatchEvent(new window.MessageEvent('message', { data: {
+    type: 'state', seats, activity: [], accounts: [], running: [], errors: {}, nativeChatTools: [], customizations: { skills: [], disabledTools: [] }, memory: [],
+    sync: { folder: '', profiles: true, approver: 'human', workers: { budgetUsd: 1, allowedCommands: [], models: {}, repositoryCommands: {} } },
+    teamChat: JSON.parse(JSON.stringify(teamChat))
+  } }));
+  const controls = window.document.querySelector('.step-controls');
+  return {
+    window, sent, controls,
+    buttons: () => [...(controls?.querySelectorAll('button') ?? [])].map(button => button.textContent),
+    click: text => [...controls.querySelectorAll('button')].find(button => button.textContent === text).dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  };
+}
+
+test('B2 check 5 (view): a stopped step shows Continue and Start over, sends fresh only for Start over, and escapes its text', async t => {
+  const { chat, runId, runOnce } = await stoppedRun(t, () => { throw timedOut('s1'); });
+  await runOnce();
+  const continueView = squadView(chat.snapshot());
+  t.after(() => continueView.window.close());
+  assert.deepEqual(continueView.buttons().slice(0, 2), ['Continue', 'Start over']);
+  assert.ok(!continueView.buttons().includes('Run again'));
+  assert.match(continueView.controls.textContent, /Stopped \(timeout\)\. Continue resumes the session in this worktree with the same budget per run \(2 continues left\)/);
+  continueView.click('Continue');
+  assert.deepEqual(continueView.sent.at(-1), { type: 'squadChat', action: 'stepRun', id: runId, brief: 'Build it' });
+  const overView = squadView(chat.snapshot());
+  t.after(() => overView.window.close());
+  overView.click('Start over');
+  assert.deepEqual(overView.sent.at(-1), { type: 'squadChat', action: 'stepRun', id: runId, brief: 'Build it', fresh: true });
+
+  // Text from the saved state is shown as text, never as markup.
+  const hostile = chat.snapshot();
+  hostile.runs[0].steps[0].stoppedBy.cause = '<img src=x onerror="window.hit=1">';
+  const escaped = squadView(hostile);
+  t.after(() => escaped.window.close());
+  assert.equal(escaped.controls.querySelector('img'), null);
+  assert.match(escaped.controls.textContent, /Stopped \(<img src=x onerror="window\.hit=1">\)/);
+
+  // Without a continue left, or with the feature off, the step offers Run again.
+  const spent = chat.snapshot();
+  spent.runs[0].steps[0].continued = 2;
+  const again = squadView(spent);
+  t.after(() => again.window.close());
+  assert.ok(again.buttons().includes('Run again') && !again.buttons().includes('Continue'));
+  const off = squadView({ ...chat.snapshot(), maxContinues: 0 });
+  t.after(() => off.window.close());
+  assert.ok(off.buttons().includes('Run again') && !off.buttons().includes('Continue'));
+});
+
+test('B2 setting: xdevAi.squad.maxContinues is an application setting from 0 to 5, 2 by default, and is read within those bounds', () => {
+  const setting = require('../package.json').contributes.configuration.properties['xdevAi.squad.maxContinues'];
+  assert.deepEqual([setting.type, setting.default, setting.minimum, setting.maximum, setting.scope], ['integer', 2, 0, 5, 'application']);
+  realGate({});
+  const { maxContinues } = require('../dist/squad-settings.js');
+  const read = value => { gateConfig = value === undefined ? {} : { maxContinues: value }; return maxContinues(); };
+  assert.deepEqual([read(undefined), read(0), read(3), read(9), read(-1), read(2.7), read('x')], [2, 0, 3, 5, 0, 2, 2]);
+});
+
+test('B2 check 9: a state file from before this change (a failed step without stoppedBy) loads, renders, and runs from the start', async t => {
+  const { open, chat, runId, work, accounts } = await stoppedRun(t, (request, count) => { if (count === 1) throw new Error('Claude Code exited with code 1.'); return finished('s2'); });
+  await (await chat.runStep(runId)).finished;
+  // As an older version saved it: no stoppedBy, no continued.
+  await chat.write(state => {
+    const saved = state.runs.find(candidate => candidate.id === runId).steps[0];
+    delete saved.stoppedBy;
+    delete saved.continued;
+  });
+  const reopened = open();
+  const [step] = reopened.snapshot().runs[0].steps;
+  assert.deepEqual([step.status, 'stoppedBy' in step, 'continued' in step], ['failed', false, false]);
+  assert.equal(reopened.canContinue(step), false);
+  const Module = require('node:module');
+  const originalLoad = Module._load;
+  t.mock.method(Module, '_load', function (name, ...args) {
+    return name === 'vscode' ? { window: { showWarningMessage: async () => undefined } } : originalLoad.call(this, name, ...args);
+  });
+  const { xdevMcpTools } = require('../dist/mcp.js');
+  const profiles = await reopened.host.profiles();
+  const tools = xdevMcpTools(reopened, accounts, { list: async () => profiles }, { level: () => 'off', squadLevel: () => 'run', confirm: async () => true });
+  const shown = JSON.parse(JSON.stringify(await tools.find(tool => tool.name === 'xdev_squad_run').run({ runId }, new AbortController().signal)));
+  assert.deepEqual([shown.steps[0].status, shown.steps[0].canContinue, 'cause' in shown.steps[0]], ['failed', false, false]);
+  await (await reopened.runStep(runId)).finished;
+  assert.equal(work()[1].resume, undefined);
+  assert.equal(reopened.run(runId).steps[0].status, 'done');
+});
+
+test('B2 review 3: a continue that fails keeps its reported cost apart, and a fresh failed run counts', async t => {
+  const { chat, runId, step, runOnce } = await stoppedRun(t, (request, count) => { throw timedOut('s1', { costUsd: count === 1 ? 0.3 : 0.5 }); });
+  const before = chat.run(runId).costUsd;
+  await runOnce();
+  assert.equal(step().costUsd, 0.3, 'a fresh failed run counts');
+  await runOnce();
+  // A resumed run may report the session's cost so far (Step 0 item 3), so it is kept apart and not added.
+  assert.equal(step().costUsd, 0.3);
+  assert.ok(Math.abs(chat.run(runId).costUsd - before - 0.3) < 1e-9);
+  assert.equal(step().resumedCostUsd, 0.5);
+});
+
+test('B2 review 3: a failed run\'s session keeps its tokens, so the run that continues it adds only what it used', async t => {
+  let failing = true;
+  const { chat, runId, step, runOnce } = await stoppedRun(t, () => {
+    if (failing) throw timedOut('s1', { tokens: 1_000 });
+    return report({ status: 'done', summary: 'done', files_changed: [], tests: '', memory: [] }, { session_id: 's1', total_cost_usd: 0, tokens: 1_500 });
+  });
+  const before = chat.run(runId).tokens ?? 0;
+  await runOnce();
+  assert.equal(step().tokens, 1_000);
+  assert.deepEqual(chat.run(runId).sessions.map(session => [session.sessionId, session.tokens]), [['s1', 1_000]]);
+  failing = false;
+  await runOnce();
+  assert.equal((chat.run(runId).tokens ?? 0) - before, 1_500, 'the session used 1,500 in all');
+  assert.equal(step().tokens, 1_500);
+});
+
+test('B2 review 4: a continue that fails in a way that cannot be continued leaves no Continue to the older session', async t => {
+  const { chat, step, work, runOnce } = await stoppedRun(t, (request, count) => {
+    if (count === 1) throw timedOut('s1');
+    throw new WorkerError('error', 'Claude Code stopped: boom.', { sessionId: 's1' });
+  });
+  await runOnce();
+  await runOnce();
+  assert.deepEqual([step().status, step().stoppedBy ?? null, step().resume ?? null], ['failed', null, null]);
+  assert.equal(chat.canContinue(step()), false);
+  await runOnce();
+  assert.equal(work()[2].resume, undefined);
+});
+
+test('B2 review 7: Start over also sets continued back to 0', async t => {
+  const { step, work, runOnce } = await stoppedRun(t, () => { throw timedOut('s1'); });
+  await runOnce();
+  await runOnce();
+  assert.equal(step().continued, 1);
+  await runOnce(true);
+  assert.equal(work()[2].resume, undefined);
+  assert.equal(step().continued ?? 0, 0);
+  await runOnce();
+  assert.equal(work()[3].resume, 's1', 'after Start over the step may continue again');
+  assert.equal(step().continued, 1);
+});
+
+test('B2 review 8: a gate that fails keeps the cost it reported, on the step\'s gate and once in the run', async t => {
+  const { open } = await setup(t, request => {
+    if (request.mode === 'plan') return report({ reply: 'Go', tasks: [{ role: 'Implement', brief: 'Build it' }] });
+    if (request.mode === 'gate') throw new WorkerError('budget', 'The worker reached its budget limit. Raise xdevAi.squad.workerBudgetUsd or narrow the task.', { costUsd: 0.2 });
+    return report({ status: 'done', summary: 'done', files_changed: [], tests: '', memory: [] });
+  });
+  const chat = open();
+  const runId = await approvedRun(chat, 'ai+human');
+  const before = chat.run(runId).costUsd;
+  await (await chat.runStep(runId)).finished;
+  const run = chat.run(runId);
+  assert.equal(run.steps[0].gate.verdict, 'changes');
+  assert.equal(run.steps[0].gate.costUsd, 0.2);
+  assert.ok(Math.abs(run.costUsd - before - 0.3) < 1e-9, `the step 0.1 and the failed gate 0.2 once, got ${run.costUsd - before}`);
+});
+
+test('A3 check 2: a Review step keeps its own model and effort; only the gate gets the gate settings', async t => {
+  const { open, runs } = await setup(t, request => {
+    if (request.mode === 'plan') return report({ reply: 'Go', tasks: [{ role: 'Implement', brief: 'Build it' }, { role: 'Review', brief: 'Review it' }] });
+    if (request.mode === 'gate') return report({ verdict: 'pass', reason: 'ok' });
+    return report({ status: 'done', summary: 'done', files_changed: [], tests: '', memory: [] });
+  }, {
+    ...gateHost({ gateModel: 'haiku', gateEffort: 'low' }),
+    settings: role => ({ budgetUsd: 1, allowedCommands: ['npm test'], timeoutMs: 60_000, ...{ Lead: { model: 'opus', effort: 'high' }, Review: { model: 'fable', effort: 'max' } }[role] ?? { model: 'sonnet', effort: 'medium' } })
+  });
+  const chat = open();
+  const runId = await approvedRun(chat, 'ai');
+  await (await chat.runStep(runId)).finished;
+  const review = runs.find(request => request.mode === 'work' && request.role === 'Review');
+  assert.deepEqual([review.settings.model, review.settings.effort], ['fable', 'max']);
+  const gates = runs.filter(request => request.mode === 'gate');
+  assert.equal(gates.length, 2, 'both steps were reviewed');
+  assert.ok(gates.every(gate => gate.settings.model === 'haiku' && gate.settings.effort === 'low'));
+});
+
+test('A3 check 3: through gateStep, a Codex reviewer keeps its codexModel and gets gateEffort', async t => {
+  const codexLead = { provider: 'codex', name: 'Codex lead', configDir: '/profiles/codex/00000009-0000-0000-0000-000000000000' };
+  const { open, runs, squad } = await setup(t, request => {
+    if (request.mode === 'plan') return report({ reply: 'Go', tasks: [{ role: 'Implement', brief: 'Build it' }] });
+    if (request.mode === 'gate') return report({ verdict: 'pass', reason: 'ok' });
+    return report({ status: 'done', summary: 'done', files_changed: [], tests: '', memory: [] });
+  }, {
+    ...gateHost({ gateModel: 'haiku', gateEffort: 'low' }),
+    settings: role => ({ budgetUsd: 1, allowedCommands: ['npm test'], timeoutMs: 60_000, codexModel: 'gpt-lead', ...(role === 'Lead' ? { model: 'opus', effort: 'high' } : { model: 'sonnet', effort: 'medium' }) }),
+    profiles: async () => [...roleNames.map((role, index) => ({ provider: 'claude', name: `${role} account`, configDir: `/profiles/claude/0000000${index}-0000-0000-0000-000000000000` })), codexLead]
+  });
+  const chat = open();
+  const runId = await approvedRun(chat, 'ai+human');
+  // Lead reviews under a Codex account from here on.
+  await squad.save('Lead', { account: 'codex:00000009-0000-0000-0000-000000000000', brief: '', status: 'Ready', blocker: '' });
+  await (await chat.runStep(runId)).finished;
+  const gate = runs.find(request => request.mode === 'gate');
+  assert.equal(gate.profile.provider, 'codex');
+  assert.deepEqual([gate.settings.codexModel, gate.settings.effort], ['gpt-lead', 'low']);
+});
+
 // --- Spec digest (docs/specs/2026-12-12-squad-token-savings-design.md, Feature 3) ---
 
 const specText = (mark = 'v1', length = 70) => [
