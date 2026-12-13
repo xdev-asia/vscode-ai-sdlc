@@ -51,7 +51,7 @@ async function setup(options, respond, extra = {}) {
     settings: () => ({ model: 'sonnet', codexModel: 'gpt-default', budgetUsd: 1, allowedCommands: ['npm test'], timeoutMs: 60_000 }),
     run: async request => {
       requests.push(request);
-      if (request.mode === 'plan') return report({ reply: 'Go', ...(extra.plan ?? { tasks: [{ role: 'Implement', brief: 'Build it', model: 'haiku' }] }) });
+      if (request.mode === 'plan') return report({ reply: 'Go', ...(extra.plan ?? { tasks: [{ role: 'Implement', brief: 'Build it', model: 'haiku' }] }) }, extra.planExtra);
       return respond(request, requests.filter(item => item.mode !== 'plan').length);
     },
     options: () => options,
@@ -455,4 +455,63 @@ test('a name that a Claude Code account has does not bring a Codex account of th
   await byId.chat.send('Three things');
   await byId.settle();
   assert.deepEqual(byId.chat.snapshot().plan.jobs.map(job => [job.profile, job.cli ?? 'claude']), [['work', 'claude'], ['work', 'codex'], ['gpt', 'codex']]);
+});
+
+const counts = (input, cacheCreation, cacheRead, output) => ({ input_tokens: input, cache_creation_input_tokens: cacheCreation, cache_read_input_tokens: cacheRead, output_tokens: output });
+
+test('a run keeps the four token counts of the steps that report them, and the sum of every step as before', async () => {
+  const plan = { tasks: ['Implement', 'Tests', 'Review'].map(role => ({ role, brief: `${role} it` })) };
+  const replies = [done('One', { usage: counts(10, 100, 900, 50) }), done('Two', { usage: counts(5, 0, 195, 20) }), done('Three', { tokens: 5_000 })];
+  const main = { provider: 'claude', name: 'main', configDir: `/profiles/claude/${uuid(1)}` };
+  const { chat, start, profiles } = await setup({}, (request, count) => replies[count - 1], { plan, seats: { Tests: main, Review: main } });
+  const runId = await start();
+  for (let n = 0; n < 3; n += 1) await (await chat.runStep(runId)).finished;
+
+  const run = chat.run(runId);
+  assert.deepEqual(run.steps.map(step => step.status), ['done', 'done', 'done']);
+  assert.deepEqual(run.steps.map(step => step.usage ?? null), [
+    { input: 10, cacheCreation: 100, cacheRead: 900, output: 50 }, { input: 5, cacheCreation: 0, cacheRead: 195, output: 20 }, null
+  ]);
+  const both = { input: 15, cacheCreation: 100, cacheRead: 1_095, output: 70 };
+  assert.deepEqual(run.usage, both);
+  assert.deepEqual(run.usageByAccount, { [idOf(profiles[1])]: both });
+  assert.equal(run.steps.filter(step => step.usage).length, 2, 'two of three steps have counts');
+  // The sum is what it was: 1,060 and 220 from the counts, and 5,000 from the step that reports one number.
+  assert.deepEqual([run.steps[0].tokens, run.steps[1].tokens, run.steps[2].tokens, run.tokens], [1_060, 220, 5_000, 6_280]);
+});
+
+test('Lead\'s turns keep their counts on the chat entry, with the account, and added up on its session; no run gets them', async () => {
+  const { chat, settle, profiles } = await setup({ leadSessionTurns: 3 }, () => done(), {
+    plan: { tasks: [] }, planExtra: { session_id: 'lead-1', usage: counts(10, 100, 900, 50) }
+  });
+  await chat.send('A question');
+  await settle();
+  await chat.send('Another one');
+  await settle();
+  const lead = chat.snapshot().entries.filter(entry => entry.author === 'Lead');
+  assert.deepEqual(lead.map(entry => [entry.usage, entry.accountId]), [
+    [{ input: 10, cacheCreation: 100, cacheRead: 900, output: 50 }, idOf(profiles[0])], [{ input: 10, cacheCreation: 100, cacheRead: 900, output: 50 }, idOf(profiles[0])]
+  ]);
+  assert.deepEqual(chat.read().lead.usage, { input: 20, cacheCreation: 200, cacheRead: 1_800, output: 100 });
+  assert.deepEqual(chat.snapshot().runs, []);
+});
+
+test('a step that took over after a usage limit counts the attempt that finished it, under its account, and not the one that failed', async () => {
+  const { chat, start, work, profiles } = await setup({ onLimit: 'switch' }, request => {
+    if (request.profile.name === 'main') throw new Error(claudeLimit);
+    return done('Finished by spare', { usage: counts(7, 70, 700, 30) });
+  });
+  const runId = await start();
+  await (await chat.runStep(runId)).finished;
+  assert.deepEqual(work().map(request => request.profile.name), ['main', 'spare']);
+  const run = chat.run(runId);
+  const [step] = run.steps;
+  assert.deepEqual([step.status, step.tookOver], ['done', ['main']]);
+  const finished = { input: 7, cacheCreation: 70, cacheRead: 700, output: 30 };
+  assert.deepEqual(step.usage, finished);
+  assert.deepEqual(run.usage, finished);
+  // Known gap (spec "A failed attempt is not counted", open question 4): the attempt that hit the limit threw before its
+  // result was read, so what it spent is in neither the step, nor the run, nor costUsd. Only the finishing account has an entry.
+  assert.deepEqual(run.usageByAccount, { [idOf(profiles[2])]: finished });
+  assert.equal(run.tokens, 807);
 });

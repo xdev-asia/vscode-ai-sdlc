@@ -47,7 +47,7 @@ export function registerOverview(
       accounts: list.map(profile => ({ profile, usage: terminals.usage.usage(terminalProfileId(profile)) })),
       apiProfiles: api.accounts.map(({ id, name, provider, model }) => ({ name, provider, model, active: id === api.activeId })),
       terminals: terminals.openTerminals(),
-      runs: snapshot.runs, busyRuns: snapshot.busyRuns, currentStep: run => squad.currentStep(run),
+      runs: snapshot.runs, chatEntries: snapshot.entries, busyRuns: snapshot.busyRuns, currentStep: run => squad.currentStep(run),
       plan: snapshot.plan, workflow: snapshot.workflow, roles,
       notices: [knowledgeNotice(knowledgeBehind())].filter((notice): notice is string => Boolean(notice)),
       roleModels: roleSetting('workerModels'), roleEfforts: roleSetting('workerEfforts'),

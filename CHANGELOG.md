@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Squad keeps the four token counts of a step and shows how much came from the prompt cache.** For Claude Code steps, a gate, and Lead's turns, xDev AI keeps new input, cache writes, cache reads, and output apart, and the sum (`tokens`) is what it was. A step, a run, each account, and each role group in the Overview show a cache hit rate (cache reads over everything read; output is left out) with the four counts in the title, and `xdev_squad_run` and `xdev_squad_status` return `usage` with `cacheHitRate` for a step and a run, and `usageByAccount` for a run. A step or run saved before this has the sum only: no split and no rate are estimated, and a group that mixes the two says "of 2 of 3 steps". A Codex step shows its sum and says no split is reported. A step that took over after a usage limit counts only the attempt that finished it, as its cost does today.
+
 ## 0.40.0 - 2026-12-12
 
 ### Added
