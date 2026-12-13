@@ -108,6 +108,22 @@ test('worker output is parsed from the structured result', () => {
   assert.equal(parseGateOutput(result({ structured_output: { verdict: 'pass', reason: 'Fine' }, usage })).usedTokens, 43_912);
   assert.equal(parseWorkerOutput(result({ structured_output: done, usage: { input_tokens: -5, output_tokens: 'many' } })).usedTokens, undefined, 'counts that are not counts are left out');
   assert.equal(parseWorkerOutput(result({ structured_output: done, usage: 'none' })).usedTokens, undefined);
+
+  // The four counts come with the sum, from all three parsers; counts that are not counts leave `usage` out.
+  const counts = { input: 12, cacheCreation: 3_000, cacheRead: 40_000, output: 900 };
+  assert.deepEqual(parseWorkerOutput(result({ structured_output: done, usage })).usage, counts);
+  assert.deepEqual(parsePlanOutput(result({ structured_output: { reply: 'Plan', tasks: [] }, usage })).usage, counts);
+  assert.deepEqual(parseGateOutput(result({ structured_output: { verdict: 'pass', reason: 'Fine' }, usage })).usage, counts);
+  const bad = parseWorkerOutput(result({ structured_output: done, usage: { input_tokens: -5, output_tokens: 'many' } }));
+  assert.equal('usage' in bad, false);
+  const negative = parseWorkerOutput(result({ structured_output: done, usage: { ...usage, cache_read_input_tokens: -1 } }));
+  assert.equal('usage' in negative, false, 'one negative count leaves the whole split out');
+  assert.equal(negative.usedTokens, 3_912, 'the sum keeps its old way of reading');
+  assert.equal('usage' in parseWorkerOutput(result({ structured_output: done, usage: 'none' })), false);
+  assert.equal('usage' in parseWorkerOutput(result({ structured_output: done })), false);
+  // A usage with only some keys has 0 for the others; readCounts reads such a value the same way.
+  const partial = parseWorkerOutput(result({ structured_output: done, usage: { output_tokens: 7 } }));
+  assert.deepEqual([partial.usage, partial.usedTokens], [{ input: 0, cacheCreation: 0, cacheRead: 0, output: 7 }, 7]);
 });
 
 function fakeSpawn(behave) {
@@ -366,4 +382,14 @@ test('a stop that comes right after the start is not missed', async () => {
   controller.abort();
   await assert.rejects(pending);
   assert.ok(!hanging.calls.length || hanging.calls[0].child.killed, 'the CLI was not started, or was ended at once');
+});
+
+test('the budget of a step reaches --max-budget-usd unchanged, and 0 leaves the flag out', () => {
+  const budget = budgetUsd => {
+    const args = workerArguments({ role: 'Implement', mode: 'work', prompt: 'p', system: 's', settings: { ...settings, budgetUsd } }, { system: '/tmp/x/system.md' });
+    return args.includes('--max-budget-usd') ? args[args.indexOf('--max-budget-usd') + 1] : undefined;
+  };
+  assert.equal(budget(2), '2');
+  assert.equal(budget(0.25), '0.25');
+  assert.equal(budget(0), undefined);
 });

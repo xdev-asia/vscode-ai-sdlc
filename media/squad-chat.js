@@ -50,7 +50,12 @@ function mountSquadChat(vscode, roles) {
     byId('chat-jobs').replaceChildren(...(plan?.jobs ?? []).map((job, index) => {
       const row = document.createElement('li');
       const label = document.createElement('strong');
-      label.textContent = `${job.role} · ${job.profile}${job.model ? ` · ${job.model}` : ''}${job.effort ? ` · ${job.effort} effort` : ''}`;
+      // What one attempt may spend: the task's own budget, or "default $X" (a Codex task reports no cost, so it shows none).
+      const money = value => `$${Number(value).toFixed(2)}`;
+      const budget = job.kind !== 'claude' || job.cli === 'codex' ? ''
+        : typeof job.budgetUsd === 'number' ? ` · ${money(job.budgetUsd)} per attempt`
+          : plan.budgetDefaultUsd > 0 ? ` · default ${money(plan.budgetDefaultUsd)} per attempt` : '';
+      label.textContent = `${job.role} · ${job.profile}${job.model ? ` · ${job.model}` : ''}${job.effort ? ` · ${job.effort} effort` : ''}${budget}`;
       const badge = document.createElement('span');
       badge.className = `badge ${job.kind}`;
       badge.textContent = job.kind === 'claude'
@@ -134,7 +139,8 @@ function mountSquadChat(vscode, roles) {
       const level = order[finding.level] === undefined ? 'warn' : finding.level;
       // The note about checks names its repository itself.
       const named = finding.repo && finding.code !== 'no-verify' && (finding.repo !== '.' || several) ? `${finding.repo}: ` : '';
-      return row(level, `${finding.task ? `Task ${finding.task}: ` : named}${finding.text}`);
+      const place = Array.isArray(finding.tasks) && finding.tasks.length > 1 ? `Tasks ${finding.tasks.join(', ')}: ` : finding.task ? `Task ${finding.task}: ` : named;
+      return row(level, `${place}${finding.text}`);
     });
   }
 
@@ -337,6 +343,25 @@ function mountSquadChat(vscode, roles) {
     if (count < 1000) return `${Math.round(count)} tokens`;
     return count < 999500 ? `${(count / 1000).toFixed(count < 99950 ? 1 : 0)}k tokens` : `${(count / 1000000).toFixed(1)}M tokens`;
   }
+  // The share of what the model read that came from the prompt cache; output is never cached, so it is not in it.
+  function cachedShare(usage) {
+    const read = usage ? usage.input + usage.cacheCreation + usage.cacheRead : 0;
+    return read > 0 ? `${Math.round(usage.cacheRead / read * 100)}% cached` : '';
+  }
+  function countsTitle(usage) {
+    return `Input ${usage.input} · cache write ${usage.cacheCreation} · cache read ${usage.cacheRead} · output ${usage.output}`;
+  }
+  // A run's rate is of `run.usage`, the same counts xdev_squad_run reports: the steps that have counts and the AI review.
+  // "of 2 of 3 steps" when only some of the steps that used tokens have counts.
+  function runCached(run) {
+    const used = run.steps.filter(step => step.usage || step.tokens > 0);
+    const counted = used.filter(step => step.usage);
+    const share = cachedShare(run.usage);
+    return {
+      text: share && counted.length < used.length ? `${share} of ${counted.length} of ${used.length} steps` : share,
+      title: run.usage ? `${countsTitle(run.usage)} (steps and AI review)` : ''
+    };
+  }
 
   const feedbackDrafts = new Map();
   function changesView(run, busy) {
@@ -487,12 +512,14 @@ function mountSquadChat(vscode, roles) {
       const multiple = trees.length > 1;
       const branch = trees[0]?.branch;
       const fileCount = trees.reduce((sum, tree) => sum + (tree.files ?? 0), 0);
-      const cost = [run.costUsd ? money(run.costUsd) : '', tokens(run.tokens)].filter(Boolean).map(text => ` · ${text}`).join('');
+      const cache = runCached(run);
+      const cost = [run.costUsd ? money(run.costUsd) : '', tokens(run.tokens), cache.text].filter(Boolean).map(text => ` · ${text}`).join('');
       const files = run.status === 'active' ? '' : ` · ${fileCount} file${fileCount === 1 ? '' : 's'}`;
       const took = run.finished ? ` · ${duration(run.finished - run.time)}` : '';
       const approvedBy = { human: 'you approve', 'ai+human': 'AI reviews, you approve', ai: 'AI approves' }[run.approver ?? 'human'];
       const where = trees.filter(tree => tree.target !== '.').map(tree => tree.target).join(' + ');
       const line = element('small', `${where ? `${where} · ` : ''}${branch ?? 'text only'} · ${run.status} · ${approvedBy}${files}${took}${cost}`);
+      if (cache.title) line.title = cache.title;
       // While the verify commands run there is no state yet. Only a finished run has one; a run saved before it existed has none.
       if (checkingRuns.has(run.id)) line.append(element('span', ' · checking…', 'check'));
       else if (run.status !== 'active' && run.check) {
@@ -513,9 +540,14 @@ function mountSquadChat(vscode, roles) {
         const row = element('li', undefined, `step ${step.status}${index === current ? ' current' : ''}`);
         const facts = [
           step.role + (step.feedback ? ' (feedback)' : step.resolves ? ' (merge)' : ''), multiple && step.repo ? step.repo : '', step.profile, step.model ?? '', step.effort ? `${step.effort} effort` : '', stepLabels[step.status] ?? step.status,
-          step.ms ? duration(step.ms) : '', step.attempts > 1 ? `${step.attempts} tries` : '', step.costUsd ? money(step.costUsd) : '', tokens(step.tokens)
+          step.ms ? duration(step.ms) : '', step.attempts > 1 ? `${step.attempts} tries` : '', step.costUsd ? money(step.costUsd) : '', tokens(step.tokens), cachedShare(step.usage)
         ].filter(Boolean);
-        row.append(element('span', facts.join(' · ')));
+        const summary = element('span', facts.join(' · '));
+        // The four counts of the attempt that finished the step; Codex reports a total and no split.
+        // The counts add up over the step's runs; an attempt that stopped at a usage limit before a takeover is not in them.
+        if (step.usage) summary.title = countsTitle(step.usage) + (step.tookOver?.length ? ' (not counting the attempt that hit a usage limit)' : '');
+        else if (step.tokens > 0 && isCodex(step)) summary.title = 'No split reported';
+        row.append(summary);
         // The step's account is the one that finished it; these stopped at their usage limit before.
         if (step.tookOver?.length) row.append(element('p', `Took over from ${step.tookOver.join(', ')}, which reached its usage limit.`, 'subtle took-over'));
         if (step.gate) {

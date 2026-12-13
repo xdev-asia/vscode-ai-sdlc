@@ -6,6 +6,7 @@ import { gitProgram } from './git-program';
 import type { Role } from './squad';
 import { envDenyRules, rulePath } from './squad-env';
 import type { WorkerMcp } from './squad-mcp';
+import { noCounts, totalOf, type TokenCounts } from './squad-tokens';
 import { shellCrashed } from './team-git';
 import { terminalProfileEnv, type TerminalProfile } from './terminal-profiles';
 
@@ -37,6 +38,8 @@ export interface WorkerResult extends WorkerReport {
   tokens: number;
   /** Tokens this run alone used, when the CLI reports that (Claude Code). It then counts in place of `tokens`. */
   usedTokens?: number;
+  /** The same tokens by kind, when Claude Code reports them as four valid counts. Codex has none. */
+  usage?: TokenCounts;
   turns: number;
   denied: string[];
 }
@@ -62,6 +65,26 @@ const limitPattern = new RegExp([
 export function limitReached(error: unknown): boolean {
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
   return limitPattern.test(message);
+}
+
+/** What a check of an account found out; never holds text from the CLI. */
+export type AccountState = 'ok' | 'signed-out' | 'org-disabled' | 'unknown';
+
+const orgDisabledPattern = /organi[sz]ation has disabled .{0,40}(?:subscription access|claude code)/i;
+// [Unverified] wording: read from a real failing account when it is seen. A miss is `unknown`, which blocks nothing.
+const signedOutPattern = /not logged in|please run \/login|(?:oauth )?(?:token|session) (?:has )?expired|invalid api key|authentication_error/i;
+
+/**
+ * The class of a failed start of Claude Code, from its text. The text is read and dropped: only the class is kept.
+ * An organization that disabled access and a signed-out account are the two that stop a plan; a usage limit is `ok`
+ * (the account can start, and a pool takes another one); anything else, a timeout or nothing, is `unknown`.
+ */
+export function classifyStartFailure(failure: unknown): AccountState {
+  const text = failure instanceof Error ? failure.message : typeof failure === 'string' ? failure : '';
+  if (orgDisabledPattern.test(text)) return 'org-disabled';
+  if (limitReached(text)) return 'ok';
+  if (signedOutPattern.test(text)) return 'signed-out';
+  return 'unknown';
 }
 
 /** The effort levels of the Claude Code CLI (`--effort`), lowest first. */
@@ -593,11 +616,20 @@ const tokenCount = (message: ResultMessage) => typeof message.tokens === 'number
  * The tokens of one Claude Code run: what the model read, with what it read from and wrote to the prompt cache,
  * and what it wrote. Unlike `tokens`, this is not a session's total, so nothing is taken off for a resumed session.
  */
-function usedTokens(message: ResultMessage): { usedTokens?: number } {
-  const usage = message.usage && typeof message.usage === 'object' ? message.usage as Record<string, unknown> : {};
-  const sum = ['input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'output_tokens']
-    .reduce((total, key) => total + (typeof usage[key] === 'number' && Number.isFinite(usage[key]) && (usage[key] as number) > 0 ? usage[key] as number : 0), 0);
-  return sum > 0 ? { usedTokens: Math.round(sum) } : {};
+function tokenUsage(message: ResultMessage): { usage?: TokenCounts; usedTokens?: number } {
+  const source = message.usage && typeof message.usage === 'object' ? message.usage as Record<string, unknown> : {};
+  const names = { input: 'input_tokens', cacheCreation: 'cache_creation_input_tokens', cacheRead: 'cache_read_input_tokens', output: 'output_tokens' } as const;
+  const counts = { ...noCounts };
+  let valid = true;
+  for (const [key, name] of Object.entries(names) as [keyof TokenCounts, string][]) {
+    const count = source[name];
+    if (count === undefined) continue;
+    // A count that is not a count is read as 0 for the sum, as before, and leaves the split out.
+    if (typeof count === 'number' && Number.isFinite(count) && count >= 0) counts[key] = Math.round(count);
+    else valid = false;
+  }
+  const sum = totalOf(counts);
+  return sum > 0 ? { ...(valid ? { usage: counts } : {}), usedTokens: sum } : {};
 }
 
 const activityText = 160;
@@ -758,13 +790,13 @@ export function parseWorkerOutput(stdout: string): WorkerResult {
     sessionId: typeof message.session_id === 'string' ? message.session_id : undefined,
     costUsd: typeof message.total_cost_usd === 'number' ? message.total_cost_usd : 0,
     tokens: tokenCount(message),
-    ...usedTokens(message),
+    ...tokenUsage(message),
     turns: typeof message.num_turns === 'number' ? message.num_turns : 0,
     denied: deniedTools(message.permission_denials)
   };
 }
 
-export function parsePlanOutput(stdout: string): PlanReport & { costUsd: number; tokens: number; usedTokens?: number } {
+export function parsePlanOutput(stdout: string): PlanReport & { costUsd: number; tokens: number; usedTokens?: number; usage?: TokenCounts } {
   const message = readResult(stdout);
   const error = failure(message);
   if (error) throw new Error(error);
@@ -782,12 +814,12 @@ export function parsePlanOutput(stdout: string): PlanReport & { costUsd: number;
     })),
     costUsd: typeof message.total_cost_usd === 'number' ? message.total_cost_usd : 0,
     tokens: tokenCount(message),
-    ...usedTokens(message),
+    ...tokenUsage(message),
     ...(typeof message.session_id === 'string' ? { sessionId: message.session_id } : {})
   };
 }
 
-export function parseGateOutput(stdout: string): { verdict: 'pass' | 'changes'; reason: string; costUsd: number; tokens: number; usedTokens?: number } {
+export function parseGateOutput(stdout: string): { verdict: 'pass' | 'changes'; reason: string; costUsd: number; tokens: number; usedTokens?: number; usage?: TokenCounts } {
   const message = readResult(stdout);
   const error = failure(message);
   if (error) throw new Error(error);
@@ -797,7 +829,7 @@ export function parseGateOutput(stdout: string): { verdict: 'pass' | 'changes'; 
   }
   return {
     verdict: gate.verdict, reason: gate.reason.trim().slice(0, 1_000),
-    costUsd: typeof message.total_cost_usd === 'number' ? message.total_cost_usd : 0, tokens: tokenCount(message), ...usedTokens(message)
+    costUsd: typeof message.total_cost_usd === 'number' ? message.total_cost_usd : 0, tokens: tokenCount(message), ...tokenUsage(message)
   };
 }
 

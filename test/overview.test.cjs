@@ -225,16 +225,58 @@ test('usage is grouped by role, model, and effort, the most expensive first, and
   // A CLI that reports tokens instead of a cost is ranked by tokens; without a configured model the CLI default is named.
   const byTokens = overviewData(source({ runs: [run('u2', 'done', [step('Implement', 'done', { tokens: 9_000, attempts: 1 }), step('Review', 'done', { tokens: 1_000, attempts: 1 })])] })).usage;
   assert.deepEqual(byTokens.groups.map(group => [group.role, group.model, group.effort, group.tokens, group.share]), [['Implement', 'default', 'default', 9_000, 90], ['Review', 'default', 'default', 1_000, 10]]);
-  assert.deepEqual(overviewData(source({ runs: [] })).usage, { costUsd: 0, tokens: 0, steps: 0, groups: [] });
+  assert.deepEqual(overviewData(source({ runs: [] })).usage, { costUsd: 0, tokens: 0, steps: 0, groups: [], accounts: [] });
+  assert.deepEqual(overview.usage.groups.map(group => [group.counts ?? null, group.cacheHitRate ?? null, group.stepsWithCounts]), [[null, null, 0], [null, null, 0], [null, null, 0]], 'steps without counts give none');
 
   const { window, post, $, $$ } = mount();
   post({ type: 'overview', overview });
   assert.equal($$('#usage tbody tr').length, 3);
-  assert.deepEqual([...$('#usage tbody tr').children].map(node => node.textContent), ['Implement', 'opus', 'high', '2 (3 tries)', '', '$4.50', '12 min', '90%']);
+  assert.deepEqual([...$('#usage tbody tr').children].map(node => node.textContent), ['Implement', 'opus', 'high', '2 (3 tries)', '', '', '$4.50', '12 min', '90%']);
+  assert.equal($('#usage-accounts').hidden, true);
   assert.equal($('#usage-text').textContent, '4 steps ran in the kept runs for $5.00. Implement on opus took 90%: a cheaper model or a lower effort there saves the most.');
   post({ type: 'overview', overview: overviewData(source({ runs: [] })) });
   assert.equal($('#usage').hidden, true);
   assert.equal($('[data-empty="usage"]').hidden, false);
+  window.close();
+});
+
+test('usage groups carry the token counts and cache hit rate of the steps that have them, and each account gets a line', () => {
+  const counts = (input, cacheCreation, cacheRead, output) => ({ input, cacheCreation, cacheRead, output });
+  const runs = [
+    run('c1', 'done', [
+      step('Implement', 'done', { costUsd: 1, attempts: 1, tokens: 1_050, usage: counts(10, 90, 900, 50) }),
+      step('Implement', 'done', { costUsd: 1, attempts: 1, tokens: 120, usage: counts(10, 0, 90, 20) }),
+      // As an older xDev AI or Codex left it: the sum only.
+      step('Implement', 'done', { costUsd: 1, attempts: 1, tokens: 5_000 }),
+      step('Review', 'done', { costUsd: 0.1, attempts: 1, tokens: 700 })
+    ], { usageByAccount: { [idOf(1)]: counts(20, 90, 990, 70) } }),
+    run('c2', 'done', [step('Tests', 'done', { costUsd: 0.1, attempts: 1, usage: counts(0, 0, 0, 10) })], { usageByAccount: { [idOf(1)]: counts(0, 0, 0, 10), 'claude:gone': counts(1, 1, 0, 1) } })
+  ];
+  // Lead's turns belong to no run; a step's reply in the chat carries no counts of its own.
+  const chatEntries = [{ usage: counts(100, 0, 100, 5), accountId: idOf(2) }, { usage: counts(2, 0, 8, 1), accountId: idOf(1) }, { text: 'no counts' }];
+  const overview = overviewData(source({ runs, chatEntries }));
+  const [implement, review, tests] = overview.usage.groups;
+  assert.deepEqual([implement.role, implement.stepsWithCounts, implement.steps, implement.counts, implement.cacheHitRate], ['Implement', 2, 3, counts(20, 90, 990, 70), 0.9], 'the counts of two of three steps; the third is not estimated');
+  assert.deepEqual([review.role, review.counts, review.cacheHitRate, review.stepsWithCounts], ['Review', undefined, undefined, 0], 'a group without counts gives none');
+  assert.deepEqual([tests.role, tests.counts, tests.cacheHitRate], ['Tests', counts(0, 0, 0, 10), undefined], 'output only: nothing was read, so no rate');
+  assert.equal(implement.tokens, 6_170, 'the sum is what it was');
+  assert.deepEqual(overview.usage.accounts, [
+    { id: idOf(2), name: 'Full', counts: counts(100, 0, 100, 5), cacheHitRate: 0.5 },
+    { id: idOf(1), name: 'Ready', counts: counts(22, 90, 998, 81), cacheHitRate: 0.8991 },
+    { id: 'claude:gone', name: 'Removed account', counts: counts(1, 1, 0, 1), cacheHitRate: 0 }
+  ].sort((a, b) => a.name.localeCompare(b.name)));
+
+  const { window, post, $, $$ } = mount();
+  post({ type: 'overview', overview });
+  assert.deepEqual([...$('#usage thead tr').children].map(node => node.textContent), ['Role', 'Model', 'Effort', 'Steps', 'Tokens', 'Cache', 'Cost', 'Time', 'Share']);
+  assert.deepEqual($$('#usage tbody tr').map(row => row.children[5].textContent), ['90% of 2 of 3 steps', '', '']);
+  const lines = $$('#usage-accounts li');
+  assert.equal($('#usage-accounts').hidden, false);
+  assert.equal(lines.length, 3);
+  const ready = lines.find(line => line.textContent.startsWith('Ready'));
+  assert.equal(ready.textContent, 'Ready: 1k read (998 from the cache), 81 written, 90% cached');
+  assert.equal(ready.title, 'Input 22 · cache write 90 · cache read 998 · output 81');
+  assert.equal(lines.find(line => line.textContent.startsWith('Removed')).textContent, 'Removed account: 2 read (0 from the cache), 1 written, 0% cached');
   window.close();
 });
 

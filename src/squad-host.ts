@@ -4,7 +4,8 @@ import { basename, relative } from 'node:path';
 import * as vscode from 'vscode';
 import { terminalProfileId, type TerminalProfiles } from './terminal-profiles';
 import type { WorkerHost } from './squad-chat';
-import { highestUse, readClaudeQuota } from './account-usage';
+import { highestUse, probeAccount, readClaudeQuota } from './account-usage';
+import { accountChecker } from './squad-account-check';
 import type { UsageStatus } from './usage-status';
 import { removeCodexSessions } from './squad-transcript';
 import { formatBytes, freeBytes, removeFolders, sessionFolder } from './squad-storage';
@@ -19,7 +20,7 @@ import { runCheck, writeChangelog } from './sdlc-check';
 import { commentIssue, fetchIssue, parseIssueRef } from './sdlc-issues';
 import { readSpecFile } from './spec-kit';
 import {
-  baseBranchFor, checkTimeoutMs, codegraphTimeoutMs, commitOptions, issueClis, issueExec, minFreeBytes, preflightFacts, probeShell,
+  accountCheckMode, baseBranchFor, checkTimeoutMs, codegraphTimeoutMs, commitOptions, issueClis, issueExec, minFreeBytes, preflightFacts, probeShell,
   repositoryCommands, repositoryPath, squadOptions, squadSetting, verifyCommandsFor, workerEnv, workerSettings,
   workspaceFolder, workspaceRoots
 } from './squad-settings';
@@ -86,6 +87,11 @@ export function squadHost(view: HostView, { profiles, worktrees, worktreeRoot, u
     verifyList: repo => commandList('checks', repo ?? '.'),
     preflight: preflightFacts,
     shellStuck: probeShell,
+    // One probe per account, kept in memory: 10 minutes when good, 1 when bad. The setting `accountCheck` is read at each check.
+    accountFacts: accountChecker({
+      mode: accountCheckMode,
+      probe: async (profile, signal, how) => probeAccount(profile, await view.cliExecutable('claude'), signal, how)
+    }),
     gitBashHolder: () => view.gitBash?.state() ?? 'none',
     // With the agreement to each entry from a workspace file, from one read (command-agreement-command.ts).
     services: serviceCommands,

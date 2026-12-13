@@ -58,6 +58,7 @@ export {
   type SquadDelivery, type SquadWebDelivery, type SquadMcpServers, type SkillSyncResult, type SquadObserve, type SquadNotion, type SquadSpecKit, type SpecKitSetup,
   type SquadTeamRequests, type TerminalKnowledge, type ServicesConfig
 } from './squad-types';
+import { addCounts, type TokenCounts } from './squad-tokens';
 export { dataNote } from './squad-prompts';
 
 export class SquadChat {
@@ -146,7 +147,7 @@ export class SquadChat {
       workflowStages: stagesOf(workflow),
       workflowIssue: this.workflowIssue?.id === workflow?.id && this.workflowIssue?.step === workflow?.approved.length
         ? this.workflowIssue?.text : undefined,
-      plan: plan && { id: plan.id, jobs: plan.jobs, repos: plan.repos, parallel: plan.parallel, preflight: this.setupOf(plan.id, false) },
+      plan: plan && { id: plan.id, jobs: plan.jobs, repos: plan.repos, parallel: plan.parallel, preflight: this.setupOf(plan.id, false), budgetDefaultUsd: this.defaultBudget() },
       workers: Boolean(this.host),
       maxParallel: options.maxParallel,
       /** Anything at all is in flight, here or in another window. */
@@ -174,10 +175,11 @@ export class SquadChat {
       id: plan.id,
       repos: plan.repos,
       ...(plan.parallel ? { parallel: true } : {}),
-      jobs: plan.jobs.map(({ role, brief, profile, kind, repo, model, effort, accountId }) => {
+      jobs: plan.jobs.map(({ role, brief, profile, kind, repo, model, effort, budgetUsd, accountId }) => {
         const commands = this.workerCommands({ role, kind, accountId, repo });
         return {
           role, brief, profile, kind: kind ?? 'api' as AgentKind, ...(repo ? { repo } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}),
+          ...(budgetUsd !== undefined ? { budgetUsd } : {}),
           // The CLI a headless task runs, when it is not Claude Code.
           ...(workerCli({ kind, accountId }) === 'codex' ? { cli: 'codex' as const } : {}),
           // The commands a headless Claude Code worker gets, and the configured entries it does not.
@@ -323,17 +325,18 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
           const plan = parsePlan(JSON.stringify(report), workers, repositories);
           const next: LeadSession | undefined = keepLead && report.sessionId ? {
             sessionId: report.sessionId, profileId: agent.id, revision: agent.revision, turns: (resumed?.turns ?? 0) + 1, context: contextKey,
-            ...(report.tokens ? { tokens: report.tokens } : {})
+            ...(report.tokens ? { tokens: report.tokens } : {}),
+            ...(report.usage || resumed?.usage ? { usage: addCounts(resumed?.usage, report.usage) } : {})
           } : undefined;
           const leadTokens = report.usedTokens ?? tokensUsed(report.tokens, resumed && resumed.sessionId === report.sessionId ? resumed.tokens : 0);
           const assigned = plan?.jobs.length && pool.length ? await this.assignPool(plan.jobs, pool, options) : undefined;
           if (plan && assigned) plan.jobs = assigned.jobs;
           await this.recordPlan(role, agent, prompt, plan, report.reply, run, report.costUsd,
-            { repos: multiple ? repositories : undefined, code: excerpt, lead: next, keepLead, cursor: assigned?.cursor, tokens: leadTokens });
+            { repos: multiple ? repositories : undefined, code: excerpt, lead: next, keepLead, cursor: assigned?.cursor, tokens: leadTokens, usage: report.usage });
         } else {
           const result = parseWorkerOutput(stdout);
           await this.memory.add(result.memory, role);
-          await this.write(state => state.entries.push(this.reply(role, agent, workerText(result), result.costUsd, result.usedTokens ?? result.tokens)), run);
+          await this.write(state => state.entries.push(this.reply(role, agent, workerText(result), result.costUsd, result.usedTokens ?? result.tokens, result.usage)), run);
         }
         return;
       }
@@ -583,6 +586,15 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
     }
   }
 
+  /** What one attempt of a Claude Code step may spend when its task asked for no budget of its own (xdevAi.squad.workerBudgetUsd; 0 is no limit). */
+  defaultBudget(): number | undefined {
+    try {
+      return this.host?.settings('Implement').budgetUsd;
+    } catch {
+      return undefined;
+    }
+  }
+
   /** @internal */ async directory(): Promise<{ accounts: Account[]; terminals: TerminalProfile[] }> {
     const [{ accounts }, terminals] = await Promise.all([
       this.accounts.read(),
@@ -614,10 +626,10 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
     return agent;
   }
 
-  /** @internal */ reply(role: Role, agent: Agent, answer: string, cost = 0, tokens = 0): SquadChatEntry {
+  /** @internal */ reply(role: Role, agent: Agent, answer: string, cost = 0, tokens = 0, usage?: TokenCounts): SquadChatEntry {
     const label = agent.kind === 'claude' ? `${agent.name} · ${terminalProviders[agent.profile.provider].name}` : agent.name;
     const price = formatCost(cost) || formatTokens(tokens);
-    return { author: role, profile: price ? `${label} · ${price}` : label, text: shorten(answer, responseLimit) };
+    return { author: role, profile: price ? `${label} · ${price}` : label, text: shorten(answer, responseLimit), ...(usage ? { usage, accountId: agent.id } : {}) };
   }
 
   /** Feeds a worker's tool calls into the live activity shown while it runs. */
@@ -899,7 +911,7 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
   /** @internal */ poolCandidates(directory: { terminals: TerminalProfile[] }, options: SquadOptions, provider?: TerminalProvider): TerminalProfile[] { return poolCandidates(this, directory, options, provider); }
   /** @internal */ poolProfiles(directory: { terminals: TerminalProfile[] }, options: SquadOptions): TerminalProfile[] { return poolProfiles(this, directory, options); }
   /** @internal */ assignPool(jobs: Job[], pool: TerminalProfile[], options: SquadOptions): Promise<{ jobs: Job[]; cursor?: number }> { return assignPool(this, jobs, pool, options); }
-  /** @internal */ recordPlan(role: Role, agent: Agent, prompt: string, plan: ReturnType<typeof parsePlan>, fallback: string, run: ActiveRun, cost?: number, planned?: { repos?: string[]; code?: string; lead?: LeadSession; keepLead?: boolean; cursor?: number; tokens?: number }): Promise<void> { return recordPlan(this, role, agent, prompt, plan, fallback, run, cost, planned); }
+  /** @internal */ recordPlan(role: Role, agent: Agent, prompt: string, plan: ReturnType<typeof parsePlan>, fallback: string, run: ActiveRun, cost?: number, planned?: { repos?: string[]; code?: string; lead?: LeadSession; keepLead?: boolean; cursor?: number; tokens?: number; usage?: TokenCounts }): Promise<void> { return recordPlan(this, role, agent, prompt, plan, fallback, run, cost, planned); }
   submitPlan(input: unknown, lead?: string): Promise<NonNullable<ReturnType<SquadChat['pendingPlan']>>> { return submitPlan(this, input, lead); }
   approve(id: unknown, signal?: AbortSignal, approverInput?: unknown, repoInput?: unknown, origin?: GateOrigin): Promise<StartedRun> { return approve(this, id, signal, approverInput, repoInput, origin); }
   discard(id: unknown): Promise<void> { return discard(this, id); }

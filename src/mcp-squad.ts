@@ -10,6 +10,7 @@ import { clip, declinedByUser, iso, maxWaitSeconds, sharedTextNote, tool, type M
 import type { McpTool } from './mcp-transport';
 import { runCheckState } from './run-check';
 import { artifactNameLimit, type SquadArtifact } from './squad-artifacts';
+import { sumCounts, withRate } from './squad-tokens';
 import { workerCli, type LiveActivity, type DeliveryPlan, type RunRecord, type RunStep, type SquadChatEntry, type SquadLeftover, type SquadStorage } from './squad-chat';
 import type { DroppedCommand } from './squad-worker';
 
@@ -25,7 +26,7 @@ ${item.entry}`, item);
     return seen.size ? [...seen.values()].map(({ entry, reason, setting }) => ({ entry, reason, setting })) : undefined;
   };
   const stepView = (step: RunStep, index: number, brief: boolean) => ({
-    index, role: step.role, account: step.profile, kind: step.kind ?? 'api', cli: workerCli(step), repo: step.repo, model: step.model, effort: step.effort, status: step.status,
+    index, role: step.role, account: step.profile, kind: step.kind ?? 'api', cli: workerCli(step), repo: step.repo, model: step.model, effort: step.effort, budgetUsd: step.budgetUsd, status: step.status,
     // In a combined run: the left-out run this step merges, resolving its conflicts.
     resolvesRunId: step.resolves,
     // Accounts that reached their usage limit on this step before "account" took it over.
@@ -39,11 +40,23 @@ ${item.entry}`, item);
       commitMessage: step.commitMessage,
       files: step.files?.slice(0, 80), review: step.gate && { verdict: step.gate.verdict, reason: step.gate.reason, by: step.gate.by },
       costUsd: step.costUsd, tokens: step.tokens, seconds: step.ms === undefined ? undefined : Math.round(step.ms / 1_000), attempts: step.attempts
-    })
+    }),
+    // The tokens by kind, added up over the step's runs, without an attempt that stopped at a usage limit; in the brief view too,
+    // so xdev_squad_status has it. A step from before, and Codex, have none.
+    ...(step.usage ? { usage: withRate(step.usage) } : {})
   });
+  // The run's counts by kind and by account: the steps that had counts and the AI review (run.usage, as the Squad view reads it), so
+  // "stepsWithCounts" of "steps" (steps only) says how much of `tokens` they cover.
+  const usageView = (record: RunRecord) => {
+    const { stepsWithCounts, steps } = sumCounts(record.steps);
+    return {
+      ...(record.usage ? { usage: { ...withRate(record.usage), stepsWithCounts, steps } } : {}),
+      ...(record.usageByAccount ? { usageByAccount: Object.fromEntries(Object.entries(record.usageByAccount).map(([account, counts]) => [account, withRate(counts)])) } : {})
+    };
+  };
   const runView = (record: RunRecord, brief = false) => ({
     id: record.id, request: clip(record.prompt, brief ? 200 : 500), status: record.status, approver: record.approver,
-    startedAt: iso(record.time), costUsd: Number(record.costUsd.toFixed(4)), tokens: record.tokens,
+    startedAt: iso(record.time), costUsd: Number(record.costUsd.toFixed(4)), tokens: record.tokens, ...usageView(record),
     currentStep: record.status === 'active' ? squad.currentStep(record) : null,
     // Runs of one parallel plan share a batch; finished ones can be combined with xdev_squad_combine.
     batch: record.batch, combinedInto: record.combinedInto,
@@ -87,15 +100,22 @@ ${item.entry}`, item);
   const setupView = (planId: string) => {
     const found = squad.setupOf(planId, false);
     return found === undefined || found === 'running' ? found
-      : found.map(({ level, code, text, repo, task }) => ({ level, code, text, repo, task }));
+      : found.map(({ level, code, text, repo, task, tasks }) => ({ level, code, text, repo, task, tasks }));
   };
   const planView = (withSetup = true) => {
     const plan = squad.pendingPlan();
+    const fallback = squad.defaultBudget();
+    const dollars = (value: number) => `$${value.toFixed(2)}`;
     return plan ? {
       id: plan.id, parallel: plan.parallel,
       ...(withSetup ? { preflight: setupView(plan.id) } : {}),
       tasks: plan.jobs.map(job => ({
         role: job.role, account: job.profile, kind: job.kind, cli: job.kind === 'claude' ? job.cli ?? 'claude' : undefined, repo: job.repo, model: job.model, effort: job.effort, brief: job.brief,
+        // What one attempt may spend: the task's own budget, or the default (a Codex task reports no cost, so it has none).
+        budgetUsd: job.budgetUsd,
+        budget: job.kind !== 'claude' || job.cli === 'codex' ? undefined
+          : job.budgetUsd !== undefined ? `${dollars(job.budgetUsd)} per attempt`
+            : fallback === undefined ? undefined : fallback > 0 ? `default ${dollars(fallback)} per attempt` : 'default: no limit',
         // What the task's Claude Code worker will be given as "allowed_commands"; absent for Review, Codex, and API tasks.
         effectiveAllowedCommands: job.commands?.allowed
       })),
