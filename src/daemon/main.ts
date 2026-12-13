@@ -1,0 +1,150 @@
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { loadOrCreateKey, redact, Sessions, sessionsFile } from './auth';
+import { logCrashes } from './crash-log';
+import { createDaemonServer, type DaemonServer } from './http';
+import { daemonFile, defaultPort, lockFile, type DaemonInfo } from './paths';
+import { DaemonTerminals } from './terminals';
+
+/** The daemon process (spec part 3.1): one per user per computer, a lock file and a port file in the data folder. */
+
+export interface DaemonOptions {
+  data: string;
+  /** Preferred port; a busy one falls back to a free port. 0 picks a free port. */
+  port?: number;
+  log?(line: string): void;
+  mediaFolder?: string;
+  /**
+   * The detached pty host (part 3.5): found or started at every start, by default with `dist/daemon/pty-host-main.js`.
+   * `false` runs the daemon without terminals (tests of the HTTP server alone).
+   */
+  ptyHost?: false | { script?: string; args?: string[] };
+  /** The clock of sessions, codes, and challenges (tests). */
+  now?: () => number;
+  /** How often expired sessions are ended with their sockets and streams (default a minute). */
+  sessionSweepMs?: number;
+}
+
+export interface RunningDaemon {
+  port: number;
+  server: DaemonServer;
+  /** Undefined with `ptyHost: false`. */
+  terminals?: DaemonTerminals;
+  /** Resolves when the daemon has stopped, by `stop()` or by `/local/stop`. */
+  stopped: Promise<void>;
+  stop(): Promise<void>;
+}
+
+export function packageVersion(): string {
+  for (const path of [join(__dirname, '..', '..', 'package.json'), join(__dirname, '..', 'package.json')]) {
+    try { return String(JSON.parse(readFileSync(path, 'utf8')).version); } catch { /* next */ }
+  }
+  return '0.0.0';
+}
+
+function alive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
+}
+
+/** Takes the data folder's lock, or throws when a live daemon holds it. */
+function lock(data: string): void {
+  const path = join(data, lockFile);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      writeFileSync(path, String(process.pid), { flag: 'wx' });
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      const holder = Number(readFileSync(path, 'utf8').trim());
+      if (holder && holder !== process.pid && alive(holder)) throw new Error(`An xDev AI daemon already runs for ${data} (process ${holder}).`);
+      rmSync(path, { force: true });
+    }
+  }
+  throw new Error(`Could not take the lock ${path}.`);
+}
+
+export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon> {
+  const data = options.data;
+  mkdirSync(data, { recursive: true });
+  lock(data);
+  const log = (line: string) => (options.log ?? (text => process.stderr.write(`${text}\n`)))(redact(line));
+  let server: DaemonServer | undefined;
+  let terminals: DaemonTerminals | undefined;
+  try {
+    const key = loadOrCreateKey(data);
+    const sessions = new Sessions(join(data, sessionsFile), { log, ...(options.now ? { now: options.now } : {}) });
+    const version = packageVersion();
+    if (options.ptyHost !== false) terminals = new DaemonTerminals({ dataFolder: data, key, log, ...(options.ptyHost ?? {}) });
+    let finish!: () => void;
+    const stopped = new Promise<void>(resolve => { finish = resolve; });
+    let stopping: Promise<void> | undefined;
+    const stop = () => (stopping ??= (async () => {
+      // The control connection closes; the pty host and its terminals keep running (part 3.5).
+      await terminals?.dispose();
+      await server!.close();
+      const info = join(data, daemonFile);
+      try { if (existsSync(info) && JSON.parse(readFileSync(info, 'utf8')).pid === process.pid) rmSync(info, { force: true }); } catch { /* left for the next start */ }
+      rmSync(join(data, lockFile), { force: true });
+      log('daemon: stopped');
+      finish();
+    })());
+    const context = {
+      port: 0, key, version, sessions, log, terminals,
+      mediaFolder: options.mediaFolder ?? join(__dirname, '..', '..', 'media'),
+      stop: () => { void stop(); },
+      ...(options.now ? { now: options.now } : {}),
+      ...(options.sessionSweepMs ? { sessionSweepMs: options.sessionSweepMs } : {}),
+    };
+    server = createDaemonServer(context);
+    const sockets = server.sockets;
+    if (terminals) terminals.onEvent = event => sockets.broadcast('events', event);
+    const preferred = options.port ?? defaultPort;
+    let port: number;
+    try {
+      port = await server.listen(preferred);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE' || preferred === 0) throw error;
+      log(`daemon: port ${preferred} is busy, taking a free one`);
+      port = await server.listen(0);
+    }
+    // daemon.json first: `xdev-ai start` waits for it, and the pty host can take up to 15 s to start.
+    const info: DaemonInfo = { pid: process.pid, port, version, startedAt: new Date().toISOString() };
+    writeFileSync(join(data, daemonFile), JSON.stringify(info, null, 2));
+    log(`daemon: listening on http://127.0.0.1:${port}`);
+    // The pty host needs the daemon's port: it accepts terminal streams only from the shell's origin http://127.0.0.1:<P>.
+    // A daemon whose pty host cannot start still serves its page; the terminals API answers 503 and tries again.
+    await terminals?.start(port).catch((error: unknown) => log(`terminals: ${error instanceof Error ? error.message : String(error)}`));
+    return { port, server, terminals, stopped, stop };
+  } catch (error) {
+    await terminals?.dispose().catch(() => undefined);
+    await server?.close().catch(() => undefined);
+    rmSync(join(data, lockFile), { force: true });
+    throw error;
+  }
+}
+
+function argument(argv: string[], name: string): string | undefined {
+  const index = argv.indexOf(name);
+  return index >= 0 ? argv[index + 1] : undefined;
+}
+
+/** `node dist/daemon/main.js --data <folder> [--port <port>]`, as `xdev-ai start` runs it, detached. */
+async function main(argv: string[]): Promise<void> {
+  const data = argument(argv, '--data');
+  if (!data) throw new Error('--data is required.');
+  const port = argument(argv, '--port');
+  const logFile = join(data, 'daemon.log');
+  mkdirSync(data, { recursive: true });
+  const log = (line: string) => { try { appendFileSync(logFile, `${new Date().toISOString()} ${redact(line)}\n`); } catch { /* no log */ } };
+  logCrashes(process, log);
+  const daemon = await startDaemon({ data, port: port === undefined ? undefined : Number(port), log });
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => { void daemon.stop(); });
+  await daemon.stopped;
+}
+
+if (require.main === module) {
+  main(process.argv.slice(2)).catch(error => {
+    process.stderr.write(`${redact(String(error?.message ?? error))}\n`);
+    process.exit(1);
+  });
+}
