@@ -12,7 +12,7 @@ const { formatTokens, SquadChat } = require('../dist/squad-chat.js');
 const { SquadStore } = require('../dist/squad.js');
 const { CodexOutcome, codexGitReadOnly } = require('../dist/squad-codex.js');
 const { codexSessionFile, parseCodexTranscript, removeCodexSessions, transcriptMarkdown } = require('../dist/squad-transcript.js');
-const { limitReached, parsePlanOutput, parseWorkerOutput } = require('../dist/squad-worker.js');
+const { limitReached, parsePlanOutput, parseWorkerOutput, WorkerError } = require('../dist/squad-worker.js');
 
 const uuid = index => `0000000${index}-0000-0000-0000-000000000000`;
 const idOf = profile => `${profile.provider}:${profile.configDir.split(/[\\/]/).at(-1)}`;
@@ -183,6 +183,39 @@ test('B2 check 7: a limit during a resumed session reaches the takeover without 
   assert.deepEqual([last.your_question, last.answer], ['v1 or v2?', 'v2'], 'the account that takes over gets the question and its answer');
   const [step] = chat.run(runId).steps;
   assert.deepEqual([step.status, step.profile, step.resume ?? null], ['done', 'spare', null]);
+});
+
+test('B2 review 1: a run that starts over at the bound, is taken over, and fails goes back to its account without the old session', async () => {
+  const timeout = sessionId => new WorkerError('timeout', 'The worker did not finish within 20 minutes.', { sessionId });
+  const { chat, start, work } = await setup({ onLimit: 'switch', maxContinues: 1 }, (request, count) => {
+    // The first run and its one continue stop at the time limit; the run that starts over hits main's usage limit; spare stops too.
+    if (count <= 2) throw timeout('s1');
+    if (count === 3) throw new Error(claudeLimit);
+    if (count === 4) throw timeout('spare-1');
+    return done('Done', { session_id: 's-new' });
+  });
+  const runId = await start();
+  for (let run = 0; run < 4; run++) await (await chat.runStep(runId)).finished;
+  assert.deepEqual(work().map(request => [request.profile.name, request.resume ?? null]),
+    [['main', null], ['main', 's1'], ['main', null], ['spare', null], ['main', null]]);
+});
+
+test('B2 review 2: a step that fails after another account finished its worker records nothing of the run that hit the limit', async () => {
+  const { chat, start, work } = await setup({ onLimit: 'switch', maxContinues: 2 }, request => {
+    if (request.profile.name === 'main') throw new WorkerError('limit', claudeLimit, { sessionId: 'a1', costUsd: 0.4 });
+    return done('Done', { session_id: 'b1' });
+  });
+  const runId = await start();
+  // A failure after the worker: its report cannot be kept.
+  chat.memory.add = async () => { throw new Error('The memory could not be saved.'); };
+  const before = chat.run(runId).costUsd;
+  await (await chat.runStep(runId)).finished;
+  const run = chat.run(runId);
+  assert.deepEqual(work().map(request => request.profile.name), ['main', 'spare']);
+  assert.equal(run.steps[0].status, 'failed');
+  assert.equal(run.costUsd, before, 'main\'s run that hit the limit is not added');
+  assert.deepEqual(run.sessions.map(session => session.sessionId), []);
+  assert.equal(run.steps[0].resume ?? null, null);
 });
 
 test('named accounts take over across CLIs, Lead\'s account last, and a step nobody can finish goes back to its account', async () => {

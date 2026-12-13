@@ -2723,3 +2723,113 @@ test('B2 check 9: a state file from before this change (a failed step without st
   assert.equal(work()[1].resume, undefined);
   assert.equal(reopened.run(runId).steps[0].status, 'done');
 });
+
+test('B2 review 3: a continue that fails keeps its reported cost apart, and a fresh failed run counts', async t => {
+  const { chat, runId, step, runOnce } = await stoppedRun(t, (request, count) => { throw timedOut('s1', { costUsd: count === 1 ? 0.3 : 0.5 }); });
+  const before = chat.run(runId).costUsd;
+  await runOnce();
+  assert.equal(step().costUsd, 0.3, 'a fresh failed run counts');
+  await runOnce();
+  // A resumed run may report the session's cost so far (Step 0 item 3), so it is kept apart and not added.
+  assert.equal(step().costUsd, 0.3);
+  assert.ok(Math.abs(chat.run(runId).costUsd - before - 0.3) < 1e-9);
+  assert.equal(step().resumedCostUsd, 0.5);
+});
+
+test('B2 review 3: a failed run\'s session keeps its tokens, so the run that continues it adds only what it used', async t => {
+  let failing = true;
+  const { chat, runId, step, runOnce } = await stoppedRun(t, () => {
+    if (failing) throw timedOut('s1', { tokens: 1_000 });
+    return report({ status: 'done', summary: 'done', files_changed: [], tests: '', memory: [] }, { session_id: 's1', total_cost_usd: 0, tokens: 1_500 });
+  });
+  const before = chat.run(runId).tokens ?? 0;
+  await runOnce();
+  assert.equal(step().tokens, 1_000);
+  assert.deepEqual(chat.run(runId).sessions.map(session => [session.sessionId, session.tokens]), [['s1', 1_000]]);
+  failing = false;
+  await runOnce();
+  assert.equal((chat.run(runId).tokens ?? 0) - before, 1_500, 'the session used 1,500 in all');
+  assert.equal(step().tokens, 1_500);
+});
+
+test('B2 review 4: a continue that fails in a way that cannot be continued leaves no Continue to the older session', async t => {
+  const { chat, step, work, runOnce } = await stoppedRun(t, (request, count) => {
+    if (count === 1) throw timedOut('s1');
+    throw new WorkerError('error', 'Claude Code stopped: boom.', { sessionId: 's1' });
+  });
+  await runOnce();
+  await runOnce();
+  assert.deepEqual([step().status, step().stoppedBy ?? null, step().resume ?? null], ['failed', null, null]);
+  assert.equal(chat.canContinue(step()), false);
+  await runOnce();
+  assert.equal(work()[2].resume, undefined);
+});
+
+test('B2 review 7: Start over also sets continued back to 0', async t => {
+  const { step, work, runOnce } = await stoppedRun(t, () => { throw timedOut('s1'); });
+  await runOnce();
+  await runOnce();
+  assert.equal(step().continued, 1);
+  await runOnce(true);
+  assert.equal(work()[2].resume, undefined);
+  assert.equal(step().continued ?? 0, 0);
+  await runOnce();
+  assert.equal(work()[3].resume, 's1', 'after Start over the step may continue again');
+  assert.equal(step().continued, 1);
+});
+
+test('B2 review 8: a gate that fails keeps the cost it reported, on the step\'s gate and once in the run', async t => {
+  const { open } = await setup(t, request => {
+    if (request.mode === 'plan') return report({ reply: 'Go', tasks: [{ role: 'Implement', brief: 'Build it' }] });
+    if (request.mode === 'gate') throw new WorkerError('budget', 'The worker reached its budget limit. Raise xdevAi.squad.workerBudgetUsd or narrow the task.', { costUsd: 0.2 });
+    return report({ status: 'done', summary: 'done', files_changed: [], tests: '', memory: [] });
+  });
+  const chat = open();
+  const runId = await approvedRun(chat, 'ai+human');
+  const before = chat.run(runId).costUsd;
+  await (await chat.runStep(runId)).finished;
+  const run = chat.run(runId);
+  assert.equal(run.steps[0].gate.verdict, 'changes');
+  assert.equal(run.steps[0].gate.costUsd, 0.2);
+  assert.ok(Math.abs(run.costUsd - before - 0.3) < 1e-9, `the step 0.1 and the failed gate 0.2 once, got ${run.costUsd - before}`);
+});
+
+test('A3 check 2: a Review step keeps its own model and effort; only the gate gets the gate settings', async t => {
+  const { open, runs } = await setup(t, request => {
+    if (request.mode === 'plan') return report({ reply: 'Go', tasks: [{ role: 'Implement', brief: 'Build it' }, { role: 'Review', brief: 'Review it' }] });
+    if (request.mode === 'gate') return report({ verdict: 'pass', reason: 'ok' });
+    return report({ status: 'done', summary: 'done', files_changed: [], tests: '', memory: [] });
+  }, {
+    ...gateHost({ gateModel: 'haiku', gateEffort: 'low' }),
+    settings: role => ({ budgetUsd: 1, allowedCommands: ['npm test'], timeoutMs: 60_000, ...{ Lead: { model: 'opus', effort: 'high' }, Review: { model: 'fable', effort: 'max' } }[role] ?? { model: 'sonnet', effort: 'medium' } })
+  });
+  const chat = open();
+  const runId = await approvedRun(chat, 'ai');
+  await (await chat.runStep(runId)).finished;
+  const review = runs.find(request => request.mode === 'work' && request.role === 'Review');
+  assert.deepEqual([review.settings.model, review.settings.effort], ['fable', 'max']);
+  const gates = runs.filter(request => request.mode === 'gate');
+  assert.equal(gates.length, 2, 'both steps were reviewed');
+  assert.ok(gates.every(gate => gate.settings.model === 'haiku' && gate.settings.effort === 'low'));
+});
+
+test('A3 check 3: through gateStep, a Codex reviewer keeps its codexModel and gets gateEffort', async t => {
+  const codexLead = { provider: 'codex', name: 'Codex lead', configDir: '/profiles/codex/00000009-0000-0000-0000-000000000000' };
+  const { open, runs, squad } = await setup(t, request => {
+    if (request.mode === 'plan') return report({ reply: 'Go', tasks: [{ role: 'Implement', brief: 'Build it' }] });
+    if (request.mode === 'gate') return report({ verdict: 'pass', reason: 'ok' });
+    return report({ status: 'done', summary: 'done', files_changed: [], tests: '', memory: [] });
+  }, {
+    ...gateHost({ gateModel: 'haiku', gateEffort: 'low' }),
+    settings: role => ({ budgetUsd: 1, allowedCommands: ['npm test'], timeoutMs: 60_000, codexModel: 'gpt-lead', ...(role === 'Lead' ? { model: 'opus', effort: 'high' } : { model: 'sonnet', effort: 'medium' }) }),
+    profiles: async () => [...roleNames.map((role, index) => ({ provider: 'claude', name: `${role} account`, configDir: `/profiles/claude/0000000${index}-0000-0000-0000-000000000000` })), codexLead]
+  });
+  const chat = open();
+  const runId = await approvedRun(chat, 'ai+human');
+  // Lead reviews under a Codex account from here on.
+  await squad.save('Lead', { account: 'codex:00000009-0000-0000-0000-000000000000', brief: '', status: 'Ready', blocker: '' });
+  await (await chat.runStep(runId)).finished;
+  const gate = runs.find(request => request.mode === 'gate');
+  assert.equal(gate.profile.provider, 'codex');
+  assert.deepEqual([gate.settings.codexModel, gate.settings.effort], ['gpt-lead', 'low']);
+});

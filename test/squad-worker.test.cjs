@@ -451,6 +451,21 @@ test('B2 fallback: without a named session the newest transcript of this worktre
   assert.equal(await newestSession(configDir, other, 0), 'other-run');
   assert.equal(await newestSession(configDir, mine, Date.now() + 60_000), undefined, 'nothing written since then');
   assert.equal(await newestSession(configDir, '/trees/none', 0), undefined);
+
+  // File times can lag behind the clock: a transcript the run wrote counts even with a time from before the start,
+  // and one that was there before and was not written again does not.
+  const lagging = fakeSpawn(() => {
+    const file = join(sessionFolder(configDir, mine), 'lagging-run.jsonl');
+    writeFileSync(file, '{}\n');
+    utimesSync(file, new Date(Date.now() - 1_000), new Date(Date.now() - 1_000));
+  });
+  const lagged = await runClaude(request, lagging.spawn).then(() => assert.fail('resolved'), failure => failure);
+  assert.equal(lagged.sessionId, 'lagging-run');
+  const idle = await runClaude(request, fakeSpawn(() => {}).spawn).then(() => assert.fail('resolved'), failure => failure);
+  assert.equal(idle.sessionId, undefined, 'no transcript was written by this run');
+  // A resumed session's transcript was there before; written again, it is this run's.
+  const resumed = fakeSpawn(() => writeFileSync(old, '{}\n{}\n'));
+  assert.equal((await runClaude(request, resumed.spawn).then(() => assert.fail('resolved'), failure => failure)).sessionId, 'older');
 });
 
 test('the budget of a step reaches --max-budget-usd unchanged, and 0 leaves the flag out', () => {

@@ -213,8 +213,13 @@ export interface RunStep extends Job {
    * that session; Start over (`fresh`) clears both. A step saved before this was kept has none.
    */
   stoppedBy?: { cause: WorkerCause; time: number };
-  /** How often the step continued a stopped session; at most xdevAi.squad.maxContinues. */
+  /** How often the step continued a stopped session since the last Start over (`fresh`); at most xdevAi.squad.maxContinues. */
   continued?: number;
+  /**
+   * The cost the last failed continue of the step reported, in USD. A resumed run may report its session's cost so far
+   * ([Unverified], Step 0 item 3 of the efficiency spec), so it is kept here and not added to `costUsd` or the run's.
+   */
+  resumedCostUsd?: number;
   /** Commands the allowed list blocked, over all attempts. */
   problems?: number;
   /** Commands that did not run because Git Bash could not start, over all attempts. */

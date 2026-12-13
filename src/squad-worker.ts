@@ -80,6 +80,8 @@ export type WorkerCause = typeof workerCauses[number];
 export interface AttemptFacts {
   sessionId?: string;
   costUsd?: number;
+  /** The tokens of the session so far, when the CLI reported such a total (Codex). */
+  tokens?: number;
   /** The tokens of this run alone, when Claude Code reported them. */
   usedTokens?: number;
   usage?: TokenCounts;
@@ -93,6 +95,7 @@ export class WorkerError extends Error {
   override readonly cause: WorkerCause;
   sessionId?: string;
   costUsd?: number;
+  tokens?: number;
   usedTokens?: number;
   usage?: TokenCounts;
 
@@ -101,6 +104,7 @@ export class WorkerError extends Error {
     this.cause = cause;
     if (facts.sessionId) this.sessionId = facts.sessionId;
     if (facts.costUsd !== undefined) this.costUsd = facts.costUsd;
+    if (facts.tokens !== undefined) this.tokens = facts.tokens;
     if (facts.usedTokens !== undefined) this.usedTokens = facts.usedTokens;
     if (facts.usage) this.usage = facts.usage;
   }
@@ -764,6 +768,7 @@ function attemptFacts(message: ResultMessage): AttemptFacts {
   return {
     ...(typeof message.session_id === 'string' && message.session_id ? { sessionId: message.session_id } : {}),
     ...(typeof message.total_cost_usd === 'number' && Number.isFinite(message.total_cost_usd) && message.total_cost_usd >= 0 ? { costUsd: message.total_cost_usd } : {}),
+    ...(tokenCount(message) ? { tokens: tokenCount(message) } : {}),
     ...tokenUsage(message)
   };
 }
@@ -853,7 +858,7 @@ export function parsePlanOutput(stdout: string): PlanReport & { costUsd: number;
   const message = readResult(stdout);
   const error = failure(message);
   if (error) throw error;
-  const plan =(message.structured_output ?? {}) as Record<string, unknown>;
+  const plan = (message.structured_output ?? {}) as Record<string, unknown>;
   if (typeof plan.reply !== 'string' || !Array.isArray(plan.tasks)) throw new Error('Lead did not return a structured plan.');
   return {
     reply: plan.reply,
@@ -876,7 +881,7 @@ export function parseGateOutput(stdout: string): { verdict: 'pass' | 'changes'; 
   const message = readResult(stdout);
   const error = failure(message);
   if (error) throw error;
-  const gate =(message.structured_output ?? {}) as Record<string, unknown>;
+  const gate = (message.structured_output ?? {}) as Record<string, unknown>;
   if ((gate.verdict !== 'pass' && gate.verdict !== 'changes') || typeof gate.reason !== 'string') {
     throw new Error('The reviewer did not return a verdict.');
   }
@@ -1216,8 +1221,10 @@ export function runClaude(request: WorkerRequest, spawn: Spawn = spawnProcess, s
   const calls = new Map<string, WorkerActivity>();
   // One environment for the probe and for the CLI.
   const env = workerEnvironment(profile, { ...process.env, ...settings.env });
-  const since = Date.now();
-  return Promise.resolve().then(() => shell ? shellReady(request, env, shell) : undefined).then(() => {
+  /** The transcripts of this worktree before the CLI started; one new or changed since is this run's. Undefined until then. */
+  let marks: ReadonlyMap<string, number> | undefined;
+  return Promise.resolve().then(() => shell ? shellReady(request, env, shell) : undefined).then(async () => {
+    marks = await transcriptMarks(profile.configDir, cwd);
     const files: WorkerFiles = { system: join(folder, 'system.md'), ...(mcp ? { mcp: join(folder, 'mcp.json') } : {}) };
     writeFileSync(files.system, request.system, { mode: 0o600 });
     if (files.mcp) writeFileSync(files.mcp, JSON.stringify({ mcpServers: mcp!.servers }), { mode: 0o600 });
@@ -1241,7 +1248,8 @@ export function runClaude(request: WorkerRequest, spawn: Spawn = spawnProcess, s
       done: () => Boolean(result)
     });
   }).then(() => result, async (error: unknown) => {
-    throw await failedAttempt(error, seen, signal?.aborted === true, () => newestSession(profile.configDir, cwd, since));
+    // A run that failed before the CLI started wrote no transcript.
+    throw await failedAttempt(error, seen, signal?.aborted === true, async () => marks ? newestSession(profile.configDir, cwd, marks) : undefined);
   }).finally(() => rmSync(folder, { recursive: true, force: true }));
 }
 
@@ -1260,17 +1268,34 @@ async function failedAttempt(error: unknown, seen: string | undefined, aborted: 
   return failed;
 }
 
-/**
- * The newest transcript Claude Code wrote for `cwd` under the account in `configDir` since `since`: its session id, or
- * undefined. The folder is that of `cwd` alone (`sessionFolder`), so a run in another worktree is never taken.
- */
-export async function newestSession(configDir: string, cwd: string, since: number): Promise<string | undefined> {
+/** Each transcript Claude Code keeps for `cwd` under the account in `configDir`, by file name, with when it was last written. */
+async function transcripts(configDir: string, cwd: string): Promise<Map<string, number>> {
   const folder = sessionFolder(configDir, cwd);
   const names = (await readdir(folder).catch(() => [] as string[])).filter(name => name.endsWith('.jsonl') && sessionIdPattern.test(name.slice(0, -6)));
-  let newest: { id: string; time: number } | undefined;
+  const found = new Map<string, number>();
   for (const name of names) {
     const time = await stat(join(folder, name)).then(info => info.isFile() ? info.mtimeMs : -1, () => -1);
-    if (time >= since && (!newest || time > newest.time)) newest = { id: name.slice(0, -6), time };
+    if (time >= 0) found.set(name, time);
+  }
+  return found;
+}
+
+/** The transcripts of `cwd` as they are now, for `newestSession` to tell which one a run then wrote. */
+export function transcriptMarks(configDir: string, cwd: string): Promise<ReadonlyMap<string, number>> {
+  return transcripts(configDir, cwd).catch(() => new Map());
+}
+
+/**
+ * The newest transcript Claude Code wrote for `cwd` under the account in `configDir` since `since`: its session id, or
+ * undefined. `since` is a time, or the transcripts as `transcriptMarks` saw them before the run, in which case a file
+ * counts when it is new or was written since; this needs no clock, whose file times can lag behind `Date.now()`. The
+ * folder is that of `cwd` alone (`sessionFolder`), so a run in another worktree is never taken.
+ */
+export async function newestSession(configDir: string, cwd: string, since: number | ReadonlyMap<string, number>): Promise<string | undefined> {
+  let newest: { id: string; time: number } | undefined;
+  for (const [name, time] of await transcripts(configDir, cwd)) {
+    const written = typeof since === 'number' ? time >= since : since.get(name) !== time;
+    if (written && (!newest || time > newest.time)) newest = { id: name.slice(0, -6), time };
   }
   return newest?.id;
 }
