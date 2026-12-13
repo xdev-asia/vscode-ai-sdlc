@@ -1612,10 +1612,15 @@
     "@modelcontextprotocol/sdk": "1.32.2",
     "@types/node": "^20.19.43",
     "@types/vscode": "1.104.0",
+    "@types/ws": "8.18.2",
     "@vscode/test-electron": "3.1.0",
     "@vscode/vsce": "4.1.1",
+    "@xterm/addon-serialize": "0.14.0",
+    "@xterm/headless": "6.0.0",
     "esbuild": "0.28.2",
     "jsdom": "26.1.0",
-    "typescript": "5.9.3"
+    "node-pty": "1.1.0",
+    "typescript": "5.9.3",
+    "ws": "8.23.0"
   }
 }
