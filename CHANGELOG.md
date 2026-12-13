@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Terminals in the standalone daemon (preview, phase 1).** The `xdev-ai` daemon now finds or starts its pty host when it starts, and the page opens, lists, resizes, and closes terminals through `/api/terminals`, all behind the session secret. A tab attaches to a terminal on the pty host's own port with a ticket that is good once, so terminal output never passes through the daemon; the page gets each terminal's opened, exited, activity, and closed events on `/ws`. Stopping or restarting the daemon leaves the terminals running, and the next daemon lists them again. The daemon keeps a record of each terminal it opened in `state/terminals.json`: it is removed when the terminal is closed or its program ends, and kept when the pty host itself stops, so a later start can reopen it. `xdev-ai stop --terminals` stops the pty host and every terminal.
+
 ## 0.40.0 - 2026-12-12
 
 ### Added

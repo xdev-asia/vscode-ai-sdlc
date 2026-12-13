@@ -167,6 +167,27 @@ describe('unauthenticated routes (follow-up S1)', () => {
     ]);
   });
 
+  test('the routes that need the session secret are exactly these, the terminals API among them', () => {
+    const guarded = server.daemon.routes.filter(r => r.access === 'session').map(r => `${r.method} ${String(r.path)}`);
+    assert.deepEqual(guarded, [
+      'GET /api/health',
+      'GET /api/status',
+      'POST /api/session/end',
+      'POST /api/session/end-all',
+      'GET /api/terminals',
+      'POST /api/terminals/open',
+      'POST /api/terminals/ticket',
+      'POST /api/terminals/close',
+      'POST /api/terminals/resize',
+    ]);
+  });
+
+  test('a daemon without terminals answers the terminals API with 503 once signed in', async () => {
+    const auth = { Origin: server.origin, Authorization: `Bearer ${session.secret}` };
+    assert.equal((await call(server.port, '/api/terminals', { headers: auth })).status, 503);
+    assert.equal((await call(server.port, '/api/terminals/open', { method: 'POST', headers: auth, body: { shellPath: 'x' } })).status, 503);
+  });
+
   test('the static routes give no data', async () => {
     const page = await call(server.port, '/');
     assert.equal(page.status, 200);

@@ -106,7 +106,7 @@ describe('a second listener beside the daemon (check 1.2, follow-up S6)', () => 
   let data, daemon, key;
   before(async () => {
     data = mkdtempSync(join(tmpdir(), 'xdev-squat-daemon-'));
-    daemon = await startDaemon({ data, port: 0, log: () => {} });
+    daemon = await startDaemon({ data, port: 0, log: () => {}, ptyHost: false });
     key = require('node:fs').readFileSync(join(data, 'daemon.key'));
   });
   after(async () => { await daemon.stop(); rmSync(data, { recursive: true, force: true }); });

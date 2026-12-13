@@ -280,8 +280,12 @@ export class PtyTerminals implements HostTerminals {
     this.listen(client);
   }
 
-  /** Reads the pty host's terminals (after a daemon start or a reconnect). Terminals this side knew that ended meanwhile are reported closed. */
+  /**
+   * Reads the pty host's terminals (after a daemon start or a reconnect). Terminals this side knew that ended meanwhile are
+   * reported closed: with the pty host's reason when it is the same pty host, and with `shutdown` when another one took its place.
+   */
   async sync(client: PtyHostClient = this.client): Promise<void> {
+    const sameHost = client.pid === this.client.pid;
     if (client !== this.client) {
       this.client = client;
       this.listen(client);
@@ -293,26 +297,44 @@ export class PtyTerminals implements HostTerminals {
     }
     for (const [id, handle] of [...this.handles]) {
       if (open.has(id)) continue;
-      const known = closed.find(item => item.id === id);
-      this.forget(handle, known?.exit ?? { reason: 'process' });
+      const known = sameHost ? closed.find(item => item.id === id) : undefined;
+      this.forget(handle, known?.exit ?? { reason: sameHost ? 'process' : 'shutdown' });
     }
   }
 
   open(options: TerminalOptions): TerminalHandle {
-    const id = randomUUID();
-    const env = { ...(options.env ?? {}) };
-    const handle: TerminalHandle = { id, name: options.name, env };
-    this.handles.set(id, handle);
     const request: OpenRequest = {
-      id, name: options.name, shellPath: options.shellPath ?? (process.platform === 'win32' ? 'powershell.exe' : process.env.SHELL || '/bin/sh'),
-      shellArgs: options.shellArgs ?? [], env, cols: this.size.cols, rows: this.size.rows,
+      id: randomUUID(), name: options.name, shellPath: options.shellPath ?? (process.platform === 'win32' ? 'powershell.exe' : process.env.SHELL || '/bin/sh'),
+      shellArgs: options.shellArgs ?? [], env: { ...(options.env ?? {}) }, cols: this.size.cols, rows: this.size.rows,
       ...(options.cwd ? { cwd: options.cwd } : {})
     };
-    this.client.request('open', { options: request }).then(
-      () => this.opened.fire(handle),
-      () => this.forget(handle, { reason: 'process' })
-    );
+    const { handle, opened } = this.start(request);
+    opened.catch(() => undefined);
     return handle;
+  }
+
+  /** Opens a terminal and waits for the pty host's answer: the daemon's terminals API reports a refusal (too many terminals) to the page. */
+  async openAndWait(request: OpenRequest): Promise<TerminalInfo> {
+    return this.start(request).opened;
+  }
+
+  private start(request: OpenRequest): { handle: TerminalHandle; opened: Promise<TerminalInfo> } {
+    const id = request.id ?? randomUUID();
+    const env = { ...(request.env ?? {}) };
+    const handle: TerminalHandle = { id, name: request.name, env };
+    this.handles.set(id, handle);
+    const opened = this.client.request('open', { options: { ...request, id, env } }).then(
+      info => {
+        // A CLI that ended at once was reported closed before this answer came.
+        if (this.handles.get(id) === handle) this.opened.fire(handle);
+        return info;
+      },
+      error => {
+        this.forget(handle, { reason: 'process' });
+        throw error;
+      }
+    );
+    return { handle, opened };
   }
 
   list(): readonly TerminalHandle[] {

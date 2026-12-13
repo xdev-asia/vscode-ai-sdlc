@@ -6,6 +6,7 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 
 const p = require(join(__dirname, '..', 'dist', 'daemon', 'pty-protocol.js'));
+const client = require(join(__dirname, '..', 'dist', 'daemon', 'pty-client.js'));
 
 test('the two proofs of the handshake differ by role, and both sides derive the same ticket key', () => {
   const key = randomBytes(32);
@@ -156,4 +157,85 @@ test('settings out of range read as the defaults', () => {
   assert.deepEqual(p.ptySettings(undefined), { scrollbackLines: 5000, terminalMemoryMb: 256, maxTerminals: 32 });
   assert.deepEqual(p.ptySettings({ scrollbackLines: 499, terminalMemoryMb: 'x', maxTerminals: 2.5 }), { scrollbackLines: 5000, terminalMemoryMb: 256, maxTerminals: 32 });
   assert.deepEqual(p.ptySettings({ scrollbackLines: 50_000, terminalMemoryMb: 16, maxTerminals: 1 }), { scrollbackLines: 50_000, terminalMemoryMb: 16, maxTerminals: 1 });
+});
+
+// The daemon's side of the handshake against a stand-in pty host (moved from the daemon's first control stub, pty-control.ts):
+// the daemon checks the pty host's proof before it sends its own, refuses another protocol version, sends no Origin, and both
+// sides derive the same ticket key without sending it.
+
+/** A stand-in pty host on /control that follows the handshake of pty-protocol.ts, with knobs to break it. */
+function standIn(key, { protocol = p.ptyProtocolVersion, wrongProof = false, protocolError = false, onRequest } = {}) {
+  const { createServer } = require('node:http');
+  const { WebSocketServer } = require('ws');
+  const server = createServer();
+  const wss = new WebSocketServer({ noServer: true, handleProtocols: offered => (offered.has(p.controlSubprotocol) ? p.controlSubprotocol : false) });
+  const state = { origins: [], received: [], daemonProven: false, ticketKey: undefined };
+  server.on('upgrade', (request, socket, head) => {
+    state.origins.push(request.headers.origin);
+    wss.handleUpgrade(request, socket, head, ws => {
+      const port = server.address().port;
+      let daemonChallenge, hostChallenge;
+      ws.on('message', data => {
+        const message = JSON.parse(String(data));
+        state.received.push(message.type);
+        if (message.type === 'hello') {
+          if (protocolError) return ws.send(JSON.stringify({ type: 'error', code: 'protocol', protocol }));
+          daemonChallenge = Buffer.from(message.challenge, 'base64');
+          hostChallenge = p.challenge();
+          const proof = wrongProof ? randomBytes(32) : p.proof(key, 'ptyhost', port, daemonChallenge, hostChallenge);
+          ws.send(JSON.stringify({ type: 'hello', protocol, pid: 1, version: 'x', challenge: hostChallenge.toString('base64'), proof: proof.toString('base64') }));
+        } else if (message.type === 'prove') {
+          if (!p.sameBytes(Buffer.from(message.proof, 'base64'), p.proof(key, 'daemon', port, hostChallenge, daemonChallenge))) return ws.close(4401);
+          state.daemonProven = true;
+          state.ticketKey = p.ticketKey(key, port, daemonChallenge, hostChallenge);
+          ws.send(JSON.stringify({ type: 'ready' }));
+        } else if (typeof message.id === 'number') {
+          ws.send(JSON.stringify({ id: message.id, ...(onRequest ? onRequest(message) : { ok: true, result: {} }) }));
+        }
+      });
+    });
+  });
+  return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve({
+    port: server.address().port, state, close: () => { for (const ws of wss.clients) ws.terminate(); wss.close(); server.close(); }
+  })));
+}
+
+test('control: the daemon proves itself only after the pty host did, sends no Origin, and both sides derive the same ticket key', async () => {
+  const key = randomBytes(32);
+  const host = await standIn(key, { onRequest: () => ({ ok: false, error: 'too many terminals' }) });
+  try {
+    const daemon = await client.PtyHostClient.connect({ port: host.port, key, daemonPort: 8790 });
+    assert.equal(host.state.daemonProven, true);
+    assert.deepEqual(host.state.origins, [undefined], 'no Origin header on /control');
+    const ticket = daemon.ticket({ terminal: 't1', tab: 'tab', session: 's' });
+    assert.equal(p.checkTicket([host.state.ticketKey], ticket, 't1', new p.NonceBook()).ok, true, 'the pty host accepts the daemon\'s ticket');
+    await assert.rejects(daemon.request('open', { options: { name: 'x', shellPath: 'x' } }), /too many terminals/, 'a refused request rejects with the pty host\'s error');
+    await daemon.close();
+  } finally { host.close(); }
+});
+
+test('control: a pty host with another key or a wrong proof is refused, and the daemon sends no proof of its own', async () => {
+  for (const options of [{ key: randomBytes(32) }, { wrongProof: true }]) {
+    const key = randomBytes(32);
+    const host = await standIn(options.key ?? key, options);
+    try {
+      await assert.rejects(client.PtyHostClient.connect({ port: host.port, key, daemonPort: 8790 }), client.PtyHostProofError);
+      assert.deepEqual(host.state.received, ['hello'], 'no prove message');
+      assert.equal(host.state.daemonProven, false);
+    } finally { host.close(); }
+  }
+});
+
+test('control: another protocol version is refused by the daemon, whether the pty host says so or answers in it', async () => {
+  const key = randomBytes(32);
+  for (const options of [{ protocol: p.ptyProtocolVersion + 1 }, { protocol: p.ptyProtocolVersion + 1, protocolError: true }]) {
+    const host = await standIn(key, options);
+    try {
+      const error = await client.PtyHostClient.connect({ port: host.port, key, daemonPort: 8790 }).then(() => undefined, e => e);
+      assert.ok(error instanceof client.PtyHostProtocolError, String(error));
+      assert.equal(error.protocol, p.ptyProtocolVersion + 1);
+      assert.match(error.message, new RegExp(`protocol ${p.ptyProtocolVersion + 1}; this daemon speaks ${p.ptyProtocolVersion}`));
+      assert.deepEqual(host.state.received, ['hello'], 'no prove message');
+    } finally { host.close(); }
+  }
 });

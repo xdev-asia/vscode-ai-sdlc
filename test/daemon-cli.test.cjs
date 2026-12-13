@@ -7,14 +7,16 @@ const { test, describe } = require('node:test');
 const { runCli } = require('../dist/daemon/cli.js');
 const { chooseDataFolder, standaloneDataFolder, extensionDataFolders } = require('../dist/daemon/paths.js');
 const { startDaemon } = require('../dist/daemon/main.js');
+const { findPtyHost, processAlive } = require('../dist/daemon/pty-client.js');
 
 // `xdev-ai` start, stop, open, status (spec parts 3.10 and 3.11); the data folder (part 3.7, reviewer: shared with
 // the extension by default).
 
+/** What a command printed is in `stdout` and `stderr`; `out` and `err` are the functions the CLI calls, as often as it likes. */
 function io(extra = {}) {
-  const record = { out: '', err: '', opened: [], spawned: 0 };
+  const record = { stdout: '', stderr: '', opened: [], spawned: 0 };
   return Object.assign(record, {
-    out(text) { record.out += text; }, err(text) { record.err += text; }, openUrl(url) { record.opened.push(url); },
+    out(text) { record.stdout += text; }, err(text) { record.stderr += text; }, openUrl(url) { record.opened.push(url); },
     environment: { platform: process.platform, env: {}, home: tmpdir(), exists: () => false }, timeoutMs: 3000,
   }, extra);
 }
@@ -37,51 +39,64 @@ describe('xdev-ai commands', () => {
     try {
       assert.equal(await runCli(['status', '--data', data], io()), 3);
       const started = io();
-      assert.equal(await runCli(['start', '--data', data, '--port', '0', '--no-open'], started), 0, started.err);
-      assert.match(started.out, /Started the xDev AI daemon on port \d+/);
+      assert.equal(await runCli(['start', '--data', data, '--port', '0', '--no-open'], started), 0, started.stderr);
+      assert.match(started.stdout, /Started the xDev AI daemon on port \d+/);
       assert.deepEqual(started.opened, []);
 
       const status = io();
-      assert.equal(await runCli(['status', '--data', data], status), 0, status.err);
-      const port = Number(/127\.0\.0\.1:(\d+)/.exec(status.out)[1]);
+      assert.equal(await runCli(['status', '--data', data], status), 0, status.stderr);
+      const port = Number(/127\.0\.0\.1:(\d+)/.exec(status.stdout)[1]);
 
       const again = io({ spawnDaemon: () => { again.spawned++; } });
-      assert.equal(await runCli(['start', '--data', data], again), 0, again.err);
+      assert.equal(await runCli(['start', '--data', data], again), 0, again.stderr);
       assert.equal(again.spawned, 0, 'a running daemon is not started twice');
       assert.equal(again.opened.length, 1);
 
       const opened = io();
-      assert.equal(await runCli(['open', '--data', data], opened), 0, opened.err);
+      assert.equal(await runCli(['open', '--data', data], opened), 0, opened.stderr);
       assert.equal(opened.opened.length, 1);
       const url = new URL(opened.opened[0]);
       assert.equal(url.origin, `http://127.0.0.1:${port}`);
       const code = /^#code=([A-Za-z0-9_-]{43})$/.exec(url.hash)[1];
-      assert.ok(!opened.out.includes(code), 'the code is not printed');
+      assert.ok(!opened.stdout.includes(code), 'the code is not printed');
       assert.equal(await trade(port, code), 200);
       assert.equal(await trade(port, code), 401);
 
+      const ptyHost = findPtyHost(data);
+      assert.ok(ptyHost, 'the daemon started the pty host');
+
       const stopped = io();
-      assert.equal(await runCli(['stop', '--data', data], stopped), 0, stopped.err);
+      assert.equal(await runCli(['stop', '--data', data], stopped), 0, stopped.stderr);
       for (let i = 0; i < 50 && existsSync(join(data, 'daemon.json')); i++) await new Promise(r => setTimeout(r, 100));
       assert.ok(!existsSync(join(data, 'daemon.json')), 'daemon.json is removed when the daemon stops');
       assert.ok(!existsSync(join(data, 'daemon.lock')));
+      assert.ok(processAlive(ptyHost.pid), 'stop leaves the pty host and its terminals running');
       assert.equal(await runCli(['status', '--data', data], io()), 3);
       assert.equal(await runCli(['stop', '--data', data], io()), 0);
       assert.equal(await runCli(['open', '--data', data], io()), 3);
+
+      const terminals = io();
+      assert.equal(await runCli(['stop', '--terminals', '--data', data], terminals), 0, terminals.stderr);
+      assert.match(terminals.stdout, /Stopped the pty host/);
+      assert.ok(!processAlive(ptyHost.pid), 'stop --terminals ends the pty host');
+      assert.equal(findPtyHost(data), undefined);
+      const none = io();
+      assert.equal(await runCli(['stop', '--terminals', '--data', data], none), 0);
+      assert.match(none.stdout, /No pty host is running/);
     } finally {
-      await runCli(['stop', '--data', data], io()).catch(() => undefined);
-      rmSync(data, { recursive: true, force: true });
+      await runCli(['stop', '--terminals', '--data', data], io()).catch(() => undefined);
+      rmSync(data, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   });
 
   test('a second daemon on the same data folder is refused while the first runs', async () => {
     const data = mkdtempSync(join(tmpdir(), 'xdev-cli-lock-'));
-    const first = await startDaemon({ data, port: 0, log: () => {} });
+    const first = await startDaemon({ data, port: 0, log: () => {}, ptyHost: false });
     try {
       const { writeFileSync } = require('node:fs');
       // The lock of a live process other than this one.
       writeFileSync(join(data, 'daemon.lock'), String(process.ppid));
-      await assert.rejects(startDaemon({ data, port: 0, log: () => {} }), /already runs/);
+      await assert.rejects(startDaemon({ data, port: 0, log: () => {}, ptyHost: false }), /already runs/);
     } finally {
       await first.stop();
       rmSync(data, { recursive: true, force: true });
@@ -94,7 +109,7 @@ describe('xdev-ai commands', () => {
     const blocker = net.createServer();
     await new Promise(resolve => blocker.listen(0, '127.0.0.1', resolve));
     const busy = blocker.address().port;
-    const daemon = await startDaemon({ data, port: busy, log: () => {} });
+    const daemon = await startDaemon({ data, port: busy, log: () => {}, ptyHost: false });
     try {
       assert.notEqual(daemon.port, busy);
       assert.equal(JSON.parse(require('node:fs').readFileSync(join(data, 'daemon.json'), 'utf8')).port, daemon.port);
@@ -105,13 +120,11 @@ describe('xdev-ai commands', () => {
     }
   });
 
-  test('unknown commands and stop --terminals are refused with usage', async () => {
+  test('unknown commands are refused with usage', async () => {
     const out = io();
     assert.equal(await runCli(['launch'], out), 2);
-    assert.match(out.err, /Usage: xdev-ai/);
-    const terminals = io();
-    assert.equal(await runCli(['stop', '--terminals', '--data', tmpdir()], terminals), 2);
-    assert.match(terminals.err, /pty host/);
+    assert.match(out.stderr, /Usage: xdev-ai/);
+    assert.match(out.stderr, /stop \[--terminals\]/);
   });
 });
 
@@ -154,7 +167,7 @@ describe('data folder', () => {
   test('the CLI lists the candidates and stops when several editors have the extension', async () => {
     const out = io({ environment: at(join('Code', 'User'), 'VSCodium') });
     assert.equal(await runCli(['status'], out), 2);
-    assert.match(out.err, /--data/);
-    assert.match(out.err, /VSCodium/);
+    assert.match(out.stderr, /--data/);
+    assert.match(out.stderr, /VSCodium/);
   });
 });

@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { join } from 'node:path';
 import { Challenges, FailureLimit, isToken, OneTimeCodes, proof, redact, sameProof, type Sessions } from './auth';
 import { shellHtml, shellScript, viewHtml } from './placeholder';
+import { TerminalsError, type DaemonTerminals } from './terminals';
 import { attachSocketServer, type SocketServer } from './ws';
 
 /** Spec parts 3.3 and 3.10: the daemon's HTTP server for the shell, and the local endpoints of `xdev-ai`. */
@@ -27,8 +28,10 @@ export interface DaemonContext {
   sessions: Sessions;
   mediaFolder: string;
   log(line: string): void;
-  /** Port of the pty host when one runs, for the shell's connect-src. */
+  /** Port of the pty host when one runs, for the shell's connect-src; `terminals.port` when the daemon holds terminals. */
   ptyPort?: number;
+  /** The terminals of the pty host (terminals.ts); without it the terminals API answers 503. */
+  terminals?: DaemonTerminals;
   /** Called by `/local/stop`. */
   stop(): void;
   now?: () => number;
@@ -116,6 +119,17 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
   const trades = new FailureLimit({ now });
   const origin = () => `http://127.0.0.1:${context.port}`;
   const sockets = attachSocketServer(context);
+  const ptyPort = () => context.terminals?.port ?? context.ptyPort;
+
+  /** Runs a terminals action, turning its refusals into HTTP errors. */
+  async function terminals<T>(action: (terminals: DaemonTerminals) => Promise<T>): Promise<T> {
+    if (!context.terminals) throw new HttpError(503, 'This daemon runs without terminals.');
+    try {
+      return await action(context.terminals);
+    } catch (error) {
+      throw error instanceof TerminalsError ? new HttpError(error.status, error.message) : error;
+    }
+  }
 
   async function localProof(request: IncomingMessage): Promise<void> {
     const body = await readJson(request, 4096);
@@ -126,7 +140,7 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
   }
 
   const routes: Route[] = [
-    { method: 'GET', path: '/', access: 'static', handle: (_q, r) => send(r, 200, shellHtml, 'text/html; charset=utf-8', { 'Content-Security-Policy': shellCsp(context.port, context.ptyPort) }) },
+    { method: 'GET', path: '/', access: 'static', handle: (_q, r) => send(r, 200, shellHtml, 'text/html; charset=utf-8', { 'Content-Security-Policy': shellCsp(context.port, ptyPort()) }) },
     { method: 'GET', path: '/shell.js', access: 'static', handle: (_q, r) => send(r, 200, shellScript, 'text/javascript; charset=utf-8') },
     {
       method: 'GET', path: /^\/media\/([A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*(\.js|\.css|\.png|\.svg))$/, access: 'static',
@@ -194,14 +208,47 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
       async handle(q, r) { await localProof(q); json(r, 200, { stopping: true }); setImmediate(() => context.stop()); },
     },
     { method: 'GET', path: '/api/health', access: 'session', handle: (_q, r) => json(r, 200, { ok: true }) },
-    { method: 'GET', path: '/api/status', access: 'session', handle: (_q, r) => json(r, 200, { version: context.version, port: context.port, ptyPort: context.ptyPort ?? null }) },
+    { method: 'GET', path: '/api/status', access: 'session', handle: (_q, r) => json(r, 200, { version: context.version, port: context.port, ptyPort: ptyPort() ?? null }) },
     {
       method: 'POST', path: '/api/session/end', access: 'session',
-      handle(q, r) { const s = context.sessions.check(bearer(q)); if (s) { context.sessions.end(s.id); sockets.closeSession(s.id); } json(r, 200, { ended: true }); },
+      handle(q, r) {
+        const s = context.sessions.check(bearer(q));
+        if (s) { context.sessions.end(s.id); sockets.closeSession(s.id); void context.terminals?.closeSession(s.id); }
+        json(r, 200, { ended: true });
+      },
     },
     {
       method: 'POST', path: '/api/session/end-all', access: 'session',
-      handle(_q, r) { context.sessions.endAll(); sockets.closeAll(); json(r, 200, { ended: true }); },
+      handle(_q, r) {
+        const ids = context.sessions.ids;
+        context.sessions.endAll();
+        sockets.closeAll();
+        for (const id of ids) void context.terminals?.closeSession(id);
+        json(r, 200, { ended: true });
+      },
+    },
+    // Terminals (part 3.5): the daemon opens and closes them in the pty host and gives tickets; their output goes from port Q to the tab.
+    { method: 'GET', path: '/api/terminals', access: 'session', handle: async (_q, r) => json(r, 200, await terminals(t => t.list())) },
+    {
+      method: 'POST', path: '/api/terminals/open', access: 'session',
+      async handle(q, r) { const body = await readJson(q); json(r, 200, await terminals(t => t.open(body))); },
+    },
+    {
+      method: 'POST', path: '/api/terminals/ticket', access: 'session',
+      async handle(q, r) {
+        const body = await readJson(q, 4096);
+        const session = context.sessions.check(bearer(q));
+        if (!session) throw new HttpError(401, 'Sign in with xdev-ai open.');
+        json(r, 200, await terminals(t => t.ticket(body.terminal, body.tab, session.id)));
+      },
+    },
+    {
+      method: 'POST', path: '/api/terminals/close', access: 'session',
+      async handle(q, r) { const body = await readJson(q, 4096); json(r, 200, await terminals(t => t.close(body.terminal))); },
+    },
+    {
+      method: 'POST', path: '/api/terminals/resize', access: 'session',
+      async handle(q, r) { const body = await readJson(q, 4096); await terminals(t => t.resize(body.terminal, body.cols, body.rows)); json(r, 200, {}); },
     },
   ];
 

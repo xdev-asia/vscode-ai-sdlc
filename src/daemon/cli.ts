@@ -3,7 +3,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { keyFile, proof, redact, sameProof, token } from './auth';
-import { chooseDataFolder, daemonFile, type DaemonInfo, type PathEnvironment } from './paths';
+import { chooseDataFolder, daemonFile, defaultPort, type DaemonInfo, type PathEnvironment } from './paths';
+import { findPtyHost, processAlive, PtyHostClient } from './pty-client';
 
 /**
  * `xdev-ai`: start, stop, open, status (spec parts 3.10, 3.11). Every command proves the daemon with daemon.key
@@ -25,7 +26,8 @@ export const usage = `Usage: xdev-ai <command> [--data <folder>]
 
 Commands:
   start [--port <port>] [--no-open]  Start the daemon when none runs, then open the page
-  stop                               Stop the daemon (terminals keep running)
+  stop [--terminals]                 Stop the daemon (terminals keep running); with
+                                     --terminals also the pty host and every terminal
   open                               Open the page with a one-time code
   status                             Show whether the daemon runs, and where
 `;
@@ -101,6 +103,24 @@ function spawnDaemon(data: string, port: number | undefined): void {
   spawn(process.execPath, args, { detached: true, stdio: 'ignore', windowsHide: true }).unref();
 }
 
+/**
+ * `stop --terminals`: proves itself to the pty host of the data folder with daemon.key (and checks the pty host's proof first),
+ * asks it to stop, and waits until its process ended. Every terminal ends with reason `shutdown`; their records stay.
+ */
+async function stopPtyHost(data: string, daemonPort: number | undefined, io: CliIo, timeoutMs: number): Promise<number> {
+  const host = findPtyHost(data);
+  if (!host) { io.out('No pty host is running.\n'); return 0; }
+  const key = readFileSync(join(data, keyFile));
+  const control = await PtyHostClient.connect({ port: host.port, key, daemonPort: daemonPort ?? defaultPort, timeoutMs });
+  await control.request('shutdown');
+  const deadline = Date.now() + Math.max(timeoutMs, 15_000);
+  while (processAlive(host.pid) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 100));
+  await control.close();
+  if (processAlive(host.pid)) { io.err(`The pty host (process ${host.pid}) did not stop in time.\n`); return 1; }
+  io.out(`Stopped the pty host and its terminals (process ${host.pid}).\n`);
+  return 0;
+}
+
 export async function runCli(argv: string[], io: CliIo): Promise<number> {
   const command = argv[0];
   const timeoutMs = io.timeoutMs ?? 5000;
@@ -133,11 +153,13 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
 
   try {
     if (command === 'stop') {
-      if (argv.includes('--terminals')) { io.err('stop --terminals stops the pty host, which is not built yet.\n'); return 2; }
       const found = await running();
-      if (!found) { io.out('The xDev AI daemon is not running.\n'); return 0; }
-      await provenRequest(found.info.port, found.key, 'stop', timeoutMs);
-      io.out(`Stopped the xDev AI daemon on port ${found.info.port}.\n`);
+      if (!found) io.out('The xDev AI daemon is not running.\n');
+      else {
+        await provenRequest(found.info.port, found.key, 'stop', timeoutMs);
+        io.out(`Stopped the xDev AI daemon on port ${found.info.port}.\n`);
+      }
+      if (argv.includes('--terminals')) return await stopPtyHost(data, found?.info.port, io, timeoutMs);
       return 0;
     }
     if (command === 'status') {

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { loadOrCreateKey, redact, Sessions, sessionsFile } from './auth';
 import { createDaemonServer, type DaemonServer } from './http';
 import { daemonFile, defaultPort, lockFile, type DaemonInfo } from './paths';
+import { DaemonTerminals } from './terminals';
 
 /** The daemon process (spec part 3.1): one per user per computer, a lock file and a port file in the data folder. */
 
@@ -12,12 +13,18 @@ export interface DaemonOptions {
   port?: number;
   log?(line: string): void;
   mediaFolder?: string;
-  ptyPort?: number;
+  /**
+   * The detached pty host (part 3.5): found or started at every start, by default with `dist/daemon/pty-host-main.js`.
+   * `false` runs the daemon without terminals (tests of the HTTP server alone).
+   */
+  ptyHost?: false | { script?: string; args?: string[] };
 }
 
 export interface RunningDaemon {
   port: number;
   server: DaemonServer;
+  /** Undefined with `ptyHost: false`. */
+  terminals?: DaemonTerminals;
   /** Resolves when the daemon has stopped, by `stop()` or by `/local/stop`. */
   stopped: Promise<void>;
   stop(): Promise<void>;
@@ -57,14 +64,18 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   lock(data);
   const log = (line: string) => (options.log ?? (text => process.stderr.write(`${text}\n`)))(redact(line));
   let server: DaemonServer | undefined;
+  let terminals: DaemonTerminals | undefined;
   try {
     const key = loadOrCreateKey(data);
     const sessions = new Sessions(join(data, sessionsFile));
     const version = packageVersion();
+    if (options.ptyHost !== false) terminals = new DaemonTerminals({ dataFolder: data, key, log, ...(options.ptyHost ?? {}) });
     let finish!: () => void;
     const stopped = new Promise<void>(resolve => { finish = resolve; });
     let stopping: Promise<void> | undefined;
     const stop = () => (stopping ??= (async () => {
+      // The control connection closes; the pty host and its terminals keep running (part 3.5).
+      await terminals?.dispose();
       await server!.close();
       const info = join(data, daemonFile);
       try { if (existsSync(info) && JSON.parse(readFileSync(info, 'utf8')).pid === process.pid) rmSync(info, { force: true }); } catch { /* left for the next start */ }
@@ -73,11 +84,13 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       finish();
     })());
     const context = {
-      port: 0, key, version, sessions, log, ptyPort: options.ptyPort,
+      port: 0, key, version, sessions, log, terminals,
       mediaFolder: options.mediaFolder ?? join(__dirname, '..', '..', 'media'),
       stop: () => { void stop(); },
     };
     server = createDaemonServer(context);
+    const sockets = server.sockets;
+    if (terminals) terminals.onEvent = event => sockets.broadcast('events', event);
     const preferred = options.port ?? defaultPort;
     let port: number;
     try {
@@ -87,11 +100,15 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       log(`daemon: port ${preferred} is busy, taking a free one`);
       port = await server.listen(0);
     }
+    // The pty host needs the daemon's port: it accepts terminal streams only from the shell's origin http://127.0.0.1:<P>.
+    // A daemon whose pty host cannot start still serves its page; the terminals API answers 503 and tries again.
+    await terminals?.start(port).catch((error: unknown) => log(`terminals: ${error instanceof Error ? error.message : String(error)}`));
     const info: DaemonInfo = { pid: process.pid, port, version, startedAt: new Date().toISOString() };
     writeFileSync(join(data, daemonFile), JSON.stringify(info, null, 2));
     log(`daemon: listening on http://127.0.0.1:${port}`);
-    return { port, server, stopped, stop };
+    return { port, server, terminals, stopped, stop };
   } catch (error) {
+    await terminals?.dispose().catch(() => undefined);
     await server?.close().catch(() => undefined);
     rmSync(join(data, lockFile), { force: true });
     throw error;

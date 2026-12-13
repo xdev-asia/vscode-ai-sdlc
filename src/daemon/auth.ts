@@ -35,7 +35,7 @@ export function loadOrCreateKey(dataFolder: string): Buffer {
 /**
  * `HMAC-SHA256(key, label | port | first | second)` in base64url. The daemon proves itself with label `daemon` and
  * (client challenge, daemon challenge); the client with label `client` and (daemon challenge, client challenge).
- * The pty host control channel uses the same function with its own labels (pty-control.ts).
+ * The pty host control channel has its own proof over raw bytes, with the roles `ptyhost` and `daemon` (pty-protocol.ts).
  */
 export function proof(key: Buffer, label: string, port: number, first: string, second: string): string {
   return createHmac('sha256', key).update([label, String(port), first, second].join('|')).digest('base64url');
@@ -215,6 +215,9 @@ export class Sessions {
   }
 
   get count(): number { const now = this.now(); return this.records.filter(r => this.live(r, now)).length; }
+
+  /** The public ids of the sessions, for ending their terminal streams at sign-out. */
+  get ids(): string[] { return this.records.map(r => r.id); }
 }
 
 /** `HMAC-SHA256(sha256(secret), "session" | port | id | challenge)`, base64url; the shell computes the same. */
