@@ -66,6 +66,31 @@ test('review LOW: a daemon.key with an extra explicit entry (Users may read) los
   assert.deepEqual(readdirSync(folder), ['daemon.key'], 'no temporary file is left');
 }));
 
+/** The DACL of a file as SDDL, from `icacls /save`: entries by SID or SDDL alias, never by a localized name. */
+function dacl(path) {
+  const saved = mkdtempSync(join(tmpdir(), 'xdev-acl-'));
+  try {
+    execFileSync(system32('icacls.exe'), [path, '/save', join(saved, 'acl')], { stdio: 'pipe' });
+    const lines = readFileSync(join(saved, 'acl')).toString('utf16le').replace(/^﻿/, '').split(/\r?\n/).filter(Boolean);
+    return lines[1];
+  } finally { rmSync(saved, { recursive: true, force: true }); }
+}
+
+test('CI fix: explicit grants for SYSTEM and Administrators (as an elevated creator leaves them) are removed; only the user\'s entry stays', { skip: process.platform !== 'win32' && 'Windows ACLs only' }, () => withFolder(folder => {
+  const { restrictAclToUser } = require('../dist/daemon/private-file.js');
+  const path = join(folder, 'elevated.json');
+  writeFileSync(path, '{}');
+  execFileSync(system32('icacls.exe'), [path, '/grant', '*S-1-5-18:F', '/grant', '*S-1-5-32-544:F'], { stdio: 'pipe' });
+  assert.match(dacl(path), /\(A;[^)]*;SY\)/, 'the test file has an explicit grant for SYSTEM');
+  assert.match(dacl(path), /\(A;[^)]*;BA\)/, 'and one for Administrators');
+  restrictAclToUser(path);
+  const aces = dacl(path).match(/\([^)]*\)/g);
+  assert.deepEqual(aces, [`(A;;FA;;;${currentUserSid()})`], dacl(path));
+  assert.match(dacl(path), /^D:P/, 'inheritance is off');
+  assertPrivate(path);
+  assert.deepEqual(readdirSync(folder), ['elevated.json'], 'no helper file is left');
+}));
+
 test('sessions.json is only this user\'s', () => withFolder(folder => {
   new Sessions(join(folder, 'sessions.json')).create();
   assertPrivate(join(folder, 'sessions.json'));

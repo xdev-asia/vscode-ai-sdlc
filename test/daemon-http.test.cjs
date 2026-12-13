@@ -459,10 +459,11 @@ describe('a session that cannot be saved, and expiry (review MEDIUM 2 and 3)', (
       const old = await signIn(server);
       const second = await upgrade(server, { origin: server.origin, protocols: ['xdev.v1', `xdev.auth.${old.secret}`] });
       const secondClosed = new Promise(resolve => second.socket.on('close', code => resolve(code)));
-      // Used every hour, so never idle, until it is 7 days old.
-      for (let hour = 0; hour < 7 * 24; hour++) {
-        now += 3600_000;
-        if (hour < 7 * 24 - 1) await call(server.port, '/api/health', { headers: { Authorization: `Bearer ${old.secret}` } });
+      // Used every 11 hours, so never 12 hours idle, until it is 7 days old (each use saves sessions.json, a private write).
+      const created = now;
+      while (now - created < 7 * 24 * 3600_000) {
+        now = Math.min(now + 11 * 3600_000, created + 7 * 24 * 3600_000);
+        if (now - created < 7 * 24 * 3600_000) assert.equal((await call(server.port, '/api/health', { headers: { Authorization: `Bearer ${old.secret}` } })).status, 200);
       }
       assert.equal(await secondClosed, 4401);
     } finally { await server.close(); }
