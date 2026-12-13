@@ -835,3 +835,37 @@ test('with stage documents on, the evidence file goes beside the report as the d
   assert.deepEqual(kept(b).docs, [], 'documents off: no document');
   assert.equal(b.built, 0, 'documents off: the file is not even built');
 });
+
+test('the team library never carries a spec digest: it is not sent, a pulled one is skipped without a retry, and removing one sends no remove', { timeout: 60_000 }, async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { page, machine } = await site(t);
+  const a = await machine('linh'), b = await machine('khoa');
+  const name = 'Digest: docs/specs/x.md (58ec0992)';
+  await a.squad.artifacts.save({ name: 'Design', content: '# Design' }, 'Linh');
+  await a.squad.artifacts.saveDigest({ name, content: 'a digest' });
+  await a.connect();
+  const shelf = async () => (await page('/api/library')).projects[0];
+  assert.deepEqual((await shelf()).artifacts.map(item => item.name), ['Design'], 'the digest was not sent');
+
+  // A server that holds a digest (sent by an older version): it is not pulled, and the sync stays in step on every round.
+  const all = await shelf();
+  const post = body => fetch(`${a.settings['xdevAi.observe.url']}/api/machine/library`, {
+    method: 'POST', headers: { Authorization: `Bearer ${a.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ v: 1, project: { id: all.id, name: all.name }, ...body })
+  });
+  await post({ artifacts: { upsert: [{ name, kind: 'markdown', description: '', content: 'from an older version' }] } });
+  assert.ok((await shelf()).artifacts.some(item => item.name === name));
+  await b.connect();
+  const sync = one => one.as(() => one.squad.observe.syncLibrary());
+  assert.deepEqual((await b.squad.artifacts.list()).map(item => item.name), ['Design'], 'the digest was not pulled');
+  for (let round = 0; round < 2; round++) assert.equal((await sync(b)).summary, 'In step with the operations web', `round ${round}: nothing to retry`);
+
+  // Removing the digests of a plan here removes nothing on the server, and a digest removed on the server removes none here.
+  assert.equal(await a.squad.artifacts.removeDigests('58ec0992'), 1);
+  await sync(a);
+  assert.ok((await shelf()).artifacts.some(item => item.name === name), 'no remove was sent');
+  await a.squad.artifacts.saveDigest({ name, content: 'again' });
+  await post({ artifacts: { remove: [name] } });
+  await sync(a);
+  assert.deepEqual((await a.squad.artifacts.list()).map(item => item.name).sort(), ['Design', name], 'a removal on the server does not remove the local digest');
+});

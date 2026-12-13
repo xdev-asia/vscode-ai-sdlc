@@ -21,7 +21,7 @@ import { commentIssue, fetchIssue, parseIssueRef } from './sdlc-issues';
 import { readSpecFile } from './spec-kit';
 import {
   accountCheckMode, baseBranchFor, checkTimeoutMs, codegraphTimeoutMs, commitOptions, gateSettings, issueClis, issueExec, minFreeBytes, preflightFacts, probeShell,
-  repositoryCommands, repositoryPath, squadOptions, squadSetting, verifyCommandsFor, workerEnv, workerSettings,
+  repositoryCommands, repositoryPath, specDigestOptions, squadOptions, squadSetting, verifyCommandsFor, workerEnv, workerSettings,
   workspaceFolder, workspaceRoots
 } from './squad-settings';
 
@@ -54,6 +54,7 @@ export function squadHost(view: HostView, { profiles, worktrees, worktreeRoot, u
     // With the agreement to the list of each repository, from one read (command-agreement-command.ts).
     setupList: repo => commandList('setup', repo),
     commitOptions: commitOptions,
+    specDigest: specDigestOptions,
     prepare: async () => { await view.syncProfiles(); },
     repositories: () => view.repositories(),
     repositoryPath,

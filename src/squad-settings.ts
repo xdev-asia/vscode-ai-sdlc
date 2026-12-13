@@ -20,9 +20,15 @@ import { GlabMissing, readOpen } from './deploy-link';
 import { commandStates } from './command-agreement-command';
 import { agreementFacts } from './command-agreement';
 import { setupLists } from './command-agreement-lists';
+import { digestDefaults, digestOptions, type DigestOptions } from './spec-digest';
 
 export function squadSetting<T>(key: string, fallback: T): T {
   return vscode.workspace.getConfiguration('xdevAi.squad').get<T>(key) ?? fallback;
+}
+
+/** xdevAi.squad.specDigest and its limits, read each time; undefined when the digest is off. */
+export function specDigestOptions(): DigestOptions | undefined {
+  return digestOptions(squadSetting<boolean>('specDigest', true), squadSetting<number>('specDigestMinLines', digestDefaults.minLines), squadSetting<number>('specDigestMaxChars', digestDefaults.maxChars));
 }
 
 /** xdevAi.squad.accountCheck; an unknown value is the default, `status`. */
@@ -242,9 +248,11 @@ export function workerSettings(role: Role, repo?: string): WorkerSettings {
   const configured = squadSetting<unknown>('codexModel', '');
   const codexModel = typeof configured === 'string' ? configured.trim() : '';
   const sandbox = codexWindowsSandboxes.find(candidate => candidate === squadSetting<string>('codexWindowsSandbox', 'mxc'));
+  const filterOutput = squadSetting<boolean>('filterTestOutput', false) === true;
   return {
     model,
     ...(effort ? { effort } : {}),
+    ...(filterOutput ? { filterOutput } : {}),
     ...(/^[\w.:[\]-]{1,80}$/.test(codexModel) ? { codexModel } : {}),
     ...(sandbox ? { codexWindowsSandbox: sandbox } : {}),
     budgetUsd: Number.isFinite(budget) && budget >= 0 ? Math.min(budget, 50) : 1,
@@ -342,7 +350,7 @@ export async function preflightFacts(repos: readonly string[]): Promise<Prefligh
       verifyCommands: sdlc.get<unknown>('verifyCommands', []), repositoryVerifyCommands: sdlc.get<unknown>('repositoryVerifyCommands', {}),
       workerAllowedCommands: squadSetting<unknown>('workerAllowedCommands', []), repositoryAllowedCommands: squadSetting<unknown>('repositoryAllowedCommands', {}),
       services: now.services
-    }), ...agreementFacts(state('services', repo)), ...agreementFacts(state('setup', repo), 'setup'), ...agreementFacts(state('checks', repo), 'checks') }]))
+    }), filterOutput: squadSetting<boolean>('filterTestOutput', false) === true, ...agreementFacts(state('services', repo)), ...agreementFacts(state('setup', repo), 'setup'), ...agreementFacts(state('checks', repo), 'checks') }]))
   };
 }
 

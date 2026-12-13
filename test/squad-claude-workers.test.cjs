@@ -1,11 +1,13 @@
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const { mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
+const { mkdir, mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { basename, join } = require('node:path');
 const { setImmediate: tick } = require('node:timers/promises');
 const { test } = require('node:test');
 const { Accounts } = require('../dist/accounts.js');
+const { SquadArtifacts } = require('../dist/squad-artifacts.js');
+const { digestHash } = require('../dist/spec-digest.js');
 const { gateChanges, SquadChat } = require('../dist/squad-chat.js');
 const { SquadStore } = require('../dist/squad.js');
 const { insertSteps, runName } = require('../dist/squad-types.js');
@@ -25,7 +27,7 @@ function report(output, extra = {}) {
   return JSON.stringify({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.1, num_turns: 2, structured_output: output, ...extra });
 }
 
-async function setup(t, respond, extraHost = {}) {
+async function setup(t, respond, extraHost = {}, artifacts = undefined) {
   const storage = memento();
   const secrets = new Map();
   const accounts = new Accounts({ get: async key => secrets.get(key), store: async (key, value) => secrets.set(key, value) });
@@ -65,7 +67,7 @@ async function setup(t, respond, extraHost = {}) {
     prepare: async () => { prepared++; },
     ...extraHost
   };
-  const open = () => new SquadChat(storage, accounts, squad, () => {}, host);
+  const open = () => new SquadChat(storage, accounts, squad, () => {}, host, artifacts);
   return { open, runs, worktrees, squad, accounts, prepared: () => prepared };
 }
 
@@ -1663,6 +1665,32 @@ test('runs get a short title for commits and merge requests', () => {
   assert.equal(runTitle('x'.repeat(100)).length, 72);
 });
 
+test('with filterTestOutput the prompt of a role that edits lists the xdev-run ids next to allowed_commands; Review and the setting off get none', async t => {
+  let filter = true;
+  const { open, runs } = await setup(t, request => request.mode === 'plan'
+    ? report({ reply: 'Go', tasks: [{ role: 'Implement', brief: 'Add it' }, { role: 'Review', brief: 'Review it' }, { role: 'Tests', brief: 'Test it' }] })
+    : report({ status: 'done', summary: 'Done', files_changed: [], tests: '', memory: [] }),
+  { settings: () => ({ budgetUsd: 1, allowedCommands: ['npm test', 'cd api && uv run pytest'], timeoutMs: 60_000, ...(filter ? { filterOutput: true } : {}) }) });
+  const chat = open();
+  await chat.send('Add it');
+  await settle(chat);
+  await (await chat.approve(chat.snapshot().plan.id)).finished;
+  const runId = chat.snapshot().runs[0].id;
+  await (await chat.runStep(runId)).finished;
+  await (await chat.runStep(runId)).finished;
+  filter = false;
+  await (await chat.runStep(runId)).finished;
+  const [implement, review, tests] = runs.slice(1);
+  const runner = JSON.parse(implement.prompt).test_runner;
+  assert.deepEqual(runner.ids, { t1: 'npm test', t2: 'cd api && uv run pytest' });
+  assert.match(runner.how, /xdev-run <id>/);
+  assert.match(implement.system, /"test_runner", prefer xdev-run <id>/);
+  assert.equal(JSON.parse(review.prompt).test_runner, undefined, 'Review never runs commands');
+  assert.doesNotMatch(review.system, /xdev-run/);
+  assert.equal(JSON.parse(tests.prompt).test_runner, undefined, 'the setting is off');
+  assert.doesNotMatch(tests.system, /xdev-run/);
+});
+
 // Services a project declares (xdevAi.squad.services): started once before the first step, stopped when the run ends.
 async function serviceRun(t, { setting, trusted = true, results = () => 0, steps = 2, env, output = command => `out of ${command}`, hang, hostExtra } = {}) {
   const calls = [];
@@ -2832,4 +2860,196 @@ test('A3 check 3: through gateStep, a Codex reviewer keeps its codexModel and ge
   const gate = runs.find(request => request.mode === 'gate');
   assert.equal(gate.profile.provider, 'codex');
   assert.deepEqual([gate.settings.codexModel, gate.settings.effort], ['gpt-lead', 'low']);
+});
+
+// --- Spec digest (docs/specs/2026-12-12-squad-token-savings-design.md, Feature 3) ---
+
+const specText = (mark = 'v1', length = 70) => [
+  '# Digest design', '', '## Goal', `Goal text ${mark}.`, '', '## Background', 'Background first paragraph.', '',
+  ...Array.from({ length }, (_, index) => `Background detail ${index} ${mark}: ${'filler '.repeat(8)}`),
+  '', '## Acceptance checks', '1. It works.', '', '## Open questions', '1. None.'
+].join('\n');
+const specPath = 'docs/specs/x.md';
+
+/** A workspace folder with one long spec, real worktrees that hold a copy of it, and a plan whose tasks come from Lead. */
+async function digestRun(t, { briefs, parallel = false, options = { minLines: 20, maxChars: 1_000 }, shared = true, existing = 0, spec = specText() }) {
+  const root = await mkdtemp(join(tmpdir(), 'xdev-spec-digest-'));
+  const store = new SquadArtifacts(join(await mkdtemp(join(tmpdir(), 'xdev-spec-artifacts-')), 'shared'));
+  t.after(async () => { await rm(root, { recursive: true, force: true }); await rm(join(store.dir, '..'), { recursive: true, force: true }); });
+  await mkdir(join(root, 'docs', 'specs'), { recursive: true });
+  await writeFile(join(root, specPath), spec);
+  for (let index = 0; index < existing; index++) await store.save({ name: `Doc ${index}`, content: 'x' }, 'someone');
+  const trees = [];
+  const worktrees = {
+    async create(folder, id) {
+      const path = join(root, '.wt', id.slice(0, 8));
+      await mkdir(join(path, 'docs', 'specs'), { recursive: true });
+      await writeFile(join(path, specPath), await readFile(join(folder, specPath), 'utf8'));
+      const tree = { repo: folder, path, branch: `xdev/squad/${id.slice(0, 8)}`, base: 'base0' };
+      trees.push(tree);
+      return tree;
+    },
+    async commit() { return { commit: 'c0ffee', stat: '', files: 1 }; },
+    async remove() {}, async changedFiles() { return []; }, async changes() { return []; }, async discard() {}
+  };
+  const flag = { options };
+  const made = await setup(t, request => request.mode === 'plan'
+    ? report({ reply: 'Go', tasks: briefs.map((brief, index) => ({ role: ['Implement', 'Review', 'Tests'][index], brief })), ...(parallel ? { parallel: true } : {}) })
+    : report({ status: 'done', summary: 'Done', files_changed: [], tests: '', memory: [] }, { session_id: 'session' }),
+  { folder: () => root, worktrees, specDigest: () => flag.options }, shared ? store : undefined);
+  const chat = made.open();
+  await chat.send('Build it');
+  await settle(chat);
+  const approve = async () => { await (await chat.approve(chat.snapshot().plan.id)).finished; return chat.snapshot().runs; };
+  const work = () => made.runs.filter(request => request.mode === 'work');
+  return { ...made, chat, root, store, trees, flag, approve, work, prompt: index => JSON.parse(work().at(-1 - (index ?? 0)).prompt) };
+}
+
+const named = `Implement from ${specPath}, section "Feature 3".`;
+const sameSpec = [named, `Review the change against \`${specPath}\`.`];
+
+test('spec digest check 3: two tasks naming one long spec give each step spec_digest with the path and the 12-character hash, and one artifact', async t => {
+  const { chat, approve, work, store, root } = await digestRun(t, { briefs: sameSpec });
+  const [run] = await approve();
+  assert.equal(run.steps.length, 2);
+  const text = await readFile(join(root, specPath), 'utf8');
+  const [artifact, ...others] = await store.list();
+  assert.deepEqual(others, [], 'one artifact for the one spec');
+  assert.equal(artifact.name, `Digest: ${specPath} (${chat.snapshot().runs[0].planId.slice(0, 8)})`);
+  assert.deepEqual([artifact.author, artifact.kind, artifact.version, artifact.run], ['Squad digest', 'markdown', 1, run.id], 'one run: the artifact names it');
+  assert.equal(artifact.description, `source: ${specPath} @ ${digestHash(text)}`);
+  assert.ok(artifact.name.length <= 80);
+
+  await (await chat.runStep(run.id)).finished;
+  await (await chat.runStep(run.id)).finished;
+  const prompts = work().map(request => JSON.parse(request.prompt));
+  assert.equal(prompts.length, 2);
+  for (const prompt of prompts) {
+    assert.equal(prompt.spec_digest.length, 1);
+    const [entry] = prompt.spec_digest;
+    assert.deepEqual([entry.spec, entry.full_spec, entry.sha], [specPath, specPath, digestHash(text)]);
+    assert.equal(entry.sha.length, 12);
+    assert.ok(entry.digest.length <= 1_000 && entry.digest.includes('Goal text v1.') && /^Cut: /m.test(entry.digest), entry.digest);
+    assert.equal(prompt.artifacts, undefined, 'the digest artifact is not in the list of shared documents');
+    assert.ok(Object.keys(prompt).indexOf('spec_digest') > Object.keys(prompt).indexOf('memory'), 'next to the artifacts');
+  }
+  for (const request of work()) {
+    assert.match(request.system, /"spec_digest" is a digest of each spec/);
+    assert.match(request.system, /full file[^.]*is the authority/);
+  }
+});
+
+test('spec digest check 3: with the setting off, one task, a short spec, or a spec that no brief names twice, the prompt has no spec_digest and no artifact is made', async t => {
+  const cases = [
+    { why: 'setting off', briefs: sameSpec, options: undefined },
+    { why: 'one task', briefs: [named] },
+    { why: 'two tasks, two specs', briefs: [named, 'Review docs/specs/y.md.'] },
+    { why: 'fewer lines than the minimum', briefs: sameSpec, options: { minLines: 500, maxChars: 1_000 } },
+    { why: 'smaller than the cap', briefs: sameSpec, options: { minLines: 20, maxChars: 20_000 } },
+    { why: 'a path in a code fence', briefs: [named, `Run this:\n\`\`\`\ncat ${specPath}\n\`\`\``] }
+  ];
+  for (const { why, briefs, ...rest } of cases) {
+    const { chat, approve, work, store, flag } = await digestRun(t, { briefs, ...rest });
+    // An undefined option would take the default of digestRun: set it here, as the setting being off.
+    if ('options' in rest) flag.options = rest.options;
+    const [run] = await approve();
+    await (await chat.runStep(run.id)).finished;
+    assert.equal(JSON.parse(work()[0].prompt).spec_digest, undefined, why);
+    assert.doesNotMatch(work()[0].system, /spec_digest/, why);
+    assert.deepEqual(await store.list(), [], why);
+  }
+});
+
+test('spec digest check 3: a plan in parallel gives each run\'s step the digest, and the artifact names no run', async t => {
+  const { chat, approve, work, store } = await digestRun(t, { briefs: sameSpec, parallel: true });
+  const runs = await approve();
+  assert.equal(runs.length, 2, 'two parallel runs');
+  const [artifact, ...others] = await store.list();
+  assert.deepEqual([others.length, artifact.run, artifact.version], [0, undefined, 1], 'one artifact cannot name two runs');
+  await (await chat.runStep(runs[0].id)).finished;
+  assert.equal(JSON.parse(work()[0].prompt).spec_digest.length, 1);
+  assert.equal((await store.list()).length, 1, 'the other run is still open');
+  await (await chat.runStep(runs[1].id)).finished;
+  assert.equal(JSON.parse(work()[1].prompt).spec_digest.length, 1);
+  assert.equal((await store.list())[0]?.version, undefined, 'the last run is finished: the digest is gone');
+});
+
+test('spec digest check 4: a changed spec makes a new digest and version 2, a missing one gives no digest, a resumed step is not read again', async t => {
+  const { chat, approve, work, store, trees, root } = await digestRun(t, { briefs: [...sameSpec, `Test it as in ${specPath}.`] });
+  const [run] = await approve();
+  const [first] = await store.list();
+  const oldSha = digestHash(await readFile(join(root, specPath), 'utf8'));
+  assert.equal(first.description, `source: ${specPath} @ ${oldSha}`);
+
+  // Step 1 sees the spec as it was made.
+  await (await chat.runStep(run.id)).finished;
+  assert.equal(JSON.parse(work()[0].prompt).spec_digest[0].sha, oldSha);
+  assert.equal((await store.list())[0].version, 1, 'an unchanged spec saves nothing');
+
+  // An earlier step (or the base branch) changed the spec in the worktree: step 2 has the new hash and the artifact is version 2.
+  const changed = specText('v2');
+  await writeFile(join(trees[0].path, specPath), changed);
+  await (await chat.runStep(run.id)).finished;
+  const second = JSON.parse(work()[1].prompt).spec_digest[0];
+  assert.deepEqual([second.sha, second.digest.includes('Goal text v2.')], [digestHash(changed), true]);
+  const [updated] = await store.list();
+  assert.deepEqual([updated.version, updated.id, updated.description], [2, first.id, `source: ${specPath} @ ${digestHash(changed)}`]);
+  assert.equal((await store.read(updated.name)).content, second.digest);
+
+  // The file is gone: no digest, and the step still runs. It was the last step, so the plan's digest is removed with the run.
+  await rm(join(trees[0].path, specPath));
+  await (await chat.runStep(run.id)).finished;
+  assert.equal(work().length, 3);
+  assert.equal(JSON.parse(work()[2].prompt).spec_digest, undefined);
+  assert.equal(chat.snapshot().runs[0].status, 'done');
+  assert.deepEqual(await store.list(), []);
+});
+
+test('spec digest check 4: a step that continues its session is given no digest, and the spec is not read for it', async t => {
+  const { chat, approve, work, store, trees } = await digestRun(t, { briefs: [...sameSpec, `Test it as in ${specPath}.`] });
+  const [run] = await approve();
+  await (await chat.runStep(run.id)).finished;
+  // The spec changes; the next step continues the session of an earlier one, as Implement does when it applies review feedback.
+  await writeFile(join(trees[0].path, specPath), specText('v3'));
+  assert.equal(chat.snapshot().runs[0].steps[1].status, 'pending');
+  await chat.updateRun(run.id, record => { record.steps[1].resume = 'session'; });
+  await (await chat.runStep(run.id)).finished;
+  const request = work().at(-1);
+  assert.equal(request.resume, 'session');
+  assert.equal(JSON.parse(request.prompt).spec_digest, undefined);
+  assert.equal((await store.list())[0].version, 1, 'the hash was not recomputed: the artifact is not saved again');
+});
+
+test('spec digest check 5: with 100 artifacts present approve still succeeds, and the prompts carry spec_digest', async t => {
+  const { chat, approve, work, store } = await digestRun(t, { briefs: sameSpec, existing: 100 });
+  const [run] = await approve();
+  assert.ok(run, 'the plan is approved');
+  assert.equal((await store.list()).length, 100, 'no digest artifact fits, and no other artifact is removed');
+  await (await chat.runStep(run.id)).finished;
+  const [entry] = JSON.parse(work()[0].prompt).spec_digest;
+  assert.equal(entry.sha.length, 12);
+  assert.equal((await store.list()).length, 100);
+});
+
+test('spec digest check 5: a plan\'s digests are removed when its last run is finished, or when it is removed, and only its own', async t => {
+  const { chat, approve, store } = await digestRun(t, { briefs: sameSpec, parallel: true });
+  await store.saveDigest({ name: 'Digest: docs/specs/x.md (ffffffff)', content: 'another plan' });
+  await store.save({ name: 'My notes', content: 'n' }, 'me');
+  const [second, first] = await approve();
+  const names = async () => (await store.list()).map(item => item.name).sort();
+  assert.equal((await names()).length, 3);
+
+  // The first run is finished: the plan has another run, so its digest stays.
+  await (await chat.runStep(first.id)).finished;
+  assert.equal((await names()).length, 3, 'a run is still open');
+  // Removing the second run leaves none: the digest goes, the other plan\'s and the note stay.
+  await (await chat.runStep(second.id)).finished;
+  assert.deepEqual(await names(), ['Digest: docs/specs/x.md (ffffffff)', 'My notes']);
+
+  // Removing a run that is not finished removes them as well.
+  const again = await digestRun(t, { briefs: sameSpec });
+  const [run] = await again.approve();
+  assert.equal((await again.store.list()).length, 1);
+  await again.chat.removeRun(run.id);
+  assert.deepEqual(await again.store.list(), []);
 });
