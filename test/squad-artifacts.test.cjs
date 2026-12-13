@@ -342,6 +342,23 @@ test('spec digest check 5: at most 12 digests; a new one removes the oldest dige
   assert.equal((await names()).length, 13);
 });
 
+test('review 8: saveDigest does not overwrite an artifact of the same name whose author is not Squad digest', async t => {
+  const { artifacts } = await store(t);
+  const { writeFileSync } = require('node:fs');
+  await artifacts.save({ name: 'Seed', content: 's' }, 'dev-1');
+  const index = JSON.parse(readFileSync(join(artifacts.dir, 'index.json'), 'utf8'));
+  // A user's artifact that an older version saved under the prefix, with the very name a digest would get.
+  index.push({ id: '22222222-2222-2222-2222-222222222222', name: 'Digest: docs/specs/x.md (aaaaaaaa)', kind: 'markdown', description: 'mine', author: 'dev-2', time: 1, updated: 1, version: 1, size: 4 });
+  writeFileSync(join(artifacts.dir, 'index.json'), JSON.stringify(index));
+  writeFileSync(join(artifacts.dir, '22222222-2222-2222-2222-222222222222.md'), 'mine');
+  await assert.rejects(artifacts.saveDigest({ name: 'digest: DOCS/specs/x.md (AAAAAAAA)', content: 'digest' }), /not a digest|another author/);
+  const kept = await artifacts.read('Digest: docs/specs/x.md (aaaaaaaa)');
+  assert.deepEqual([kept.content, kept.author, kept.version], ['mine', 'dev-2', 1], 'untouched');
+  // A digest of Squad under that name is still replaced by the next digest.
+  const ok = await artifacts.saveDigest({ name: 'Digest: docs/specs/y.md (aaaaaaaa)', content: 'one' });
+  assert.equal((await artifacts.saveDigest({ name: ok.name, content: 'two' })).version, 2);
+});
+
 test('spec digest check 5: at the limit of 100 artifacts a digest is refused and no other artifact is touched', async t => {
   const { artifacts } = await store(t);
   const { digestName } = require('../dist/spec-digest.js');

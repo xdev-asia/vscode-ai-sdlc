@@ -336,3 +336,103 @@ test('check 8: on Windows a .cmd program runs through cmd.exe from the real shim
   assert.equal(refused.code, 2, refused.out);
   assert.deepEqual(refused.started, []);
 });
+
+// --- Review findings ---
+
+test('review 3: a program that does not exist gives exit 127 and "could not start", on every platform', t => {
+  const folder = mkdtempSync(join(tmpdir(), 'xdev-squad-run-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  writeTestRunner(folder, folder, commandTable(['definitely-not-a-program-xyz --flag']));
+  const done = spawnSync(process.execPath, [join(__dirname, '..', 'media', 'xdev-run.cjs'), join(folder, 'xdev-run.json'), 't1'], { cwd: folder, encoding: 'utf8', timeout: 60_000 });
+  assert.equal(done.status, 127, `${done.stdout}${done.stderr}`);
+  // Windows finds no file on PATH first ("was not found"); elsewhere spawn fails with ENOENT ("could not start").
+  assert.match(done.stdout, /xdev-run: definitely-not-a-program-xyz.*(?:could not start|was not found|did not run)/);
+  assert.doesNotMatch(done.stdout, /exit -2/);
+});
+
+test('review 4: launch() sends a .bat through cmd.exe as a .cmd, refuses % in it, and the error names both kinds', () => {
+  const start = launch('C:\\tools\\gradlew.bat', ['test'], 'win32', 'C:\\Windows\\System32\\cmd.exe');
+  assert.deepEqual(start, { command: 'C:\\Windows\\System32\\cmd.exe', args: ['/d', '/s', '/c', 'call', 'C:\\tools\\gradlew.bat', 'test'] });
+  assert.throws(() => launch('C:\\tools\\gradlew.bat', ['50%PATH%'], 'win32', 'cmd.exe'), /\.cmd script or a \.bat script/);
+  assert.throws(() => launch('C:\\tools\\claude.cmd', ['50%PATH%'], 'win32', 'cmd.exe'), /\.cmd script or a \.bat script/);
+  assert.deepEqual(launch('/usr/bin/tool.bat', ['a'], 'linux'), { command: '/usr/bin/tool.bat', args: ['a'] }, 'elsewhere a .bat is just a program');
+});
+
+test('review 4: on Windows a real .bat runs through launch() with its arguments, and % starts nothing', { skip: process.platform !== 'win32' && 'Windows only', timeout: 60_000 }, t => {
+  const bin = mkdtempSync(join(tmpdir(), 'xdev-run-bat-'));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  const bat = join(bin, 'say.bat');
+  writeFileSync(bat, '@echo off\r\necho got %1 %2\r\n');
+  const start = launch(bat, ['a', 'b'], 'win32', process.env.ComSpec);
+  const done = spawnSync(start.command, start.args, { encoding: 'utf8', windowsHide: true });
+  assert.equal(done.status, 0, done.stderr);
+  assert.match(done.stdout, /got a b/);
+  assert.throws(() => launch(bat, ['50%PATH%'], 'win32', process.env.ComSpec), /\.bat script/);
+});
+
+test('review 5a: a Review step with filterOutput gets no xdev-run folder on PATH, no logs folder and no --add-dir', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'xdev-run-wt-'));
+  let seen;
+  const cli = recordingSpawn(call => {
+    const system = call.args[call.args.indexOf('--append-system-prompt-file') + 1];
+    seen = {
+      args: call.args, logs: existsSync(join(system, '..', 'logs')), shim: existsSync(join(system, '..', 'xdev-run')),
+      path: Object.entries(call.options.env).find(([key]) => key.toUpperCase() === 'PATH')?.[1] ?? '', allowed: call.args[call.args.indexOf('--allowedTools') + 1] ?? ''
+    };
+  });
+  const spawn = (command, args, options) => {
+    const child = cli.spawn(command, args, options);
+    setImmediate(() => { child.stdout.end(answer); child.emit('close', 0); });
+    return child;
+  };
+  await runClaude({ role: 'Review', mode: 'work', prompt: 'p', system: 's', settings: { ...settings, filterOutput: true }, executable: '/bin/claude', profile, cwd: root }, spawn);
+  rmSync(root, { recursive: true, force: true });
+  assert.equal(seen.logs, false, 'no logs/ folder');
+  assert.equal(seen.shim, false, 'no shim');
+  assert.ok(!seen.path.includes('xdev-squad-run'), 'the run folder is not on PATH');
+  assert.ok(!seen.args.includes('--add-dir') && !seen.args.join(' ').includes('xdev-run'));
+  assert.ok(!seen.allowed.includes('xdev-run'));
+});
+
+test('review 5b: filterTestOutput is declared (boolean, default false, window) and workerSettings reads it into filterOutput', t => {
+  const property = require('../package.json').contributes.configuration.properties['xdevAi.squad.filterTestOutput'];
+  assert.deepEqual([property.type, property.default, property.scope], ['boolean', false, 'window']);
+  const Module = require('node:module');
+  const original = Module._load;
+  const config = {};
+  t.mock.method(Module, '_load', function (name, ...args) {
+    return name === 'vscode'
+      ? { workspace: { getConfiguration: () => ({ get: key => config[key] }), isTrusted: false, workspaceFolders: undefined, onDidChangeConfiguration: () => ({ dispose() {} }) }, window: {}, env: {} }
+      : original.call(this, name, ...args);
+  });
+  const { workerSettings } = require('../dist/squad-settings.js');
+  assert.equal(workerSettings('Implement').filterOutput, undefined, 'unset: off');
+  config.filterTestOutput = false;
+  assert.equal(workerSettings('Implement').filterOutput, undefined);
+  config.filterTestOutput = 'yes';
+  assert.equal(workerSettings('Implement').filterOutput, undefined, 'only true turns it on');
+  config.filterTestOutput = true;
+  assert.equal(workerSettings('Implement').filterOutput, true);
+  assert.equal(workerSettings('Tests').filterOutput, true);
+});
+
+test('review 5c: the command rules of xdev-run.ts and squad-worker.ts agree on a table of inputs', () => {
+  const { commandProblem } = require('../dist/squad-worker.js');
+  const entries = [
+    'npm test', 'npm run lint', 'node --test', 'uv run pytest', 'a', 'x'.repeat(161), '', '  ', 'npm  test', 'npm test; rm x', 'npm test | tee x', 'npm test && x',
+    'npm "test"', "npm 'test'", 'npm `x`', 'npm $(x)', 'C:\\x\\npm test', 'python -m pytest tests/a_b.py::t', 'make @all', 'cd api && uv run pytest', 'cd api/web && npm test',
+    'cd api && cd web && npm test', 'cd .. && npm test', 'cd ./api && npm test', 'cd api/../x && npm test', 'cd api/ && npm test', 'cd /abs && npm test', 'cd a b && npm test', 'cd api &&',
+    'cd api && ', 'cd api && npm; x', 'cd', 'cd api', 'cd api && *', '*', { cwd: 'api', command: 'uv run pytest' }, { cwd: 'api/', command: 'uv run pytest' }, { cwd: '.', command: 'npm test' },
+    { cwd: '../x', command: 'npm test' }, { command: 'npm test' }, { command: 5 }, { cwd: 5, command: 'npm test' }, { command: 'npm test', other: 1 }, 5, null, ['npm test'], 'a-b.c/d@e:f+g=h'
+  ];
+  for (const entry of entries) {
+    const usable = commandProblem(entry) === undefined && entry !== '*';
+    assert.equal(commandTable([entry]).length === 1, usable, `${JSON.stringify(entry)}: commandProblem says ${commandProblem(entry) ?? 'fine'}`);
+  }
+  // The folder and command parts agree too.
+  const { splitCommand } = require('../dist/squad-worker.js');
+  for (const text of ['cd api && uv run pytest', 'cd api/web && npm test', 'npm test']) {
+    const [entry] = commandTable([text]);
+    assert.deepEqual([entry.cwd, entry.command], [splitCommand(text).cwd, splitCommand(text).command], text);
+  }
+});

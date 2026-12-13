@@ -321,7 +321,7 @@ export async function preflightFacts(repos: readonly string[]): Promise<Prefligh
       verifyCommands: sdlc.get<unknown>('verifyCommands', []), repositoryVerifyCommands: sdlc.get<unknown>('repositoryVerifyCommands', {}),
       workerAllowedCommands: squadSetting<unknown>('workerAllowedCommands', []), repositoryAllowedCommands: squadSetting<unknown>('repositoryAllowedCommands', {}),
       services: now.services
-    }), ...agreementFacts(state('services', repo)), ...agreementFacts(state('setup', repo), 'setup'), ...agreementFacts(state('checks', repo), 'checks') }]))
+    }), filterOutput: squadSetting<boolean>('filterTestOutput', false) === true, ...agreementFacts(state('services', repo)), ...agreementFacts(state('setup', repo), 'setup'), ...agreementFacts(state('checks', repo), 'checks') }]))
   };
 }
 

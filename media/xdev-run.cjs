@@ -104,7 +104,8 @@ function main(argv) {
     } finally {
       closeSync(log.fd);
     }
-    if (failed && code === null) {
+    // A program that is not there: Windows reports a null code, elsewhere spawn fails with ENOENT and the code is negative.
+    if (failed && (code === null || code < 0 || failed.code === 'ENOENT')) {
       say(`xdev-run: ${entry.text} could not start: ${failed.message}`);
       process.exitCode = exitNotFound;
       return;

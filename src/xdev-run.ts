@@ -64,8 +64,9 @@ function validFolder(folder: string): boolean {
 function entryText(entry: unknown): string | undefined {
   if (typeof entry === 'string') return entry.trim();
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return undefined;
-  const { cwd, command } = entry as Record<string, unknown>;
-  if (typeof command !== 'string') return undefined;
+  const { cwd, command, ...rest } = entry as Record<string, unknown>;
+  // As commandProblem in squad-worker.ts: a command, a text cwd if any, and no other field.
+  if (typeof command !== 'string' || (cwd !== undefined && typeof cwd !== 'string') || Object.keys(rest).length) return undefined;
   const folder = typeof cwd === 'string' ? cwd.trim().replace(/\/+$/, '') : '';
   return folder && folder !== '.' ? `cd ${folder} && ${command.trim()}` : command.trim();
 }
@@ -84,7 +85,8 @@ export function commandTable(entries: readonly unknown[]): RunEntry[] {
     if (!text || text.length > 160 || seen.has(text)) continue;
     const folder = folderCommand.exec(text);
     const command = folder ? folder[2] : text;
-    if ((folder && !validFolder(folder[1])) || !plainCommand.test(command)) continue;
+    // `cd` is never the program: a folder is written "cd FOLDER && …" (the same rule as commandProblem in squad-worker.ts).
+    if ((folder && !validFolder(folder[1])) || !plainCommand.test(command) || /^cd( |$)/.test(command)) continue;
     seen.add(text);
     const [program, ...args] = command.split(' ');
     table.push({ id: `t${table.length + 1}`, text, ...(folder ? { cwd: folder[1] } : {}), command, program, args });
@@ -148,6 +150,9 @@ export function programPath(
 export function shimScripts(wrapper: string, rules: string): { sh: string; cmd?: string } {
   const quoted = (path: string) => `'${path.replace(/\\/g, '/').replace(/'/g, '\'\\\'\'')}'`;
   const sh = `#!/bin/sh\nexec node ${quoted(wrapper)} ${quoted(rules)} "$@"\n`;
+  // Risk: cmd.exe reads `%*` again, so an argument with & | < > ^ or % would be run by cmd. xdev-run.cjs refuses every
+  // argument that is not one plain word, but only after cmd has parsed the line. Workers use the extensionless shim through
+  // Git Bash, which never passes a line through cmd; this .cmd is for a person at cmd or PowerShell.
   const cmd = /[%"&|<>^!\r\n]/.test(wrapper + rules) ? undefined : `@echo off\r\nnode "${wrapper}" "${rules}" %*\r\n`;
   return cmd ? { sh, cmd } : { sh };
 }

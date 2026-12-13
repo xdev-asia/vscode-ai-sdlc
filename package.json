@@ -1071,6 +1071,7 @@
         "xdevAi.squad.filterTestOutput": {
           "type": "boolean",
           "default": false,
+          "scope": "window",
           "markdownDescription": "Lets headless Claude Code workers that edit files (Implement and Tests) run an allowed command by its id, as `xdev-run t1`: they read only the failures and a short summary of the output, and the full log is kept in a read-only folder of the run that they can open, so a long test run uses fewer tokens. The ids (`t1`, `t2`, …) follow `#xdevAi.squad.workerAllowedCommands#` plus the repository's own list, and `xdev-run` takes plain extra arguments only, so it runs nothing those lists do not allow. Needs `node` on the worker's PATH. Off until its saving is measured."
         },
         "xdevAi.sdlc.verifyCommands": {

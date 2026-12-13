@@ -236,6 +236,22 @@ test('check 7 (xdev-run): `xdev-run t1` in a brief is the allowed command of id 
   assert.deepEqual(codes(check('Run `xdev-run t3` to check.')), ['command-not-allowed'], 'the list has two entries');
 });
 
+test('check 7 (xdev-run): with filterTestOutput off, `xdev-run t1` is not allowed and the advice names the setting; on, or unknown, it is', () => {
+  const check = (brief, filterOutput) => preflight({ tasks: [{ role: 'Implement', repo: '.', brief, task: 1 }], repos: { '.': { ...repo(), ...(filterOutput === undefined ? {} : { filterOutput }) } } });
+  const off = check('Run `xdev-run t1` to check.', false);
+  assert.deepEqual(codes(off), ['command-not-allowed']);
+  assert.equal(quoted(off[0]), 'xdev-run t1');
+  assert.match(off[0].text, /xdevAi\.squad\.filterTestOutput/);
+  assert.deepEqual(codes(check('Run `xdev-run t1` to check.', true)), []);
+  assert.deepEqual(codes(check('Run `xdev-run t1` to check.')), [], 'a host that does not say keeps the old reading');
+  assert.deepEqual(codes(check('Run `npm test`.', false)), [], 'other commands are not affected');
+});
+
+test('check 7 (xdev-run): the host reads filterTestOutput into the facts of every repository', () => {
+  const source = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'src', 'squad-settings.ts'), 'utf8');
+  assert.match(source, /filterOutput: squadSetting<boolean>\('filterTestOutput', false\) === true/);
+});
+
 test('"*" as allowed commands silences command-not-allowed; Review and unknown allowed commands are not read', () => {
   const brief = 'Run `docker compose up`.';
   assert.deepEqual(preflight({ tasks: [{ role: 'Implement', repo: '.', brief }], repos: { '.': repo({ allowed: ['*'] }) } }), []);

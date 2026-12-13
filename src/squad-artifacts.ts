@@ -43,7 +43,7 @@ export interface ArtifactInput {
 }
 
 /** A digest Squad made: its author and the reserved name both. A user's artifact that happens to be named `Digest: …` is not one. */
-const isDigest = (artifact: Pick<SquadArtifact, 'name' | 'author'>): boolean => artifact.author === digestAuthor && isDigestName(artifact.name);
+export const isDigest =(artifact: Pick<SquadArtifact, 'name' | 'author'>): boolean => artifact.author === digestAuthor && isDigestName(artifact.name);
 
 function nameOf(input: unknown): string {
   const name = typeof input === 'string' ? input.replace(/\s+/g, ' ').trim() : '';
@@ -159,6 +159,8 @@ export class SquadArtifacts {
     const by = author.replace(/\s+/g, ' ').trim().slice(0, 60) || 'Unknown';
     const artifact = await this.update(async artifacts => {
       const existing = artifacts.find(item => item.name.toLowerCase() === name.toLowerCase());
+      // Never replace someone's artifact: a digest of the same name is skipped, and the prompt keeps its digest.
+      if (existing && finished && existing.author !== digestAuthor) throw new Error(`“${existing.name}” is not a digest made by Squad (another author saved it), so it is left as it is.`);
       if (!existing && finished) {
         const digests = artifacts.filter(isDigest);
         if (digests.length >= digestLimit) {

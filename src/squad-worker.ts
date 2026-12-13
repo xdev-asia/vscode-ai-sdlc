@@ -554,7 +554,7 @@ export function launch(
   if (platform !== 'win32' || !/\.(?:cmd|bat)$/i.test(executable)) return { command: executable, args: [...args] };
   const unsafe = [executable, ...args].find(value => cmdRefuses.test(value));
   if (unsafe !== undefined) {
-    throw new Error(`${product.name} is installed as a .cmd script, and Windows cannot pass this value to it safely: ${unsafe.slice(0, 80)}. `
+    throw new Error(`${product.name} is installed as a .cmd script or a .bat script, and Windows cannot pass this value to it safely: ${unsafe.slice(0, 80)}. `
       + `Set ${product.setting} to the .exe instead.`);
   }
   // Without "call", cmd.exe drops the first and the last quote of the line when the script's path is quoted,
