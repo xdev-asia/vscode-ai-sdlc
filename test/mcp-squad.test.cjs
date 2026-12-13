@@ -2056,7 +2056,15 @@ test('a step and a run carry their token counts and cache hit rate, and one from
   assert.equal(second.run.tokens, 43_912 + 500, 'the sum covers both steps');
   const listed = (await call('squad_status')).runs[0];
   assert.deepEqual([listed.usage, listed.usageByAccount], [second.run.usage, second.run.usageByAccount], 'xdev_squad_status has them through the brief run view');
-  assert.equal('usage' in listed.steps[0], false, 'the brief step view carries the sum only');
+  assert.deepEqual(listed.steps[0].usage, counts, 'xdev_squad_status carries the step usage as xdev_squad_run does');
+  assert.equal('usage' in listed.steps[1], false);
+  assert.equal(listed.steps[0].tokens, undefined, 'the brief step view has no sum');
+
+  // An AI review adds its counts to the run (squad-run.ts, the gate); the run's rate is of all of run.usage, which the Squad view reads too.
+  await chat.write(saved => { saved.runs[0].usage = { ...saved.runs[0].usage, input: saved.runs[0].usage.input + 1_000 }; });
+  const withGate = (await call('squad_run', { runId: run.id })).usage;
+  assert.deepEqual([withGate.input, withGate.cacheHitRate, withGate.stepsWithCounts, withGate.steps], [1_012, 0.9088, 1, 2]);
+  await chat.write(saved => { saved.runs[0].usage = { ...saved.runs[0].usage, input: saved.runs[0].usage.input - 1_000 }; });
 
   // A run from before this was kept: no key at all, only the tokens it had.
   await chat.write(saved => {

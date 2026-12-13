@@ -139,6 +139,7 @@
       return line;
     }));
     $('#usage-accounts').hidden = !accounts.length;
+    $('#usage-accounts-note').hidden = !accounts.length;
 
     rows('accounts', overview.accounts, account => [
       cell([element('strong', '', account.name), element('span', 'subtle', ` ${account.provider}${account.tags?.length ? ` · ${account.tags.map(tag => `#${tag}`).join(' ')}` : ''}`)]),

@@ -22,7 +22,9 @@ test('counts are read back only when all four are non-negative numbers', () => {
   assert.deepEqual(readCounts(counts), counts);
   assert.equal(readCounts({ ...counts, input: -1 }), undefined);
   assert.equal(readCounts({ ...counts, output: '9' }), undefined);
-  assert.equal(readCounts({ input: 1 }), undefined);
+  assert.deepEqual(readCounts({ output: 7 }), { input: 0, cacheCreation: 0, cacheRead: 0, output: 7 }, 'a missing key is 0, as tokenUsage reads a partial usage');
+  assert.equal(readCounts({}), undefined);
+  assert.equal(readCounts({ output: 7, input: -1 }), undefined);
   assert.equal(readCounts('none'), undefined);
   assert.equal(readCounts(undefined), undefined);
 });

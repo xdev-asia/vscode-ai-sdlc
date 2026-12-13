@@ -39,12 +39,14 @@ ${item.entry}`, item);
       // The commit message the Implement worker wrote; finishing the run commits with it and xdevAi.squad.commitTrailers.
       commitMessage: step.commitMessage,
       files: step.files?.slice(0, 80), review: step.gate && { verdict: step.gate.verdict, reason: step.gate.reason, by: step.gate.by },
-      costUsd: step.costUsd, tokens: step.tokens, seconds: step.ms === undefined ? undefined : Math.round(step.ms / 1_000), attempts: step.attempts,
-      // The tokens by kind of the attempt that finished the step; a step from before, and Codex, have none.
-      ...(step.usage ? { usage: withRate(step.usage) } : {})
-    })
+      costUsd: step.costUsd, tokens: step.tokens, seconds: step.ms === undefined ? undefined : Math.round(step.ms / 1_000), attempts: step.attempts
+    }),
+    // The tokens by kind, added up over the step's runs, without an attempt that stopped at a usage limit; in the brief view too,
+    // so xdev_squad_status has it. A step from before, and Codex, have none.
+    ...(step.usage ? { usage: withRate(step.usage) } : {})
   });
-  // The run's counts by kind and by account: only what had counts, so "stepsWithCounts" of "steps" says how much of `tokens` they cover.
+  // The run's counts by kind and by account: the steps that had counts and the AI review (run.usage, as the Squad view reads it), so
+  // "stepsWithCounts" of "steps" (steps only) says how much of `tokens` they cover.
   const usageView = (record: RunRecord) => {
     const { stepsWithCounts, steps } = sumCounts(record.steps);
     return {

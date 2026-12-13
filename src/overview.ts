@@ -4,7 +4,7 @@ import type { HolderState } from './git-bash-holder';
 import type { McpPanelState } from './mcp-control';
 import { shownCheck, type RunCheck } from './run-check';
 import type { RunRecord } from './squad-chat';
-import { addCounts, cacheHitRate, type TokenCounts } from './squad-tokens';
+import { addCounts, rateField, type TokenCounts } from './squad-tokens';
 import { terminalProfileId, terminalProviders, type TerminalProfile } from './terminal-profiles';
 import type { OpenTerminalInfo } from './terminal-restore';
 import type { TeamMemberSummary } from './team-board';
@@ -117,7 +117,10 @@ function clip(text: string, limit: number): string {
 const iso = (time: number | undefined) => time ? new Date(time).toISOString() : undefined;
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
-/** Tokens by kind for each account, from the kept runs and from Lead's turns kept in the chat; accounts without counts are left out. */
+/**
+ * Tokens by kind for each account, from the kept runs and from the Lead turns still in the chat (the chat keeps only
+ * recent entries, so the Lead part is "recent Lead turns"); accounts without counts are left out.
+ */
 function usageByAccount(source: OverviewSource, names: Map<string, TerminalProfile>): Overview['usage']['accounts'] {
   const sums = new Map<string, TokenCounts>();
   for (const run of source.runs) {
@@ -127,8 +130,7 @@ function usageByAccount(source: OverviewSource, names: Map<string, TerminalProfi
     if (entry.usage && entry.accountId) sums.set(entry.accountId, addCounts(sums.get(entry.accountId), entry.usage));
   }
   return [...sums].map(([id, counts]) => {
-    const rate = cacheHitRate(counts);
-    return { id, name: names.get(id)?.name ?? 'Removed account', counts, ...(rate === undefined ? {} : { cacheHitRate: Number(rate.toFixed(4)) }) };
+    return { id, name: names.get(id)?.name ?? 'Removed account', counts, ...rateField(counts) };
   }).sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -203,7 +205,7 @@ export function overviewData(source: OverviewSource): Overview {
     costUsd: Number(usedCost.toFixed(4)), tokens: usedTokens, steps: used.reduce((sum, group) => sum + group.steps, 0),
     groups: used.sort((a, b) => weight(b) - weight(a) || b.minutes - a.minutes).map(group => ({
       ...group, costUsd: Number(group.costUsd.toFixed(4)), minutes: Number(group.minutes.toFixed(1)), share: whole > 0 ? Math.round(weight(group) / whole * 100) : 0,
-      ...(group.counts && cacheHitRate(group.counts) !== undefined ? { cacheHitRate: Number(cacheHitRate(group.counts)!.toFixed(4)) } : {})
+      ...(group.counts ? rateField(group.counts) : {})
     })),
     accounts: usageByAccount(source, names)
   };
@@ -302,7 +304,8 @@ export function overviewPage({ cspSource, nonce, script, style }: { cspSource: s
       <p id="plan-text" class="subtle" hidden></p>`)}${section('runs', 'Squad runs', button('xdevAi.squad.board', 'Open board') + button('xdevAi.squad.open', 'Open Squad'),
     table('runs', ['Run', 'State', 'Step', 'Branch', 'Cost']))}${section('usage', 'Where usage went', button('xdevAi.squad.project', 'Project settings'), `
       <p id="usage-text" class="subtle"></p>${table('usage', ['Role', 'Model', 'Effort', 'Steps', 'Tokens', 'Cache', 'Cost', 'Time', 'Share'])}
-      <ul id="usage-accounts" class="subtle" aria-label="Tokens by account" hidden></ul>`)}${section('accounts', 'Terminal accounts',
+      <p id="usage-accounts-note" class="subtle" hidden>By account: kept runs, steps and AI review, and recent Lead turns.</p>
+      <ul id="usage-accounts" class="subtle" aria-label="Tokens by account: kept runs and recent Lead turns" hidden></ul>`)}${section('accounts', 'Terminal accounts',
     button('xdevAi.checkAccountHealth', 'Check health') + button('xdevAi.addAiAccount', 'Add account'), table('accounts', ['Account', 'Plan', '5h', 'Week', 'State', '']))}${section('terminals', 'AI terminals',
     button('reopenTerminals', 'Reopen closed'), table('terminals', ['Account', 'Folder', 'Mode', 'State', '']))}${section('roles', 'Roles and library',
     button('xdevAi.squad.memory', 'Memory') + button('xdevAi.squad.customizations', 'Skills and tools') + button('xdevAi.squad.project', 'Project settings'), `

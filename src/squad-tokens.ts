@@ -33,17 +33,23 @@ export function cacheHitRate(counts: TokenCounts): number | undefined {
   return read > 0 ? counts.cacheRead / read : undefined;
 }
 
-/** Counts from a stored or received value; `undefined` unless all four are non-negative numbers. */
+/**
+ * Counts from a stored or received value. A key that is missing is 0 (a usage with only `output_tokens` is counts of
+ * 0, 0, 0 and n, as `tokenUsage` reads it); `undefined` when no key is there or one is not a non-negative number.
+ */
 export function readCounts(value: unknown): TokenCounts | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const record = value as Record<string, unknown>;
   const counts = { ...noCounts };
+  let found = false;
   for (const key of keys) {
     const count = record[key];
+    if (count === undefined) continue;
     if (typeof count !== 'number' || !Number.isFinite(count) || count < 0) return undefined;
     counts[key] = Math.round(count);
+    found = true;
   }
-  return counts;
+  return found ? counts : undefined;
 }
 
 /** Adds the counts of one step or gate to a run, and to the account that ran it. Nothing is added without counts. */
@@ -55,8 +61,13 @@ export function addRunUsage(run: { usage?: TokenCounts; usageByAccount?: Record<
 
 /** The counts and their cache hit rate, as the MCP views and the overview report them; the rate is left out when nothing was read. */
 export function withRate(counts: TokenCounts): TokenCounts & { cacheHitRate?: number } {
+  return { ...counts, ...rateField(counts) };
+}
+
+/** `{ cacheHitRate }` rounded to 4 digits, or nothing when nothing was read: the one place a reported rate is rounded. */
+export function rateField(counts: TokenCounts): { cacheHitRate?: number } {
   const rate = cacheHitRate(counts);
-  return { ...counts, ...(rate === undefined ? {} : { cacheHitRate: Number(rate.toFixed(4)) }) };
+  return rate === undefined ? {} : { cacheHitRate: Number(rate.toFixed(4)) };
 }
 
 /** A rate as a whole percent, 87 for 0.87. */

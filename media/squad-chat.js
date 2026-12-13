@@ -345,16 +345,16 @@ function mountSquadChat(vscode, roles) {
   function countsTitle(usage) {
     return `Input ${usage.input} · cache write ${usage.cacheCreation} · cache read ${usage.cacheRead} · output ${usage.output}`;
   }
-  // The counts of the steps of a run that have them; "of 2 of 3 steps" when only some of the steps that used tokens do.
+  // A run's rate is of `run.usage`, the same counts xdev_squad_run reports: the steps that have counts and the AI review.
+  // "of 2 of 3 steps" when only some of the steps that used tokens have counts.
   function runCached(run) {
     const used = run.steps.filter(step => step.usage || step.tokens > 0);
     const counted = used.filter(step => step.usage);
-    const sum = counted.reduce((total, step) => ({
-      input: total.input + step.usage.input, cacheCreation: total.cacheCreation + step.usage.cacheCreation,
-      cacheRead: total.cacheRead + step.usage.cacheRead, output: total.output + step.usage.output
-    }), { input: 0, cacheCreation: 0, cacheRead: 0, output: 0 });
-    const share = cachedShare(counted.length ? sum : undefined);
-    return { text: share && counted.length < used.length ? `${share} of ${counted.length} of ${used.length} steps` : share, title: counted.length ? countsTitle(sum) : '' };
+    const share = cachedShare(run.usage);
+    return {
+      text: share && counted.length < used.length ? `${share} of ${counted.length} of ${used.length} steps` : share,
+      title: run.usage ? `${countsTitle(run.usage)} (steps and AI review)` : ''
+    };
   }
 
   const feedbackDrafts = new Map();
@@ -538,8 +538,8 @@ function mountSquadChat(vscode, roles) {
         ].filter(Boolean);
         const summary = element('span', facts.join(' · '));
         // The four counts of the attempt that finished the step; Codex reports a total and no split.
-        // After a takeover the attempt that hit the usage limit is not counted, so the counts are the last attempt's.
-        if (step.usage) summary.title = countsTitle(step.usage) + (step.tookOver?.length ? ' (last attempt)' : '');
+        // The counts add up over the step's runs; an attempt that stopped at a usage limit before a takeover is not in them.
+        if (step.usage) summary.title = countsTitle(step.usage) + (step.tookOver?.length ? ' (not counting the attempt that hit a usage limit)' : '');
         else if (step.tokens > 0 && isCodex(step)) summary.title = 'No split reported';
         row.append(summary);
         // The step's account is the one that finished it; these stopped at their usage limit before.

@@ -121,6 +121,9 @@ test('worker output is parsed from the structured result', () => {
   assert.equal(negative.usedTokens, 3_912, 'the sum keeps its old way of reading');
   assert.equal('usage' in parseWorkerOutput(result({ structured_output: done, usage: 'none' })), false);
   assert.equal('usage' in parseWorkerOutput(result({ structured_output: done })), false);
+  // A usage with only some keys has 0 for the others; readCounts reads such a value the same way.
+  const partial = parseWorkerOutput(result({ structured_output: done, usage: { output_tokens: 7 } }));
+  assert.deepEqual([partial.usage, partial.usedTokens], [{ input: 0, cacheCreation: 0, cacheRead: 0, output: 7 }, 7]);
 });
 
 function fakeSpawn(behave) {
