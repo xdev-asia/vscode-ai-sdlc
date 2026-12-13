@@ -250,6 +250,7 @@ test('check 6: runClaude makes logs/, writes the rules file and both shims, and 
     seen = {
       logs, folder, logsExist: existsSync(logs) && statSync(logs).isDirectory(),
       rules: existsSync(join(folder, 'xdev-run.json')) ? JSON.parse(readFileSync(join(folder, 'xdev-run.json'), 'utf8')) : undefined,
+      rulesMode: existsSync(join(folder, 'xdev-run.json')) ? statSync(join(folder, 'xdev-run.json')).mode & 0o777 : undefined,
       shim: existsSync(shimFile) ? readFileSync(shimFile, 'utf8') : undefined, cmd: existsSync(`${shimFile}.cmd`),
       path: Object.entries(call.options.env).find(([key]) => key.toUpperCase() === 'PATH')[1], allowed: call.args[call.args.indexOf('--allowedTools') + 1]
     };
@@ -269,7 +270,8 @@ test('check 6: runClaude makes logs/, writes the rules file and both shims, and 
   assert.equal(seen.cmd, true, 'the .cmd shim is written');
   assert.ok(seen.path.startsWith(seen.folder), 'the run folder is first on PATH');
   assert.ok(seen.allowed.split(',').includes('Bash(xdev-run:*)'));
-  if (process.platform !== 'win32') assert.equal(statSync(join(seen.folder, 'xdev-run.json')).mode & 0o777, 0o600);
+  // Read while the CLI runs: the run folder is removed when the run ends.
+  if (process.platform !== 'win32') assert.equal(seen.rulesMode, 0o600);
   assert.equal(existsSync(seen.folder), false, 'removed after the run');
 
   let off;
