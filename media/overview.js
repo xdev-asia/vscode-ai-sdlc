@@ -117,6 +117,8 @@
 
     const usage = overview.usage;
     const amount = tokens => tokens >= 1_000_000 ? `${(tokens / 1_000_000).toFixed(1)}M` : tokens >= 1_000 ? `${Math.round(tokens / 1_000)}k` : String(tokens);
+    // The share of what was read that came from the prompt cache; "of 2 of 3 steps" when only some steps reported counts.
+    const cached = (rate, withCounts, steps) => rate === undefined ? '' : `${Math.round(rate * 100)}%${withCounts < steps ? ` of ${withCounts} of ${steps} steps` : ''}`;
     const top = usage.groups[0];
     $('#usage-text').textContent = !usage.groups.length ? ''
       : `${usage.steps} step${usage.steps === 1 ? '' : 's'} ran in the kept runs${usage.costUsd ? ` for $${usage.costUsd.toFixed(2)}` : usage.tokens ? ` and used ${amount(usage.tokens)} tokens` : ''}.`
@@ -124,9 +126,19 @@
     rows('usage', usage.groups, group => [
       cell(group.role), cell(group.model, group.model === 'default' ? 'subtle' : 'mono'), cell(group.effort, group.effort === 'default' ? 'subtle' : ''),
       cell(group.attempts > group.steps ? `${group.steps} (${group.attempts} tries)` : String(group.steps), 'number'),
-      cell(group.tokens ? amount(group.tokens) : '', 'number'), cell(group.costUsd ? `$${group.costUsd.toFixed(2)}` : '', 'number'),
+      cell(group.tokens ? amount(group.tokens) : '', 'number'), cell(cached(group.cacheHitRate, group.stepsWithCounts, group.steps), 'number'),
+      cell(group.costUsd ? `$${group.costUsd.toFixed(2)}` : '', 'number'),
       cell(group.minutes ? `${group.minutes} min` : '', 'number'), cell(`${group.share}%`, 'number')
     ], 'No step has run yet. Once steps run, this shows which role, model, and effort used the most.');
+    // One line per account: what it read, from the cache and new, and wrote, with the share read from the cache.
+    const accounts = usage.accounts ?? [];
+    $('#usage-accounts').replaceChildren(...accounts.map(account => {
+      const counts = account.counts;
+      const line = element('li', '', `${account.name}: ${amount(counts.input + counts.cacheCreation + counts.cacheRead)} read (${amount(counts.cacheRead)} from the cache), ${amount(counts.output)} written${account.cacheHitRate === undefined ? '' : `, ${Math.round(account.cacheHitRate * 100)}% cached`}`);
+      line.title = `Input ${counts.input} · cache write ${counts.cacheCreation} · cache read ${counts.cacheRead} · output ${counts.output}`;
+      return line;
+    }));
+    $('#usage-accounts').hidden = !accounts.length;
 
     rows('accounts', overview.accounts, account => [
       cell([element('strong', '', account.name), element('span', 'subtle', ` ${account.provider}${account.tags?.length ? ` · ${account.tags.map(tag => `#${tag}`).join(' ')}` : ''}`)]),

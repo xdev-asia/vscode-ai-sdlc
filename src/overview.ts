@@ -4,6 +4,7 @@ import type { HolderState } from './git-bash-holder';
 import type { McpPanelState } from './mcp-control';
 import { shownCheck, type RunCheck } from './run-check';
 import type { RunRecord } from './squad-chat';
+import { addCounts, cacheHitRate, type TokenCounts } from './squad-tokens';
 import { terminalProfileId, terminalProviders, type TerminalProfile } from './terminal-profiles';
 import type { OpenTerminalInfo } from './terminal-restore';
 import type { TeamMemberSummary } from './team-board';
@@ -18,6 +19,8 @@ export interface OverviewSource {
   apiProfiles: { name: string; provider: string; model: string; active: boolean }[];
   terminals: OpenTerminalInfo[];
   runs: RunRecord[];
+  /** The chat entries, for the token counts of Lead's turns, which belong to no run. */
+  chatEntries?: { usage?: TokenCounts; accountId?: string }[];
   /** Runs with a step working now. */
   busyRuns: string[];
   /** The index of a run's current step. */
@@ -71,11 +74,20 @@ export interface Overview {
   }[];
   /**
    * Where the usage of the kept runs went: the steps that ran, grouped by role, model, and effort, the most
-   * expensive group first. "default" is the CLI's own model or effort. Lead's planning is not a step and is left out.
+   * expensive group first. "default" is the CLI's own model or effort. Lead's planning is not a step and is left out of
+   * the groups; it is in `accounts`.
+   *
+   * A group's `counts` (tokens by kind) and `cacheHitRate` cover the steps that had counts: `stepsWithCounts` of `steps`.
+   * A group where none had counts has neither, and nothing is estimated from `tokens`.
    */
   usage: {
     costUsd: number; tokens: number; steps: number;
-    groups: { role: string; model: string; effort: string; steps: number; attempts: number; costUsd: number; tokens: number; minutes: number; share: number }[];
+    groups: {
+      role: string; model: string; effort: string; steps: number; attempts: number; costUsd: number; tokens: number; minutes: number; share: number;
+      stepsWithCounts: number; counts?: TokenCounts; cacheHitRate?: number;
+    }[];
+    /** Tokens by kind for each account: the kept runs' steps and gates, and Lead's turns. Only accounts that have counts. */
+    accounts: { id: string; name: string; counts: TokenCounts; cacheHitRate?: number }[];
   };
   library: OverviewSource['library'];
   mcp: { running: boolean; url?: string; accountControl: string; squadControl: string; confirmIn: string; autoStart: boolean; tools: number } | null;
@@ -104,6 +116,21 @@ function clip(text: string, limit: number): string {
 
 const iso = (time: number | undefined) => time ? new Date(time).toISOString() : undefined;
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+
+/** Tokens by kind for each account, from the kept runs and from Lead's turns kept in the chat; accounts without counts are left out. */
+function usageByAccount(source: OverviewSource, names: Map<string, TerminalProfile>): Overview['usage']['accounts'] {
+  const sums = new Map<string, TokenCounts>();
+  for (const run of source.runs) {
+    for (const [id, counts] of Object.entries(run.usageByAccount ?? {})) sums.set(id, addCounts(sums.get(id), counts));
+  }
+  for (const entry of source.chatEntries ?? []) {
+    if (entry.usage && entry.accountId) sums.set(entry.accountId, addCounts(sums.get(entry.accountId), entry.usage));
+  }
+  return [...sums].map(([id, counts]) => {
+    const rate = cacheHitRate(counts);
+    return { id, name: names.get(id)?.name ?? 'Removed account', counts, ...(rate === undefined ? {} : { cacheHitRate: Number(rate.toFixed(4)) }) };
+  }).sort((a, b) => a.name.localeCompare(b.name));
+}
 
 /** One picture of the project in this window: accounts and quota, AI terminals, the workflow, runs, MCP, and recent changes. */
 export function overviewData(source: OverviewSource): Overview {
@@ -153,8 +180,12 @@ export function overviewData(source: OverviewSource): Overview {
       const model = step.model ?? source.roleModels?.[step.role] ?? 'default';
       const effort = step.effort ?? source.roleEfforts?.[step.role] ?? 'default';
       const key = `${step.role}\n${model}\n${effort}`;
-      const group = groups.get(key) ?? { role: step.role, model, effort, steps: 0, attempts: 0, costUsd: 0, tokens: 0, minutes: 0, share: 0 };
+      const group = groups.get(key) ?? { role: step.role, model, effort, steps: 0, attempts: 0, costUsd: 0, tokens: 0, minutes: 0, share: 0, stepsWithCounts: 0 };
       group.steps++;
+      if (step.usage) {
+        group.stepsWithCounts++;
+        group.counts = addCounts(group.counts, step.usage);
+      }
       group.attempts += step.attempts ?? 1;
       group.costUsd += step.costUsd ?? 0;
       group.tokens += step.tokens ?? 0;
@@ -171,8 +202,10 @@ export function overviewData(source: OverviewSource): Overview {
   const usage: Overview['usage'] = {
     costUsd: Number(usedCost.toFixed(4)), tokens: usedTokens, steps: used.reduce((sum, group) => sum + group.steps, 0),
     groups: used.sort((a, b) => weight(b) - weight(a) || b.minutes - a.minutes).map(group => ({
-      ...group, costUsd: Number(group.costUsd.toFixed(4)), minutes: Number(group.minutes.toFixed(1)), share: whole > 0 ? Math.round(weight(group) / whole * 100) : 0
-    }))
+      ...group, costUsd: Number(group.costUsd.toFixed(4)), minutes: Number(group.minutes.toFixed(1)), share: whole > 0 ? Math.round(weight(group) / whole * 100) : 0,
+      ...(group.counts && cacheHitRate(group.counts) !== undefined ? { cacheHitRate: Number(cacheHitRate(group.counts)!.toFixed(4)) } : {})
+    })),
+    accounts: usageByAccount(source, names)
   };
 
   const stage = workflowStage(source.workflow);
@@ -268,7 +301,8 @@ export function overviewPage({ cspSource, nonce, script, style }: { cspSource: s
       <ol id="workflow-stages" class="stages"></ol>
       <p id="plan-text" class="subtle" hidden></p>`)}${section('runs', 'Squad runs', button('xdevAi.squad.board', 'Open board') + button('xdevAi.squad.open', 'Open Squad'),
     table('runs', ['Run', 'State', 'Step', 'Branch', 'Cost']))}${section('usage', 'Where usage went', button('xdevAi.squad.project', 'Project settings'), `
-      <p id="usage-text" class="subtle"></p>${table('usage', ['Role', 'Model', 'Effort', 'Steps', 'Tokens', 'Cost', 'Time', 'Share'])}`)}${section('accounts', 'Terminal accounts',
+      <p id="usage-text" class="subtle"></p>${table('usage', ['Role', 'Model', 'Effort', 'Steps', 'Tokens', 'Cache', 'Cost', 'Time', 'Share'])}
+      <ul id="usage-accounts" class="subtle" aria-label="Tokens by account" hidden></ul>`)}${section('accounts', 'Terminal accounts',
     button('xdevAi.checkAccountHealth', 'Check health') + button('xdevAi.addAiAccount', 'Add account'), table('accounts', ['Account', 'Plan', '5h', 'Week', 'State', '']))}${section('terminals', 'AI terminals',
     button('reopenTerminals', 'Reopen closed'), table('terminals', ['Account', 'Folder', 'Mode', 'State', '']))}${section('roles', 'Roles and library',
     button('xdevAi.squad.memory', 'Memory') + button('xdevAi.squad.customizations', 'Skills and tools') + button('xdevAi.squad.project', 'Project settings'), `

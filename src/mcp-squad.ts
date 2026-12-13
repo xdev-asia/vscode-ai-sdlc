@@ -10,6 +10,7 @@ import { clip, declinedByUser, iso, maxWaitSeconds, sharedTextNote, tool, type M
 import type { McpTool } from './mcp-transport';
 import { runCheckState } from './run-check';
 import { artifactNameLimit, type SquadArtifact } from './squad-artifacts';
+import { sumCounts, withRate } from './squad-tokens';
 import { workerCli, type LiveActivity, type DeliveryPlan, type RunRecord, type RunStep, type SquadChatEntry, type SquadLeftover, type SquadStorage } from './squad-chat';
 import type { DroppedCommand } from './squad-worker';
 
@@ -38,12 +39,22 @@ ${item.entry}`, item);
       // The commit message the Implement worker wrote; finishing the run commits with it and xdevAi.squad.commitTrailers.
       commitMessage: step.commitMessage,
       files: step.files?.slice(0, 80), review: step.gate && { verdict: step.gate.verdict, reason: step.gate.reason, by: step.gate.by },
-      costUsd: step.costUsd, tokens: step.tokens, seconds: step.ms === undefined ? undefined : Math.round(step.ms / 1_000), attempts: step.attempts
+      costUsd: step.costUsd, tokens: step.tokens, seconds: step.ms === undefined ? undefined : Math.round(step.ms / 1_000), attempts: step.attempts,
+      // The tokens by kind of the attempt that finished the step; a step from before, and Codex, have none.
+      ...(step.usage ? { usage: withRate(step.usage) } : {})
     })
   });
+  // The run's counts by kind and by account: only what had counts, so "stepsWithCounts" of "steps" says how much of `tokens` they cover.
+  const usageView = (record: RunRecord) => {
+    const { stepsWithCounts, steps } = sumCounts(record.steps);
+    return {
+      ...(record.usage ? { usage: { ...withRate(record.usage), stepsWithCounts, steps } } : {}),
+      ...(record.usageByAccount ? { usageByAccount: Object.fromEntries(Object.entries(record.usageByAccount).map(([account, counts]) => [account, withRate(counts)])) } : {})
+    };
+  };
   const runView = (record: RunRecord, brief = false) => ({
     id: record.id, request: clip(record.prompt, brief ? 200 : 500), status: record.status, approver: record.approver,
-    startedAt: iso(record.time), costUsd: Number(record.costUsd.toFixed(4)), tokens: record.tokens,
+    startedAt: iso(record.time), costUsd: Number(record.costUsd.toFixed(4)), tokens: record.tokens, ...usageView(record),
     currentStep: record.status === 'active' ? squad.currentStep(record) : null,
     // Runs of one parallel plan share a batch; finished ones can be combined with xdev_squad_combine.
     batch: record.batch, combinedInto: record.combinedInto,
