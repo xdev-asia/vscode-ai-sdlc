@@ -16,6 +16,7 @@ import {
   cannotClose, cmdRefuses, limitReached, parseGateOutput, parseWorkerOutput, sameFolder, shellProblem, shellStuck, summaryLimit, withTrailers, type DroppedCommand, type WorkerRequest,
   type WorkerResult
 } from './squad-worker';
+import { addCounts, addRunUsage } from './squad-tokens';
 import { terminalProfileId, terminalProviders, type TerminalProfile } from './terminal-profiles';
 import type { VerifyCheck } from './workflow';
 import type { SquadChat } from './squad-chat';
@@ -813,6 +814,8 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
         const before = result.sessionId ? Math.max(0, ...saved.sessions.filter(session => session.sessionId === result.sessionId).map(session => session.tokens ?? 0)) : 0;
         const tokens = result.usedTokens ?? tokensUsed(result.tokens, before);
         if (tokens) saved.tokens = (saved.tokens ?? 0) + tokens;
+        // Only the attempt that finished the step reaches here, so the counts are its own and the account is the one that finished it.
+        addRunUsage(saved, worker.id, result.usage);
         if (result.sessionId) {
           saved.sessions.push({
             role: step.role, profileId: worker.id, profile: worker.name, sessionId: result.sessionId, repo: tree.target, step: index,
@@ -828,7 +831,8 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
           ...(step.role === 'Implement' && result.commitMessage ? { commitMessage: result.commitMessage } : {}),
           costUsd: (current.costUsd ?? 0) + result.costUsd, problems: (current.problems ?? 0) + problems,
           ...(crashed ? { shellCrashed: (current.shellCrashed ?? 0) + crashed } : {}),
-          ...(tokens ? { tokens: (current.tokens ?? 0) + tokens } : {})
+          ...(tokens ? { tokens: (current.tokens ?? 0) + tokens } : {}),
+          ...(result.usage ? { usage: addCounts(current.usage, result.usage) } : {})
         });
         state.entries.push({ ...chat.reply(step.role, worker, reported, result.costUsd, tokens), run: id });
         if (resolved) {
@@ -912,6 +916,7 @@ export async function gateStep(chat: SquadChat, id: string, index: number, run: 
         saved.costUsd += verdict.costUsd;
         const used = verdict.usedTokens ?? verdict.tokens;
         if (used) saved.tokens = (saved.tokens ?? 0) + used;
+        addRunUsage(saved, reviewer.id, verdict.usage);
       }, run);
     } else if (changes?.truncated) {
       // A text reviewer sees only what it is sent, so it cannot answer for the part that was cut.

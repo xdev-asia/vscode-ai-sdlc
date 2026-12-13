@@ -10,6 +10,7 @@ import { isRole, type Role } from './squad';
 import { repoName } from './run-check';
 import { preflight, type AccountFact, type PreflightFinding, type PreflightTask } from './squad-preflight';
 import { suggestRepository } from './squad-codegraph';
+import type { TokenCounts } from './squad-tokens';
 import { workerEffort, workerEfforts, workerModel } from './squad-worker';
 import { terminalProfileId, type TerminalProfile, type TerminalProvider } from './terminal-profiles';
 import { workflowStage } from './workflow';
@@ -253,13 +254,13 @@ export async function assignPool(chat: SquadChat, jobs: Job[], pool: TerminalPro
 
 export function recordPlan(
   chat: SquadChat, role: Role, agent: Agent, prompt: string, plan: ReturnType<typeof parsePlan>, fallback: string, run: ActiveRun, cost = 0,
-  planned: { repos?: string[]; code?: string; lead?: LeadSession; keepLead?: boolean; cursor?: number; tokens?: number } = {}
+  planned: { repos?: string[]; code?: string; lead?: LeadSession; keepLead?: boolean; cursor?: number; tokens?: number; usage?: TokenCounts } = {}
 ): Promise<void> {
   run.live = undefined;
   return chat.write(state => {
     if (planned.keepLead) state.lead = planned.lead;
     if (planned.cursor !== undefined) state.poolCursor = planned.cursor;
-    state.entries.push(chat.reply(role, agent, plan?.reply ?? fallback, cost, planned.tokens));
+    state.entries.push(chat.reply(role, agent, plan?.reply ?? fallback, cost, planned.tokens, planned.usage));
     if (plan?.jobs.length) {
       const repos = planned.repos;
       // Lead names a repository per task; otherwise suggest one from the task's own brief, then from the whole plan.

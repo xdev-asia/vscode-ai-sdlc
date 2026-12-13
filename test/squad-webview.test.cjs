@@ -511,6 +511,50 @@ test('a Codex task and step are named as Codex, without the terminal of Claude C
   assert.match(third.$('#run-list li.run > small').textContent, / · \$0\.20 · 1\.3M tokens$/);
   assert.match(third.$('#chat-mode').textContent, /switches account at a usage limit$/);
   assert.doesNotMatch(second.$('#chat-mode').textContent, /usage limit/);
+  assert.equal(rows[0].querySelector('span').title, 'No split reported', 'Codex gives a sum and no split');
+  assert.equal(rows[1].querySelector('span').title, '');
+});
+
+test('a step and a run show the share read from the prompt cache, with the four counts in the title', () => {
+  const counts = (input, cacheCreation, cacheRead, output) => ({ input, cacheCreation, cacheRead, output });
+  // The AI review of a step spent 1,000 new input tokens too: the run's counts (and so its rate) include it, as xdev_squad_run reports them.
+  const { withRate, addCounts } = require('../dist/squad-tokens.js');
+  const stepCounts = counts(12, 3_000, 40_000, 900);
+  const runCounts = addCounts(stepCounts, counts(1_000, 0, 0, 10));
+  const run = {
+    id: 'r1', prompt: 'Health endpoint', request: 'Health endpoint', time: 0, status: 'done', finished: 60_000, approver: 'human', costUsd: 0.5, tokens: 49_000, sessions: [],
+    usage: runCounts,
+    steps: [
+      { ...job('Implement'), status: 'done', ms: 20_000, attempts: 1, tokens: 43_912, usage: counts(12, 3_000, 40_000, 900) },
+      { ...job('Tests'), status: 'done', ms: 5_000, attempts: 1, tokens: 5_000 },
+      { ...job('Review'), status: 'pending' }
+    ],
+    trees: [{ target: '.', repo: '/w', path: '/t/a', branch: 'xdev/squad/r1', base: 'b' }]
+  };
+  const ui = mount();
+  ui.post(state({ runs: [run], busyRuns: [], working: [] }));
+  const rows = ui.$$('#run-list .step');
+  assert.match(rows[0].querySelector('span').textContent, / · 43\.9k tokens · 93% cached$/);
+  assert.equal(rows[0].querySelector('span').title, 'Input 12 · cache write 3000 · cache read 40000 · output 900');
+  const taken = mount();
+  taken.post(state({ runs: [{ ...run, steps: [{ ...run.steps[0], tookOver: ['alex'] }] }], busyRuns: [], working: [] }));
+  assert.equal(taken.$('#run-list .step span').title, 'Input 12 · cache write 3000 · cache read 40000 · output 900 (not counting the attempt that hit a usage limit)');
+  assert.doesNotMatch(rows[1].querySelector('span').textContent, /cached/, 'a step from before shows no share');
+  assert.doesNotMatch(rows[2].querySelector('span').textContent, /cached/);
+  // Only one of the two steps that used tokens has counts, and the line says so; the waiting step is not one of them.
+  const line = ui.$('#run-list li.run > small');
+  // One rule: the run's rate is of run.usage, steps and review, the number xdev_squad_run reports (91%), not the steps' alone (93%).
+  assert.equal(Math.round(withRate(run.usage).cacheHitRate * 100), 91);
+  assert.match(line.textContent, / · 49\.0k tokens · 91% cached of 1 of 2 steps$/);
+  assert.equal(line.title, 'Input 1012 · cache write 3000 · cache read 40000 · output 910 (steps and AI review)');
+
+  const whole = mount();
+  whole.post(state({ runs: [{ ...run, steps: [run.steps[0]] }], busyRuns: [], working: [] }));
+  assert.match(whole.$('#run-list li.run > small').textContent, / · 91% cached$/);
+  const none = mount();
+  none.post(state({ runs: [{ ...run, usage: undefined, steps: [run.steps[1]] }], busyRuns: [], working: [] }));
+  assert.doesNotMatch(none.$('#run-list li.run > small').textContent, /cached/);
+  assert.equal(none.$('#run-list li.run > small').title, '');
 });
 
 test('Project setup edits each setting in place and offers the GitLab preset', () => {

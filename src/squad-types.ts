@@ -7,6 +7,7 @@ import type { Role } from './squad';
 import type { DeployState } from './deploy-link';
 import { runCheckState } from './run-check';
 import type { AccountFact, PreflightFacts } from './squad-preflight';
+import type { TokenCounts } from './squad-tokens';
 import type { ActivityKind, WorkerEffort, WorkerRequest, WorkerSettings } from './squad-worker';
 import type { FileChange, PushResult, RunWorktree, Worktrees } from './squad-worktree';
 import { terminalProfileId, type TerminalProfile, type TerminalProvider } from './terminal-profiles';
@@ -31,6 +32,12 @@ export interface SquadChatEntry {
   profile?: string;
   to?: Role;
   run?: string;
+  /**
+   * The tokens of a Lead turn (or an answer to a question) by kind, and the account that ran it. Set only for turns that are
+   * not steps of a run: a step's tokens are on the run.
+   */
+  usage?: TokenCounts;
+  accountId?: string;
 }
 
 export type AgentKind = 'api' | 'claude';
@@ -174,6 +181,11 @@ export interface RunStep extends Job {
   costUsd?: number;
   /** Tokens used: input, with prompt-cache reads and writes, and output. */
   tokens?: number;
+  /**
+   * The same tokens by kind, for the attempt that finished the step (a failed takeover attempt is not counted, as for
+   * `costUsd`). Absent for a step saved before this was kept and for Codex, which reports no split.
+   */
+  usage?: TokenCounts;
   /** Accounts that reached their usage limit on this step, before the step's account took it over. */
   tookOver?: string[];
   /** Commands the allowed list blocked, over all attempts. */
@@ -264,6 +276,10 @@ export interface RunRecord {
   costUsd: number;
   /** Tokens used by the steps and the checks of the run. */
   tokens?: number;
+  /** The steps' and gates' tokens by kind; only what had counts, so it can be less than `tokens`. */
+  usage?: TokenCounts;
+  /** The same counts by the account that ran the step or the gate. */
+  usageByAccount?: Record<string, TokenCounts>;
   sessions: RunSession[];
   /**
    * The last time the quality-gate commands ran in the run's worktrees. `started` is when they began and `time` when
@@ -408,6 +424,8 @@ export interface LeadSession {
   context: string;
   /** Tokens the session had used after its last turn, for a CLI that reports them. */
   tokens?: number;
+  /** The counts of all the session's turns added up, for the turns that had them. */
+  usage?: TokenCounts;
 }
 
 /** A chat session that is not shown. */

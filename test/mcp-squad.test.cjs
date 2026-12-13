@@ -2033,3 +2033,60 @@ test('xdev_squad_verify returns the one failed check of commands that are not ag
   assert.deepEqual(audited.filter(entry => entry.action === 'services_left_running').map(entry => entry.details), [{ runId: id, repos: ['.'] }]);
   assert.doesNotMatch(JSON.stringify([chat.snapshot(), audited]), /hunter2/);
 });
+
+test('a step and a run carry their token counts and cache hit rate, and one from before carries neither key', { timeout: 20_000 }, async t => {
+  const xdevMcpTools = loadTools(t);
+  const usage = { input_tokens: 12, cache_creation_input_tokens: 3_000, cache_read_input_tokens: 40_000, output_tokens: 900 };
+  const { chat, accounts, profiles } = await squadWith(roleNames);
+  // Implement reports counts; Review reports only a session total, as Codex does.
+  chat.host.run = async request => report({ status: 'done', summary: `${request.role} finished`, files_changed: [], tests: '', memory: [] },
+    request.role === 'Implement' ? { usage } : { tokens: 500 });
+  const call = caller(xdevMcpTools(chat, accounts, { list: async () => profiles }, { level: () => 'off', squadLevel: () => 'run', confirm: async () => false }));
+  const { plan } = await call('squad_submit_plan', { request: 'Counts', summary: 'Two steps', tasks: [{ role: 'Implement', brief: 'Build' }, { role: 'Review', brief: 'Look' }] });
+  const { run } = await call('squad_approve_plan', { planId: plan.id, approver: 'human' });
+  await call('squad_run_step', { runId: run.id });
+  const second = await call('squad_run_step', { runId: run.id });
+
+  const counts = { input: 12, cacheCreation: 3_000, cacheRead: 40_000, output: 900, cacheHitRate: 0.93 };
+  assert.deepEqual(second.run.steps[0].usage, counts);
+  assert.equal('usage' in second.run.steps[1], false, 'a step with only a total has no split');
+  assert.equal(second.run.steps[1].tokens, 500);
+  assert.deepEqual(second.run.usage, { ...counts, stepsWithCounts: 1, steps: 2 });
+  assert.deepEqual(second.run.usageByAccount, { [idOf(1)]: counts });
+  assert.equal(second.run.tokens, 43_912 + 500, 'the sum covers both steps');
+  const listed = (await call('squad_status')).runs[0];
+  assert.deepEqual([listed.usage, listed.usageByAccount], [second.run.usage, second.run.usageByAccount], 'xdev_squad_status has them through the brief run view');
+  assert.deepEqual(listed.steps[0].usage, counts, 'xdev_squad_status carries the step usage as xdev_squad_run does');
+  assert.equal('usage' in listed.steps[1], false);
+  assert.equal(listed.steps[0].tokens, undefined, 'the brief step view has no sum');
+
+  // An AI review adds its counts to the run (squad-run.ts, the gate); the run's rate is of all of run.usage, which the Squad view reads too.
+  await chat.write(saved => { saved.runs[0].usage = { ...saved.runs[0].usage, input: saved.runs[0].usage.input + 1_000 }; });
+  const withGate = (await call('squad_run', { runId: run.id })).usage;
+  assert.deepEqual([withGate.input, withGate.cacheHitRate, withGate.stepsWithCounts, withGate.steps], [1_012, 0.9088, 1, 2]);
+  await chat.write(saved => { saved.runs[0].usage = { ...saved.runs[0].usage, input: saved.runs[0].usage.input - 1_000 }; });
+
+  // A run from before this was kept: no key at all, only the tokens it had.
+  await chat.write(saved => {
+    for (const record of saved.runs) {
+      delete record.usage;
+      delete record.usageByAccount;
+      for (const step of record.steps) delete step.usage;
+    }
+  });
+  const view = await call('squad_run', { runId: run.id });
+  assert.equal('usage' in view, false);
+  assert.equal('usageByAccount' in view, false);
+  assert.equal(view.steps.some(step => 'usage' in step), false);
+  assert.equal(view.tokens, 43_912 + 500);
+
+  // The saved state of before loads, and the overview draws it: the sum, no counts, no rate, no line for an account.
+  const snapshot = chat.snapshot();
+  const { overviewData } = require('../dist/overview.js');
+  const overview = overviewData({
+    quotaAlertPercent: 0, accounts: [], apiProfiles: [], terminals: [], runs: snapshot.runs, chatEntries: snapshot.entries, busyRuns: [], currentStep: () => 0,
+    roles: [], library: { memory: 0, skills: 0, artifacts: 0 }, audit: []
+  });
+  assert.deepEqual(overview.usage.groups.map(group => [group.role, group.tokens, group.counts, group.cacheHitRate, group.stepsWithCounts]), [['Implement', 43_912, undefined, undefined, 0], ['Review', 500, undefined, undefined, 0]]);
+  assert.deepEqual(overview.usage.accounts, []);
+});
