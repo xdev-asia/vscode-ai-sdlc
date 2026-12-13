@@ -15,7 +15,7 @@ const memento = () => {
 const report = output => JSON.stringify({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.1, num_turns: 2, structured_output: output, session_id: 's' });
 
 /** A Squad with a Claude Code account per role and a Codex one; `global` is xdevAi.squad.workerBudgetUsd, `cap` the task cap. */
-async function squadWith({ global = 1, cap } = {}) {
+async function squadWith({ global = 1, cap, pool } = {}) {
   const storage = memento();
   const secrets = new Map();
   const accounts = new Accounts({ get: async key => secrets.get(key), store: async (key, value) => secrets.set(key, value) });
@@ -29,7 +29,7 @@ async function squadWith({ global = 1, cap } = {}) {
   const host = {
     profiles: async () => profiles, executable: async () => '/bin/claude', folder: () => '/repo',
     settings: () => ({ model: 'sonnet', budgetUsd: global, allowedCommands: [], timeoutMs: 60_000 }),
-    ...(cap === undefined ? {} : { options: () => ({ taskBudgetMaxUsd: cap }) }),
+    ...(cap === undefined && !pool ? {} : { options: () => ({ ...(cap === undefined ? {} : { taskBudgetMaxUsd: cap }), ...(pool ? { accountPool: 'roundRobin', poolAccounts: pool } : {}) }) }),
     run: async request => {
       runs.push(request);
       return report({ status: 'done', summary: `${request.role} finished`, files_changed: [], tests: '', memory: [] });
@@ -120,4 +120,23 @@ test('the plan view and the preflight note show each task budget and the sum per
   const oldCall = tools(t, old);
   const saved = await submit(oldCall, [{ role: 'Implement', brief: 'a' }]);
   assert.deepEqual(saved.plan.tasks.map(task => task.budgetUsd ?? null), [null]);
+});
+
+test('with a mixed account pool a budget is checked against the account the task is given, not the first one of the pool', async t => {
+  const mixed = ['Implement account', 'Codex one'];
+  // Round robin: task 1 gets the Claude Code account and task 2 the Codex one.
+  const first = tools(t, await squadWith({ pool: mixed }));
+  const accepted = await submit(first, [{ role: 'Implement', brief: 'a', budgetUsd: 2 }, { role: 'Tests', brief: 'b' }]);
+  assert.deepEqual(accepted.plan.tasks.map(task => [task.account, task.budgetUsd ?? null]), [['Implement account', 2], ['Codex one', null]]);
+  t.mock.restoreAll();
+  const second = tools(t, await squadWith({ pool: mixed }));
+  await assert.rejects(submit(second, [{ role: 'Implement', brief: 'a' }, { role: 'Tests', brief: 'b', budgetUsd: 2 }]), /Task 2: .*Codex account.*no cost/);
+  t.mock.restoreAll();
+  // A pool of Codex accounts only refuses it too; a pool of Claude Code accounts only accepts it.
+  const codexOnly = tools(t, await squadWith({ pool: ['Codex one'] }));
+  await assert.rejects(submit(codexOnly, [{ role: 'Implement', brief: 'a', budgetUsd: 2 }]), /Task 1: .*Codex account/);
+  t.mock.restoreAll();
+  const claudeOnly = tools(t, await squadWith({ pool: ['Implement account', 'Review account'] }));
+  const done = await submit(claudeOnly, [{ role: 'Implement', brief: 'a', budgetUsd: 2 }, { role: 'Tests', brief: 'b', budgetUsd: 1 }]);
+  assert.deepEqual(done.plan.tasks.map(task => task.budgetUsd), [2, 1]);
 });

@@ -449,6 +449,58 @@ test('the workspace check without a plan asks for stage 1 only, for the accounts
   assert.deepEqual((await signedOut.chat.checkSetup()).findings.map(finding => [finding.level, finding.code]), [['stop', 'account'], ['note', 'no-verify']]);
 });
 
+test('secrets: the host\'s settings.env, a .env value and the CLI output never reach the findings, the card or the MCP views', async t => {
+  const { mkdir, mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
+  const { tmpdir } = require('node:os');
+  const { join } = require('node:path');
+  const { probeAccount } = require('../dist/account-usage.js');
+  const windows = process.platform === 'win32';
+  const secret = 's3cr3t-value';
+  const root = (await mkdtemp(join(tmpdir(), 'xdevsec'))).replace(/\\/g, '/');
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const profiles = roleNames.map((_, index) => ({ provider: 'claude', name: `Account ${index}`, configDir: `${root}/claude/0000000${index}-0000-0000-0000-000000000000` }));
+  for (const profile of profiles) await mkdir(profile.configDir, { recursive: true });
+  await writeFile(join(root, 'cli.cjs'), `${windows ? '' : `#!${process.execPath}\n`}
+const fs = require('node:fs'); const path = require('node:path');
+const dir = process.env.CLAUDE_CONFIG_DIR;
+fs.writeFileSync(path.join(dir, 'seen.json'), JSON.stringify(process.env));
+process.stderr.write('${secret} CLI-OUTPUT Your organization has disabled Claude subscription access for Claude Code');
+process.exitCode = 1;
+`, { mode: 0o700 });
+  const cli = join(root, windows ? 'cli.cmd' : 'cli');
+  if (windows) await writeFile(cli, `@echo off\r\n"${process.execPath}" "%~dp0cli.cjs" %*\r\n`);
+  else await writeFile(cli, await readFile(join(root, 'cli.cjs')), { mode: 0o700 });
+  const made = await setup({
+    profiles, facts: noVerify,
+    accountFacts: async list => Object.fromEntries(await Promise.all(list.map(async profile => [`claude:${profile.configDir.split('/').at(-1)}`, await probeAccount(profile, cli, new AbortController().signal, { call: true })])))
+  });
+  // The project's .env values and a service variable are in the settings a worker gets; the probe must not see them.
+  made.host.settings = () => ({ budgetUsd: 1, allowedCommands: ['npm test'], timeoutMs: 60_000, env: { API_SECRET: secret, DB_URL: `postgres://${secret}` } });
+  const submitTool = mcpTool(t, made, 'xdev_squad_submit_plan');
+  const status = mcpTool(t, made, 'xdev_squad_status');
+  const result = await submitTool({ request: 'Add a health endpoint', summary: 'One step', tasks: [{ role: 'Implement', brief: 'Do it', account: 'Account 1' }] });
+  const stops = result.preflight.filter(finding => finding.code === 'account');
+  assert.deepEqual(stops.map(finding => finding.level), ['stop']);
+  assert.equal(stops[0].text, 'The organization of account Account 1 has turned off Claude Code for it, so a task on Account 1 cannot start. Give the task another account, or disable Account 1.');
+  const views = JSON.stringify([result, (await status()).pendingPlan, made.chat.snapshot().plan, made.chat.pendingPlan()]);
+  assert.equal(views.includes(secret), false);
+  assert.equal(views.includes('CLI-OUTPUT'), false);
+  const seen = JSON.parse(await readFile(`${profiles[1].configDir}/seen.json`, 'utf8'));
+  assert.equal(JSON.stringify(seen).includes(secret), false, 'the CLI never saw the settings');
+  assert.equal(seen.API_SECRET, undefined);
+});
+
+test('in the workspace check one bad pool account is a warning that names it; a stop only when every candidate is bad', async () => {
+  const pool = { accountPool: 'roundRobin', poolAccounts: [] };
+  const one = await setup({ facts: noVerify, options: pool, accountFacts: async () => ({ [idOf(1)]: { state: 'signed-out' }, [idOf(2)]: { state: 'ok' } }) });
+  const found = (await one.chat.checkSetup()).findings.filter(finding => finding.code === 'account');
+  assert.deepEqual(found.map(finding => [finding.level, finding.task]), [['warn', undefined]]);
+  assert.match(found[0].text, /Account 1/);
+  const all = await setup({ facts: noVerify, options: pool, accountFacts: async list => Object.fromEntries(idsOf(list).map(id => [id, { state: 'org-disabled' }])) });
+  const stops = (await all.chat.checkSetup()).findings.filter(finding => finding.code === 'account');
+  assert.deepEqual(stops.map(finding => finding.level), ['stop', 'stop', 'stop', 'stop']);
+});
+
 test('the account check keeps one probe per account, remembers a good answer 10 minutes and a bad one 1 minute, and follows the setting', async () => {
   const { accountChecker } = require('../dist/squad-account-check.js');
   const calls = [];

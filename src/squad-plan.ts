@@ -18,7 +18,7 @@ import type { SquadChat } from './squad-chat';
 import {
   addGate, approvers, chatPromptLimit, claudeAgent, claudeAlias, disposableRun, inVsCode, keptRuns, responseLimit, runLimit, runName, runTitle, shorten, usableAccounts, venvNotes, workerCli,
   workerRoles, type ActiveRun, type Agent, type GateOrigin, type Job, type LeadSession, type Plan, type RunRecord, type RunTree, type SquadOptions, type StartedRun,
-  type Thread, type WorkerRole
+  type AgentKind, type Thread, type WorkerRole
 } from './squad-types';
 import { completeStage, linkPlan } from './squad-workflow';
 
@@ -170,6 +170,8 @@ export function holderState(chat: SquadChat): HolderState | undefined {
   }
 }
 
+const rankOf = (finding: PreflightFinding) => ({ stop: 0, warn: 1, note: 2 })[finding.level];
+
 /** The same list for the workspace, without a plan: every repository, and the accounts of the roles instead of the tasks'. */
 export async function checkSetup(chat: SquadChat, signal: AbortSignal = new AbortController().signal): Promise<{ repositories: string[]; findings: PreflightFinding[] }> {
   const host = chat.host;
@@ -192,13 +194,15 @@ export async function checkSetup(chat: SquadChat, signal: AbortSignal = new Abor
   ]);
   // For a pool the accounts stand in for the tasks they may be given, so that one that cannot start is found.
   const standing: PreflightTask[] = pool.length ? asked.map(profile => ({ role: 'Implement', account: terminalProfileId(profile), accountName: profile.name })) : tasks;
-  return {
-    repositories,
-    findings: preflight({
-      workspace: true, tasks: standing, repos: facts.repos, ...(stuck ? { shell: { stuck } } : {}), holder: chat.holderState(), accountsAvailable: usableAccounts(directory),
-      ...(Object.keys(accounts).length ? { accounts } : {})
-    })
-  };
+  const found = preflight({
+    workspace: true, tasks: standing, repos: facts.repos, ...(stuck ? { shell: { stuck } } : {}), holder: chat.holderState(), accountsAvailable: usableAccounts(directory),
+    ...(Object.keys(accounts).length ? { accounts } : {})
+  });
+  // The pool takes another account for a task, so one bad candidate only warns; it is a stop when every candidate is bad.
+  const bad = found.filter(finding => finding.code === 'account').length;
+  const findings = pool.length && bad && bad < asked.length
+    ? found.map(finding => finding.code === 'account' ? { ...finding, level: 'warn' as const } : finding).sort((a, b) => rankOf(a) - rankOf(b)) : found;
+  return { repositories, findings };
 }
 
 /**
@@ -279,15 +283,21 @@ export const taskBudgetMinUsd = 0.05;
  * not a number, is below the minimum or above the cap is refused, naming the task and the cap, and so is any value on an account
  * that is not Claude Code (a Codex account reports no cost; an API profile has none).
  */
-function taskBudget(label: string, asked: unknown, cap: number, agent: Agent): number | undefined {
+function taskBudget(label: string, asked: unknown, cap: number, agent?: Agent): number | undefined {
   if (asked === undefined || asked === null || asked === '') return undefined;
   if (typeof asked !== 'number' || !Number.isFinite(asked)) throw new Error(`${label}: budgetUsd is a number of US dollars per attempt, from ${taskBudgetMinUsd} to ${cap}.`);
   if (asked < taskBudgetMinUsd || asked > cap) {
     throw new Error(`${label}: budgetUsd ${asked} is outside ${taskBudgetMinUsd} to ${cap} dollars per attempt (the most a task may ask for is xdevAi.squad.taskBudgetMaxUsd, ${cap}).`);
   }
-  if (agent.kind !== 'claude') throw new Error(`${label}: a budget can be set only for a Claude Code account; ${agent.name} is an API profile.`);
-  if (agent.profile.provider !== 'claude') throw new Error(`${label}: a budget can be set only for a Claude Code account; ${agent.name} is a Codex account, which reports no cost.`);
+  // A task left to the account pool has no account yet: it is checked once the pool has given it one (budgetAccount).
+  if (agent) budgetAccount(label, { kind: agent.kind, profile: agent.name, accountId: agent.id });
   return asked;
+}
+
+/** Refuses a budget on an account that is not Claude Code. */
+function budgetAccount(label: string, job: { kind?: AgentKind; profile: string; accountId: string }): void {
+  if (job.kind !== 'claude') throw new Error(`${label}: a budget can be set only for a Claude Code account; ${job.profile} is an API profile.`);
+  if (workerCli(job) !== 'claude') throw new Error(`${label}: a budget can be set only for a Claude Code account; ${job.profile} is a Codex account, which reports no cost.`);
 }
 
 /**
@@ -347,7 +357,7 @@ export async function submitPlan(chat: SquadChat, input: unknown, lead = 'Extern
     const effort = asked === undefined || asked === null || asked === '' ? undefined : workerEffort(asked);
     if (asked !== undefined && asked !== null && asked !== '' && !effort) throw new Error(`${label}: the effort is one of ${workerEfforts.join(', ')}.`);
     if (effort && agent.kind !== 'claude') throw new Error(`${label}: an effort can be chosen only for a Claude Code or Codex account; ${agent.name} is an API profile.`);
-    const budgetUsd = taskBudget(label, (task as { budgetUsd?: unknown }).budgetUsd, options.taskBudgetMaxUsd, agent);
+    const budgetUsd = taskBudget(label, (task as { budgetUsd?: unknown }).budgetUsd, options.taskBudgetMaxUsd, pooled || !pool.length ? agent : undefined);
     jobs.push({
       role, brief, profile: agent.name, kind: agent.kind, accountId: agent.id, revision: agent.revision,
       ...(repo ? { repo } : {}), ...(pooled ? { pooled } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(budgetUsd !== undefined ? { budgetUsd } : {})
@@ -362,6 +372,8 @@ export async function submitPlan(chat: SquadChat, input: unknown, lead = 'Extern
     let next = 0;
     jobs = jobs.map(job => job.kind === 'claude' && !job.pooled ? assigned.jobs[next++] : job);
   }
+  // The pool may give a task with a budget a Codex account, which reports no cost: refused here, with the task's number.
+  jobs.forEach((job, index) => { if (job.budgetUsd !== undefined) budgetAccount(`Task ${index + 1}`, job); });
   await chat.write(state => {
     if (state.plan) throw new Error('Approve or discard the current plan first.');
     if (cursor !== undefined) state.poolCursor = cursor;
@@ -583,6 +595,7 @@ export function parsePlan(
     // The aliases Lead is told about are Claude Code models; a Codex worker keeps its own.
     const model = agent.kind === 'claude' && agent.profile.provider === 'claude' ? workerModel(task.model) : undefined;
     const effort = agent.kind === 'claude' ? workerEffort(task.effort) : undefined;
+    // No budget here on purpose: Lead's own plans get no budget field (spec 2026-12-12-squad-token-savings-design.md, Feature 4b).
     jobs.push({ role, brief, profile: agent.name, kind: agent.kind, accountId: agent.id, revision: agent.revision, ...(repo ? { repo } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) });
   }
   // Implement steps come first, then Review, then Tests; Lead's order is kept within a role.
