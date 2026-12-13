@@ -339,6 +339,14 @@ export class Worktrees {
     return parseDiff(await this.run(['diff', '--cached', '--no-renames', '--no-color', worktree.base], worktree.path));
   }
 
+  /** The untracked files git does not ignore, without staging them; the folders linked from the main checkout are left out. */
+  async untracked(worktree: Pick<RunWorktree, 'path' | 'linked'>): Promise<string[]> {
+    const linked = (worktree.linked ?? []).map(path => path.replace(/\\/g, '/').replace(/\/+$/, ''));
+    return (await this.run(['status', '--porcelain', '-z', '--untracked-files=all'], worktree.path)).split('\0')
+      .filter(field => field.startsWith('?? ')).map(field => field.slice(3))
+      .filter(file => !linked.some(path => file === path || file.startsWith(`${path}/`)));
+  }
+
   async changedFiles(worktree: RunWorktree): Promise<string[]> {
     if (!(await this.merging(worktree))) await this.stageAll(worktree);
     return (await this.run(['diff', '--cached', '--no-renames', '--name-only', worktree.base], worktree.path)).split('\n').filter(Boolean).slice(0, 200);

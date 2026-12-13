@@ -1,0 +1,395 @@
+// A1 of docs/specs/2026-12-13-squad-ai-efficiency-design.md: the verify commands run after an Implement or Tests step and
+// before the AI review; failures skip the review, and in "fix" mode go back to the worker's own session.
+const assert = require('node:assert/strict');
+const { mkdtemp, rm } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
+const { setImmediate: tick } = require('node:timers/promises');
+const { test } = require('node:test');
+const { Accounts } = require('../dist/accounts.js');
+const { SquadChat } = require('../dist/squad-chat.js');
+const { SquadStore } = require('../dist/squad.js');
+const { WorkerError } = require('../dist/squad-worker.js');
+
+const roleNames = ['Lead', 'Implement', 'Review', 'Tests'];
+
+function memento() {
+  const values = new Map();
+  return { values, get: key => values.get(key), update: async (key, value) => values.set(key, value) };
+}
+
+function report(output, extra = {}) {
+  return JSON.stringify({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.1, num_turns: 2, structured_output: output, ...extra });
+}
+
+const done = (sessionId, extra = {}) => report({ status: 'done', summary: 'Built it', files_changed: ['src/a.ts'], tests: 'npm test passed', memory: [] },
+  { ...(sessionId ? { session_id: sessionId } : {}), ...extra });
+
+/**
+ * A run of `tasks` in a worktree folder that exists, with stand-in verify commands. `results(command, call)` is the exit
+ * code of a check, `output(command, call)` its output; `worker(request, n)` answers the n-th worker run (from 1), by
+ * default done with session `s<n>`; `verdict()` answers each AI review.
+ */
+async function checkedRun(t, {
+  tasks = [{ role: 'Implement', brief: 'Build it' }, { role: 'Review', brief: 'Review it' }], approver = 'ai+human', options = {}, commands = ['npm test'],
+  results = () => 0, output = command => `out of ${command}`, worker, verdict = () => 'pass', hostExtra = {}
+} = {}) {
+  const folder = await mkdtemp(join(tmpdir(), 'xdev-checks-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const storage = memento();
+  const secrets = new Map();
+  const accounts = new Accounts({ get: async key => secrets.get(key), store: async (key, value) => secrets.set(key, value) });
+  const squad = new SquadStore(storage);
+  // The account id is read from the folder name; no transcript is there, so a run without session_id has none.
+  const profiles = roleNames.map((role, index) => ({ provider: 'claude', name: `${role} account`, configDir: `/profiles/claude/0000000${index}-0000-0000-0000-000000000000` }));
+  for (const [index, role] of roleNames.entries()) {
+    await squad.save(role, { account: `claude:0000000${index}-0000-0000-0000-000000000000`, brief: '', status: 'Ready', blocker: '' });
+  }
+  const runs = [];
+  const calls = [];
+  const worktrees = {
+    async create(repo, id) { return { repo, path: folder, branch: `xdev/squad/${id.slice(0, 8)}`, base: 'base0' }; },
+    async commit() { return { commit: 'c0ffee', stat: ' a.ts | 2 +-', files: 1 }; },
+    async remove() {},
+    async changedFiles() { return ['src/a.ts']; },
+    async changes() { return [{ path: 'src/a.ts', status: 'modified', added: 2, removed: 1, binary: false, patch: '@@ -1 +1,2 @@\n-a\n+b\n+c' }]; }
+  };
+  const host = {
+    profiles: async () => profiles,
+    executable: async () => '/bin/claude',
+    folder: () => folder,
+    settings: () => ({ budgetUsd: 1, allowedCommands: ['npm test'], timeoutMs: 60_000 }),
+    run: async request => {
+      runs.push(request);
+      if (request.mode === 'plan') return report({ reply: 'Go', tasks });
+      if (request.mode === 'gate') {
+        const answer = verdict();
+        return report({ verdict: answer, reason: answer === 'pass' ? 'Matches the brief' : 'Missing a piece' }, { total_cost_usd: 0.01 });
+      }
+      const count = runs.filter(item => item.mode === 'work').length;
+      return worker ? worker(request, count) : done(`s${count}`);
+    },
+    worktrees,
+    prepare: async () => undefined,
+    verifyCommands: () => commands,
+    check: async (cwd, command, signal) => {
+      calls.push({ cwd, command });
+      return { code: await results(command, calls.length, signal), output: output(command, calls.length), ms: 5 };
+    },
+    options: () => ({ stepChecks: 'report', maxFixRounds: 2, ...options }),
+    ...hostExtra
+  };
+  const chat = new SquadChat(storage, accounts, squad, () => {}, host);
+  await chat.send('Build a feature');
+  const end = Date.now() + 1_000;
+  while (chat.snapshot().busy) {
+    assert.ok(Date.now() < end, 'Chat did not settle');
+    await tick();
+  }
+  await (await chat.approve(chat.snapshot().plan.id, undefined, approver)).finished;
+  const runId = chat.snapshot().runs[0].id;
+  return {
+    chat, runId, runs, calls, host,
+    work: () => runs.filter(item => item.mode === 'work'),
+    gates: () => runs.filter(item => item.mode === 'gate'),
+    record: () => chat.run(runId),
+    step: (index = 0) => chat.run(runId).steps[index],
+    runOnce: async signal => (await chat.runStep(runId, undefined, signal)).finished
+  };
+}
+
+const failingAlways = () => 1;
+
+test('A1 check 1: with stepChecks off no check runs and the gate runs as today', async t => {
+  const { calls, gates, step, runOnce } = await checkedRun(t, { options: { stepChecks: 'off' } });
+  await runOnce();
+  assert.equal(calls.length, 0);
+  assert.equal(gates().length, 1);
+  assert.equal(step().checks, undefined);
+  assert.equal(JSON.parse(gates()[0].prompt).checks, undefined, 'no checks in the evidence');
+});
+
+test('A1 check 1: without a host setting the checks are off', async t => {
+  const { calls, gates, runOnce } = await checkedRun(t, { hostExtra: { options: () => ({}) } });
+  await runOnce();
+  assert.equal(calls.length, 0);
+  assert.equal(gates().length, 1);
+});
+
+test('A1 check 2 and (c): report mode, checks pass: step.checks.ok, the gate runs once with the checks as evidence, record.verify unchanged', async t => {
+  const { calls, gates, step, record, runOnce } = await checkedRun(t, { commands: ['npm test', 'npm run lint'] });
+  await runOnce();
+  assert.deepEqual(calls.map(call => call.command), ['npm test', 'npm run lint']);
+  assert.equal(step().checks.ok, true);
+  assert.equal(step().checks.rounds, 0);
+  assert.equal(gates().length, 1);
+  assert.equal(record().verify, undefined, 'a step check is not the run\'s check state');
+  const evidence = JSON.parse(gates()[0].prompt);
+  assert.deepEqual(evidence.checks, { ok: true, commands: [{ command: 'npm test', code: 0 }, { command: 'npm run lint', code: 0 }] });
+  assert.match(gates()[0].system, /"checks".*ran.*extension/);
+});
+
+test('A1 check 3: report mode, a check fails: no review, a Checks gate, one entry, no worker turn', async t => {
+  const { chat, runId, calls, gates, work, step, runOnce } = await checkedRun(t, {
+    commands: ['npm test', 'npm run lint'], results: command => command === 'npm test' ? 1 : 0
+  });
+  const entries = await runOnce();
+  assert.equal(calls.length, 2, 'once per command');
+  assert.equal(gates().length, 0, 'the paid review is skipped');
+  assert.equal(work().length, 1);
+  assert.equal(step().gate.verdict, 'changes');
+  assert.equal(step().gate.by, 'Checks');
+  assert.match(step().gate.reason, /npm test/);
+  assert.match(step().gate.reason, /exit 1/);
+  assert.equal(step().checks.ok, false);
+  assert.deepEqual(step().checks.failed, [{ command: 'npm test', code: 1 }]);
+  assert.equal(entries.filter(entry => entry.author === 'Squad' && /checks failed/i.test(entry.text)).length, 1);
+  assert.equal(chat.run(runId).steps[1].status, 'pending');
+});
+
+test('A1 check 4: fix mode with the AI approver resumes the same session with only the failures, then reviews once', async t => {
+  const { gates, work, step, runs, runOnce } = await checkedRun(t, {
+    approver: 'ai', options: { stepChecks: 'fix' }, results: (command, call) => call === 1 ? 1 : 0, output: (command, call) => `failure ${call}`,
+    verdict: () => 'changes'
+  });
+  await runOnce();
+  const [first, second] = work();
+  assert.equal(work().length, 2);
+  assert.equal(second.resume, 's1', 'the first run\'s session');
+  const prompt = JSON.parse(second.prompt);
+  assert.deepEqual(Object.keys(prompt).sort(), ['allowed_commands', 'checks_failed', 'note']);
+  assert.deepEqual(prompt.checks_failed, [{ command: 'npm test', exit_code: 1, output_tail: 'failure 1' }]);
+  assert.match(prompt.note, /Do not weaken or delete a test/);
+  assert.deepEqual(prompt.allowed_commands, ['npm test']);
+  assert.equal(JSON.parse(first.prompt).task, 'Build it');
+  assert.equal(step().brief, 'Build it', 'the brief is not replaced');
+  assert.equal(step().attempts, 2);
+  assert.equal(step().fixes, 1);
+  assert.equal(step().checks.ok, true);
+  assert.equal(step().checks.rounds, 1);
+  assert.equal(gates().length, 1);
+  assert.ok(runs.indexOf(gates()[0]) > runs.indexOf(second), 'the review runs after the fix round');
+});
+
+test('A1 check 5: checks that always fail run exactly maxFixRounds fix turns, then the step waits with a Checks gate', async t => {
+  const { gates, work, step, runOnce } = await checkedRun(t, {
+    approver: 'ai', options: { stepChecks: 'fix', maxFixRounds: 2 }, results: failingAlways, output: (command, call) => `failure ${call}`
+  });
+  const entries = await runOnce();
+  assert.equal(work().length, 3, 'the first run and two fix rounds');
+  assert.equal(gates().length, 0);
+  assert.equal(step().status, 'done');
+  assert.equal(step().gate.by, 'Checks');
+  assert.equal(step().fixes, 2);
+  assert.equal(step().checks.rounds, 2);
+  assert.match(step().gate.reason, /after 2 fix rounds/);
+  assert.ok(entries.some(entry => /up to 3 × \$1\.00/.test(entry.text)), 'the chat says what the rounds may spend');
+});
+
+test('A1 check 5: a round that leaves the same failures stops after one round', async t => {
+  const { work, step, runOnce } = await checkedRun(t, { approver: 'ai', options: { stepChecks: 'fix', maxFixRounds: 5 }, results: failingAlways, output: () => 'same failure' });
+  const entries = await runOnce();
+  assert.equal(work().length, 2);
+  assert.equal(step().fixes, 1);
+  assert.equal(step().gate.by, 'Checks');
+  assert.ok(entries.some(entry => /same/.test(entry.text)));
+});
+
+test('A1 check 5: a stop during the checks ends the run and calls nothing further', async t => {
+  const controller = new AbortController();
+  const { chat, runId, gates, work, step, runOnce } = await checkedRun(t, {
+    approver: 'ai', options: { stepChecks: 'fix' },
+    results: async (command, call, signal) => {
+      controller.abort();
+      await tick();
+      assert.ok(signal.aborted, 'the check gets the run\'s signal');
+      return null;
+    }
+  });
+  const entries = await runOnce(controller.signal);
+  assert.equal(work().length, 1);
+  assert.equal(gates().length, 0);
+  assert.equal(step().gate, undefined);
+  assert.equal(step().checks, undefined, 'stopped checks decided nothing');
+  assert.ok(entries.some(entry => entry.text === 'Run stopped.'));
+  assert.equal(chat.verifying.has(runId), false);
+});
+
+test('A1 check 6: with the human approver fix becomes report: no worker turn is added', async t => {
+  const { calls, gates, work, step, runOnce } = await checkedRun(t, { approver: 'human', options: { stepChecks: 'fix' }, results: failingAlways });
+  await runOnce();
+  assert.equal(calls.length, 1);
+  assert.equal(work().length, 1);
+  assert.equal(gates().length, 0);
+  assert.equal(step().gate.by, 'Checks');
+});
+
+test('A1 check 7: a check that did not run (not agreed) is no failure: no fix turn, no Checks gate, one line, the review runs', async t => {
+  const { calls, gates, work, step, runOnce } = await checkedRun(t, {
+    approver: 'ai+human', options: { stepChecks: 'fix' },
+    hostExtra: { verifyList: async () => ({ commands: ['npm test'], agreement: { state: 'needed' }, from: 'xdevAi.sdlc.verifyCommands' }) }
+  });
+  const entries = await runOnce();
+  assert.equal(calls.length, 0, 'nothing ran');
+  assert.equal(work().length, 1);
+  assert.equal(gates().length, 1);
+  assert.equal(step().gate.by, 'Lead account');
+  assert.equal(entries.filter(entry => entry.author === 'Squad' && /not agreed|did not run/.test(entry.text)).length, 1);
+  assert.deepEqual(JSON.parse(gates()[0].prompt).checks, { ok: false, commands: [{ command: 'xdevAi.sdlc.verifyCommands', code: null }] });
+});
+
+test('A1 check 8: a Review step, a Codex step, and a host without host.check get no check', async t => {
+  // A plan puts Implement before Review, so the Review step is the only task here.
+  const review = await checkedRun(t, { tasks: [{ role: 'Review', brief: 'Review it' }], options: { stepChecks: 'fix' } });
+  await review.runOnce();
+  assert.equal(review.work()[0].role, 'Review');
+  assert.equal(review.calls.length, 0);
+  assert.equal(review.gates().length, 1);
+
+  const codex = await checkedRun(t, { approver: 'human', options: { stepChecks: 'off' } });
+  await codex.runOnce();
+  await codex.chat.write(state => {
+    const step = state.runs.find(candidate => candidate.id === codex.runId).steps[0];
+    step.accountId = 'codex:00000009-0000-0000-0000-000000000000';
+  });
+  codex.host.options = () => ({ stepChecks: 'fix' });
+  const controller = new AbortController();
+  const run = { key: codex.runId, claims: new Set([codex.runId]), controller, signal: controller.signal, status: '', entries: [] };
+  assert.equal(await codex.chat.checkStep(codex.runId, 0, run), undefined);
+  assert.equal(codex.calls.length, 0);
+
+  const none = await checkedRun(t, { options: { stepChecks: 'fix' }, hostExtra: { check: undefined } });
+  await none.runOnce();
+  assert.equal(none.step().checks, undefined);
+  assert.equal(none.gates().length, 1);
+});
+
+test('A1 check 9: at most 4 failed checks are sent, each clipped to the tail limit; the record keeps the full output', async t => {
+  const long = 'x'.repeat(49_990) + 'END-OF-LOG';
+  const { work, step, runOnce } = await checkedRun(t, {
+    approver: 'ai', options: { stepChecks: 'fix', maxFixRounds: 1 }, commands: ['c1', 'c2', 'c3', 'c4', 'c5', 'c6'], results: failingAlways, output: () => long
+  });
+  await runOnce();
+  const sent = JSON.parse(work()[1].prompt).checks_failed;
+  assert.equal(sent.length, 4);
+  for (const item of sent) {
+    assert.ok(item.output_tail.length <= 2_000);
+    assert.ok(item.output_tail.endsWith('END-OF-LOG'), 'the tail, where failures end');
+  }
+  assert.ok(work()[1].prompt.length < 4 * 2_000 + 1_000);
+  assert.equal(step().checks.results[0].output.length, 50_000, 'the full output stays in the record');
+});
+
+test('A1 check 10: verifyRun shares runChecks: it writes record.verify and leaves step.checks alone', async t => {
+  const { chat, runId, calls, step, record, runOnce } = await checkedRun(t, { approver: 'human' });
+  await runOnce();
+  const checksBefore = step().checks;
+  assert.equal(record().verify, undefined);
+  const checks = await chat.verifyRun(runId);
+  assert.deepEqual(checks.map(check => [check.command, check.ok, check.code]), [['npm test', true, 0]]);
+  assert.equal(record().verify.checks.length, 1);
+  assert.deepEqual(step().checks, checksBefore);
+  assert.equal(calls.length, 2);
+});
+
+test('A1 check 10: verifyRun refuses while a step\'s checks run', async t => {
+  let release;
+  const holding = new Promise(resolve => { release = resolve; });
+  let refused;
+  const made = await checkedRun(t, {
+    approver: 'human',
+    results: async () => {
+      refused = await made.chat.verifyRun(made.runId).then(() => undefined, error => error.message);
+      await holding;
+      return 0;
+    }
+  });
+  const finished = made.runOnce();
+  const end = Date.now() + 2_000;
+  while (refused === undefined && Date.now() < end) await tick();
+  release();
+  await finished;
+  assert.match(refused, /A step of this run is working/);
+  assert.equal(made.record().verify, undefined);
+});
+
+test('A1 (b): xdevAi.squad.stepMaxUsd stops a fix round that could pass it, and says why', async t => {
+  const { gates, work, step, runOnce } = await checkedRun(t, {
+    approver: 'ai', options: { stepChecks: 'fix', stepMaxUsd: 1.5 }, results: failingAlways,
+    worker: (request, count) => done(`s${count}`, { total_cost_usd: 0.6 })
+  });
+  const entries = await runOnce();
+  assert.equal(work().length, 1, '0.60 so far + 1.00 budget > 1.50');
+  assert.equal(gates().length, 0);
+  assert.equal(step().gate.by, 'Checks');
+  assert.ok(entries.some(entry => /xdevAi\.squad\.stepMaxUsd/.test(entry.text)));
+});
+
+test('A1 (b): xdevAi.squad.stepMaxUsd stops a continue that could pass it, and says why', async t => {
+  let failing = true;
+  const { work, step, runOnce } = await checkedRun(t, {
+    approver: 'human', options: { stepChecks: 'off', maxContinues: 2, stepMaxUsd: 1.5 },
+    worker: (request, count) => {
+      if (failing) throw new WorkerError('timeout', 'The worker did not finish within 20 minutes.', { sessionId: 's1', costUsd: 0.6 });
+      return done(`s${count}`);
+    }
+  });
+  await runOnce();
+  assert.equal(step().stoppedBy.cause, 'timeout');
+  failing = false;
+  const entries = await runOnce();
+  assert.equal(work().length, 1, 'no continue started');
+  assert.equal(step().status, 'failed');
+  assert.ok(entries.some(entry => /xdevAi\.squad\.stepMaxUsd/.test(entry.text)));
+});
+
+test('A1 (b): under the cap a continue still runs', async t => {
+  let failing = true;
+  const { work, step, runOnce } = await checkedRun(t, {
+    approver: 'human', options: { stepChecks: 'off', maxContinues: 2, stepMaxUsd: 5 },
+    worker: (request, count) => {
+      if (failing) throw new WorkerError('timeout', 'The worker did not finish within 20 minutes.', { sessionId: 's1', costUsd: 0.6 });
+      return done('s1');
+    }
+  });
+  await runOnce();
+  failing = false;
+  await runOnce();
+  assert.equal(work().length, 2);
+  assert.equal(work()[1].resume, 's1');
+  assert.equal(step().status, 'done');
+});
+
+test('A1 (f): with no session to resume there is no fix round: the failures are reported, with one line', async t => {
+  const { gates, work, step, runOnce } = await checkedRun(t, {
+    approver: 'ai', options: { stepChecks: 'fix' }, results: failingAlways, worker: () => done(undefined)
+  });
+  const entries = await runOnce();
+  assert.equal(work().length, 1);
+  assert.equal(gates().length, 0);
+  assert.equal(step().gate.by, 'Checks');
+  assert.equal(step().fixes ?? 0, 0);
+  assert.equal(entries.filter(entry => /no session/i.test(entry.text)).length, 1);
+});
+
+test('A1: without verify commands the step is not checked, said once per run', async t => {
+  const { gates, calls, chat, runId, runOnce } = await checkedRun(t, {
+    approver: 'human', commands: [], tasks: [{ role: 'Implement', brief: 'Build it' }, { role: 'Tests', brief: 'Test it' }, { role: 'Review', brief: 'Review it' }]
+  });
+  await runOnce();
+  await runOnce();
+  assert.equal(calls.length, 0);
+  assert.equal(gates().length, 0);
+  const said = chat.snapshot().entries.filter(entry => entry.run === runId && /No verify command is set/.test(entry.text));
+  assert.equal(said.length, 1);
+});
+
+test('A1: the settings are application scope with the agreed defaults and bounds', () => {
+  const properties = require('../package.json').contributes.configuration.properties;
+  const checks = properties['xdevAi.squad.stepChecks'];
+  assert.deepEqual([checks.default, checks.scope, checks.enum], ['off', 'application', ['off', 'report', 'fix']]);
+  const rounds = properties['xdevAi.squad.maxFixRounds'];
+  assert.deepEqual([rounds.default, rounds.minimum, rounds.maximum, rounds.scope], [2, 1, 5, 'application']);
+  const cap = properties['xdevAi.squad.stepMaxUsd'];
+  assert.deepEqual([cap.default, cap.minimum, cap.scope], [0, 0, 'application']);
+});

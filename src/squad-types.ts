@@ -142,15 +142,60 @@ export interface SquadOptions {
    * 0 keeps no session of a failed step. Without a host it is 0, as before this setting.
    */
   maxContinues: number;
+  /**
+   * The verify commands after an Implement or Tests step of Claude Code, before the AI review (xdevAi.squad.stepChecks):
+   * 'report' skips the review when they fail, 'fix' also sends the failures back to the worker's session.
+   */
+  stepChecks: StepCheckMode;
+  /** The most fix rounds a step gets in 'fix' mode (xdevAi.squad.maxFixRounds), 1 to 5. */
+  maxFixRounds: number;
+  /** The most a step may spend before a fix round or a continue starts (xdevAi.squad.stepMaxUsd); 0 is no cap. */
+  stepMaxUsd: number;
 }
+
+export const stepCheckModes = ['off', 'report', 'fix'] as const;
+export type StepCheckMode = typeof stepCheckModes[number];
 
 export const defaultSquadOptions: SquadOptions = {
   leadSessionTurns: 0, planApproval: 'manual', approver: 'human', accountPool: 'role', poolAccounts: [], onLimit: 'stop', resumeFeedback: false, maxParallel: 3,
-  taskBudgetMaxUsd: 5, maxContinues: 0
+  taskBudgetMaxUsd: 5, maxContinues: 0, stepChecks: 'off', maxFixRounds: 2, stepMaxUsd: 0
 };
 
 /** The most continues a step may have, whatever the setting says. */
 export const continueLimit = 5;
+/** The most fix rounds a step may have, whatever the setting says. */
+export const fixRoundLimit = 5;
+
+/** What the verify commands came to after a step (xdevAi.squad.stepChecks); the run's own check state is `RunRecord.verify`. */
+export interface StepChecks {
+  /** When they ended. */
+  time: number;
+  /** Every command ran and passed. */
+  ok: boolean;
+  /** Each command with its exit code (null: it did not run, or was stopped) and its time. */
+  commands: { command: string; code: number | null; ms: number }[];
+  /** The commands that did not pass. */
+  failed: { command: string; code: number | null }[];
+  /** The fix rounds before these checks, since the step was last run from the person's start. */
+  rounds: number;
+  /** The checks with their whole output, masked; a fix round gets only the end of it. */
+  results: VerifyCheck[];
+}
+
+/** A fix round: the session to resume and the failed checks it gets, clipped. */
+export interface StepFix {
+  session: string;
+  failed: { command: string; exit_code: number | null; output_tail: string }[];
+}
+
+/** The line a step's checks show: "Checks: passed (2 commands, 41 s)" or "Checks: failed (npm test, exit 1) after 2 fix rounds". */
+export function checksLine(checks: StepChecks): string {
+  const seconds = Math.round(checks.commands.reduce((sum, item) => sum + item.ms, 0) / 1_000);
+  const rounds = checks.rounds ? ` after ${checks.rounds} fix round${checks.rounds === 1 ? '' : 's'}` : '';
+  if (checks.ok) return `Checks: passed (${checks.commands.length} command${checks.commands.length === 1 ? '' : 's'}, ${seconds} s)${rounds}`;
+  const failed = checks.failed.map(item => `${item.command}, ${item.code === null ? 'did not run' : `exit ${item.code}`}`).join('; ');
+  return `Checks: ${checks.failed.every(item => item.code === null) ? 'did not run' : 'failed'} (${failed})${rounds}`;
+}
 
 /** The causes of a failed step after which its session is kept to continue. */
 export const continuableCauses: readonly WorkerCause[] = ['timeout', 'budget', 'turns', 'exit', 'stopped'];
@@ -220,6 +265,12 @@ export interface RunStep extends Job {
    * ([Unverified], Step 0 item 3 of the efficiency spec), so it is kept here and not added to `costUsd` or the run's.
    */
   resumedCostUsd?: number;
+  /** The verify commands after the step's last run (xdevAi.squad.stepChecks); cleared when the step runs again. */
+  checks?: StepChecks;
+  /** Untracked files the step left in its worktree that its worker did not report and that were not there before it (at most 50). */
+  unreported?: string[];
+  /** Fix rounds the step had: runs that resumed its session with only the failed checks. They count in `attempts` too. */
+  fixes?: number;
   /** Commands the allowed list blocked, over all attempts. */
   problems?: number;
   /** Commands that did not run because Git Bash could not start, over all attempts. */
@@ -599,7 +650,7 @@ export interface WorkerHost {
   /** Lead's settings (`base`) with the model and effort set for the AI review; `codex` for a Codex reviewer. Lead's own when absent. */
   gateSettings?(base: WorkerSettings, codex?: boolean): WorkerSettings;
   run(request: WorkerRequest): Promise<string>;
-  worktrees: Pick<Worktrees, 'create' | 'commit' | 'remove' | 'changes' | 'changedFiles' | 'discard'> & Partial<Pick<Worktrees, 'setup' | 'mergeBranch' | 'mergedInto' | 'startMerge' | 'finishMerge' | 'abortMerge'>>;
+  worktrees: Pick<Worktrees, 'create' | 'commit' | 'remove' | 'changes' | 'changedFiles' | 'discard'> & Partial<Pick<Worktrees, 'untracked' | 'setup' | 'mergeBranch' | 'mergedInto' | 'startMerge' | 'finishMerge' | 'abortMerge'>>;
   /** Paths, such as node_modules, linked from the main checkout into each new worktree. */
   worktreeLinks?(): readonly string[];
   /**

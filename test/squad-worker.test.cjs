@@ -82,6 +82,18 @@ test('worker environment points at the profile and drops other credentials', () 
   assert.equal(env.CLAUDECODE, undefined);
 });
 
+test('a Review summary keeps 6,000 characters, other roles 2,000, and a gate reason 4,000', () => {
+  const { summaryLimitFor } = require('../dist/squad-worker.js');
+  const long = 'f'.repeat(5_000);
+  const report = structured_output => result({ structured_output });
+  assert.equal(parseWorkerOutput(report({ status: 'done', summary: long }), 'Review').summary.length, 5_000);
+  assert.equal(parseWorkerOutput(report({ status: 'done', summary: long.repeat(2) }), 'Review').summary.length, 6_000);
+  assert.equal(parseWorkerOutput(report({ status: 'done', summary: long }), 'Implement').summary.length, 2_000);
+  assert.equal(parseWorkerOutput(report({ status: 'done', summary: long })).summary.length, 2_000);
+  assert.deepEqual(['Review', 'Implement', 'Tests', 'Lead'].map(summaryLimitFor), [6_000, 2_000, 2_000, 2_000]);
+  assert.equal(parseGateOutput(result({ structured_output: { verdict: 'changes', reason: 'r'.repeat(5_000) } })).reason.length, 4_000);
+});
+
 test('worker output is parsed from the structured result', () => {
   const parsed = parseWorkerOutput(result({
     structured_output: {

@@ -1206,6 +1206,37 @@
           "scope": "application",
           "markdownDescription": "How often a headless step that stopped at its time limit, its budget or turn limit, on an exit of Claude Code, or by Stop may continue its session in the same worktree instead of starting over. The Squad view then offers **Continue** and **Start over**; nothing continues by itself. A continue keeps the same `--max-budget-usd` per run, so such a step may spend up to (1 + this) × its budget. After that many continues the step starts over. `0` keeps no session of a failed step. Set only in user settings, not by a workspace, because each continue spends again."
         },
+        "xdevAi.squad.stepChecks": {
+          "type": "string",
+          "enum": [
+            "off",
+            "report",
+            "fix"
+          ],
+          "enumDescriptions": [
+            "No check after a step; the AI review runs as before.",
+            "After an Implement or Tests step of Claude Code, run the verify commands; when one fails, skip the AI review and show the failures.",
+            "As report, and with an approver other than human send only the failures back to the worker's own session, up to xdevAi.squad.maxFixRounds times, before any review."
+          ],
+          "default": "off",
+          "scope": "application",
+          "markdownDescription": "Run the verify commands (`xdevAi.sdlc.verifyCommands`) in the step's worktree after an Implement or Tests step of Claude Code ends done, before the AI review. A failed check sets the step's review to changes by **Checks** and skips the paid AI review. With `fix` and an approver other than `human`, the worker's own session gets only the failed checks (the last 2,000 characters of each, at most 4) and fixes them, up to `xdevAi.squad.maxFixRounds` rounds; each round is one run with its own budget, so a step may spend up to (1 + `maxFixRounds`) × its budget. A check that could not run is said once and is no failure. Passing checks reach the AI review as evidence. The run's own check state (Run Checks) is not changed. Set only in user settings, not by a workspace, because a fix round spends again."
+        },
+        "xdevAi.squad.maxFixRounds": {
+          "type": "integer",
+          "default": 2,
+          "minimum": 1,
+          "maximum": 5,
+          "scope": "application",
+          "markdownDescription": "The most fix rounds a step gets with `xdevAi.squad.stepChecks` set to `fix`. The rounds also stop when a round leaves the same failures, on Stop, when the worker reports blocked, and at `xdevAi.squad.stepMaxUsd`. Set only in user settings, not by a workspace."
+        },
+        "xdevAi.squad.stepMaxUsd": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "scope": "application",
+          "markdownDescription": "The most one step may spend, in USD, before a fix round (`xdevAi.squad.stepChecks`) or a continue (`xdevAi.squad.maxContinues`) starts: no such run starts when the step's cost so far plus its budget per run could pass it, and the chat says why. With no budget per run (`xdevAi.squad.workerBudgetUsd` 0) no such run starts while this is set. `0` is no cap. Set only in user settings, not by a workspace."
+        },
         "xdevAi.squad.specDigest": {
           "type": "boolean",
           "default": true,

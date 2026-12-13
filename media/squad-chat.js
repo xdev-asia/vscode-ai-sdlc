@@ -52,9 +52,13 @@ function mountSquadChat(vscode, roles) {
       const label = document.createElement('strong');
       // What one attempt may spend: the task's own budget, or "default $X" (a Codex task reports no cost, so it shows none).
       const money = value => `$${Number(value).toFixed(2)}`;
+      // xdevAi.squad.stepMaxUsd, when set: no fix round or continue starts that could pass it.
+      // xdevAi.squad.stepChecks 'fix': an Implement or Tests step may run 1 + maxFixRounds times.
+      const fixes = plan.fixRounds > 0 && (job.role === 'Implement' || job.role === 'Tests') ? ` · up to ${1 + plan.fixRounds} attempts with fix rounds (an AI approver only)` : '';
+      const cap = `${fixes}${plan.stepMaxUsd > 0 ? ` · at most ${money(plan.stepMaxUsd)} per step before a fix round or continue` : ''}`;
       const budget = job.kind !== 'claude' || job.cli === 'codex' ? ''
-        : typeof job.budgetUsd === 'number' ? ` · ${money(job.budgetUsd)} per attempt`
-          : plan.budgetDefaultUsd > 0 ? ` · default ${money(plan.budgetDefaultUsd)} per attempt` : '';
+        : typeof job.budgetUsd === 'number' ? ` · ${money(job.budgetUsd)} per attempt${cap}`
+          : plan.budgetDefaultUsd > 0 ? ` · default ${money(plan.budgetDefaultUsd)} per attempt${cap}` : cap;
       label.textContent = `${job.role} · ${job.profile}${job.model ? ` · ${job.model}` : ''}${job.effort ? ` · ${job.effort} effort` : ''}${budget}`;
       const badge = document.createElement('span');
       badge.className = `badge ${job.kind}`;
@@ -348,6 +352,16 @@ function mountSquadChat(vscode, roles) {
     const read = usage ? usage.input + usage.cacheCreation + usage.cacheRead : 0;
     return read > 0 ? `${Math.round(usage.cacheRead / read * 100)}% cached` : '';
   }
+  /** The same line as checksLine in src/squad-types.ts: "Checks: passed (2 commands, 41 s)" or "Checks: failed (npm test, exit 1) after 2 fix rounds". */
+  function checksLine(checks) {
+    const commands = checks.commands ?? [];
+    const failed = checks.failed ?? [];
+    const seconds = Math.round(commands.reduce((sum, item) => sum + (item.ms ?? 0), 0) / 1000);
+    const rounds = checks.rounds ? ` after ${checks.rounds} fix round${checks.rounds === 1 ? '' : 's'}` : '';
+    if (checks.ok) return `Checks: passed (${commands.length} command${commands.length === 1 ? '' : 's'}, ${seconds} s)${rounds}`;
+    const named = failed.map(item => `${item.command}, ${item.code === null ? 'did not run' : `exit ${item.code}`}`).join('; ');
+    return `Checks: ${failed.every(item => item.code === null) ? 'did not run' : 'failed'} (${named})${rounds}`;
+  }
   function countsTitle(usage) {
     return `Input ${usage.input} · cache write ${usage.cacheCreation} · cache read ${usage.cacheRead} · output ${usage.output}`;
   }
@@ -550,9 +564,13 @@ function mountSquadChat(vscode, roles) {
         row.append(summary);
         // The step's account is the one that finished it; these stopped at their usage limit before.
         if (step.tookOver?.length) row.append(element('p', `Took over from ${step.tookOver.join(', ')}, which reached its usage limit.`, 'subtle took-over'));
+        // The verify commands the extension ran after the step (xdevAi.squad.stepChecks), as checksLine in squad-types.ts says it.
+        if (step.checks) row.append(element('p', checksLine(step.checks), `subtle step-checks ${step.checks.ok ? 'pass' : 'changes'}`));
         if (step.gate) {
           const spent = typeof step.gate.costUsd === 'number' ? ` (cost $${step.gate.costUsd.toFixed(2)})` : '';
-          row.append(element('p', `AI review (${step.gate.by})${spent}: ${step.gate.verdict === 'pass' ? 'pass' : 'changes requested'}. ${step.gate.reason}`,
+          // A gate set by failed checks cost no model call.
+          const by = step.gate.by === 'Checks' ? 'Checks' : `AI review (${step.gate.by})`;
+          row.append(element('p', `${by}${spent}: ${step.gate.verdict === 'pass' ? 'pass' : 'changes requested'}. ${step.gate.reason}`,
             `gate ${step.gate.verdict}`));
         }
         if (index === current) {
