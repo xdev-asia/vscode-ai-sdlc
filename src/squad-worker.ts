@@ -64,6 +64,26 @@ export function limitReached(error: unknown): boolean {
   return limitPattern.test(message);
 }
 
+/** What a check of an account found out; never holds text from the CLI. */
+export type AccountState = 'ok' | 'signed-out' | 'org-disabled' | 'unknown';
+
+const orgDisabledPattern = /organi[sz]ation has disabled .{0,40}(?:subscription access|claude code)/i;
+// [Unverified] wording: read from a real failing account when it is seen. A miss is `unknown`, which blocks nothing.
+const signedOutPattern = /not logged in|please run \/login|(?:oauth )?(?:token|session) (?:has )?expired|invalid api key|authentication_error/i;
+
+/**
+ * The class of a failed start of Claude Code, from its text. The text is read and dropped: only the class is kept.
+ * An organization that disabled access and a signed-out account are the two that stop a plan; a usage limit is `ok`
+ * (the account can start, and a pool takes another one); anything else, a timeout or nothing, is `unknown`.
+ */
+export function classifyStartFailure(failure: unknown): AccountState {
+  const text = failure instanceof Error ? failure.message : typeof failure === 'string' ? failure : '';
+  if (orgDisabledPattern.test(text)) return 'org-disabled';
+  if (limitReached(text)) return 'ok';
+  if (signedOutPattern.test(text)) return 'signed-out';
+  return 'unknown';
+}
+
 /** The effort levels of the Claude Code CLI (`--effort`), lowest first. */
 export const workerEfforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type WorkerEffort = typeof workerEfforts[number];

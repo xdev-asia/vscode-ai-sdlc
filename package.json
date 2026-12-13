@@ -1163,6 +1163,20 @@
           "maximum": 50,
           "markdownDescription": "Spending cap in USD for each headless worker run (`--max-budget-usd`). `0` turns the cap off."
         },
+        "xdevAi.squad.taskBudgetMaxUsd": {
+          "type": "number",
+          "default": 5,
+          "minimum": 0.05,
+          "maximum": 50,
+          "scope": "application",
+          "markdownDescription": "The most a lead may give one task as its `budgetUsd` (per attempt, in USD), when it submits a plan. A task's budget replaces `xdevAi.squad.workerBudgetUsd` for that task; a task without one keeps `workerBudgetUsd`, whatever this is. Set only in user settings, not by a workspace, so that a project cannot raise what a lead may spend."
+        },
+        "xdevAi.squad.accountCheck": {
+          "type": "string",
+          "enum": ["off", "status", "call"],
+          "default": "status",
+          "markdownDescription": "How Squad checks that the Claude Code accounts of a plan can start a step, before the plan is approved. `status` runs `claude auth status` (free) and stops a plan whose account is signed out. `call` also makes one small headless call (the smallest model, at most $0.02) per account to find an organization that turned off Claude Code; its cost and time are not measured yet, so it is opt-in. `off` checks nothing. An answer is remembered for 10 minutes (1 minute when it is bad). A check that cannot tell never stops a plan."
+        },
         "xdevAi.squad.workerModels": {
           "type": "object",
           "default": {},

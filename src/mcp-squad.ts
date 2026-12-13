@@ -25,7 +25,7 @@ ${item.entry}`, item);
     return seen.size ? [...seen.values()].map(({ entry, reason, setting }) => ({ entry, reason, setting })) : undefined;
   };
   const stepView = (step: RunStep, index: number, brief: boolean) => ({
-    index, role: step.role, account: step.profile, kind: step.kind ?? 'api', cli: workerCli(step), repo: step.repo, model: step.model, effort: step.effort, status: step.status,
+    index, role: step.role, account: step.profile, kind: step.kind ?? 'api', cli: workerCli(step), repo: step.repo, model: step.model, effort: step.effort, budgetUsd: step.budgetUsd, status: step.status,
     // In a combined run: the left-out run this step merges, resolving its conflicts.
     resolvesRunId: step.resolves,
     // Accounts that reached their usage limit on this step before "account" took it over.
@@ -87,15 +87,22 @@ ${item.entry}`, item);
   const setupView = (planId: string) => {
     const found = squad.setupOf(planId, false);
     return found === undefined || found === 'running' ? found
-      : found.map(({ level, code, text, repo, task }) => ({ level, code, text, repo, task }));
+      : found.map(({ level, code, text, repo, task, tasks }) => ({ level, code, text, repo, task, tasks }));
   };
   const planView = (withSetup = true) => {
     const plan = squad.pendingPlan();
+    const fallback = squad.defaultBudget();
+    const dollars = (value: number) => `$${value.toFixed(2)}`;
     return plan ? {
       id: plan.id, parallel: plan.parallel,
       ...(withSetup ? { preflight: setupView(plan.id) } : {}),
       tasks: plan.jobs.map(job => ({
         role: job.role, account: job.profile, kind: job.kind, cli: job.kind === 'claude' ? job.cli ?? 'claude' : undefined, repo: job.repo, model: job.model, effort: job.effort, brief: job.brief,
+        // What one attempt may spend: the task's own budget, or the default (a Codex task reports no cost, so it has none).
+        budgetUsd: job.budgetUsd,
+        budget: job.kind !== 'claude' || job.cli === 'codex' ? undefined
+          : job.budgetUsd !== undefined ? `${dollars(job.budgetUsd)} per attempt`
+            : fallback === undefined ? undefined : fallback > 0 ? `default ${dollars(fallback)} per attempt` : 'default: no limit',
         // What the task's Claude Code worker will be given as "allowed_commands"; absent for Review, Codex, and API tasks.
         effectiveAllowedCommands: job.commands?.allowed
       })),

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **A plan is checked for accounts that cannot start, and a task can have its own budget.** Before a plan is approved, Squad now asks each Claude Code account of the plan whether it can start a step: an account that is signed out, or whose organization turned off Claude Code, is a `stop` finding (code `account`, one per account, with the task numbers) that refuses the approval. A check that cannot tell never stops a plan. The new setting `xdevAi.squad.accountCheck` is `status` by default (runs `claude auth status`, free), `call` adds one small headless call per account (smallest model, at most $0.02; its cost and time are not measured yet, so it is opt-in) and `off` checks nothing; an answer is remembered for 10 minutes (1 minute when bad), and the probe runs in a minimal environment with no project `.env` values, and the CLI's own text is never stored, shown or logged. A task in `xdev_squad_submit_plan` can also set `budgetUsd`, the most one attempt of that Claude Code task may spend; it replaces `xdevAi.squad.workerBudgetUsd` for the task and is refused above the new application-scope setting `xdevAi.squad.taskBudgetMaxUsd` (5 by default) or on a Codex account. The plan view and the Squad plan card show each task's budget or the default, and the preflight has a `budget` note with the most the plan may spend per attempt.
+
 ## 0.40.0 - 2026-12-12
 
 ### Added

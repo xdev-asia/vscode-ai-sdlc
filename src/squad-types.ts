@@ -6,7 +6,7 @@ import type { HolderState } from './git-bash-holder';
 import type { Role } from './squad';
 import type { DeployState } from './deploy-link';
 import { runCheckState } from './run-check';
-import type { PreflightFacts } from './squad-preflight';
+import type { AccountFact, PreflightFacts } from './squad-preflight';
 import type { ActivityKind, WorkerEffort, WorkerRequest, WorkerSettings } from './squad-worker';
 import type { FileChange, PushResult, RunWorktree, Worktrees } from './squad-worktree';
 import { terminalProfileId, type TerminalProfile, type TerminalProvider } from './terminal-profiles';
@@ -52,6 +52,8 @@ export interface Job {
   model?: string;
   /** The effort the lead chose for this step, instead of the role's configured one. */
   effort?: WorkerEffort;
+  /** What one attempt of this Claude Code step may spend, in USD (`--max-budget-usd`), instead of xdevAi.squad.workerBudgetUsd. */
+  budgetUsd?: number;
 }
 
 export interface Plan {
@@ -126,10 +128,13 @@ export interface SquadOptions {
   resumeFeedback: boolean;
   /** How many runs may have a step working at the same time. 1 runs one step at a time. */
   maxParallel: number;
+  /** The most a task's own `budgetUsd` may be (xdevAi.squad.taskBudgetMaxUsd). It limits a task's value only, not the global budget. */
+  taskBudgetMaxUsd: number;
 }
 
 export const defaultSquadOptions: SquadOptions = {
-  leadSessionTurns: 0, planApproval: 'manual', approver: 'human', accountPool: 'role', poolAccounts: [], onLimit: 'stop', resumeFeedback: false, maxParallel: 3
+  leadSessionTurns: 0, planApproval: 'manual', approver: 'human', accountPool: 'role', poolAccounts: [], onLimit: 'stop', resumeFeedback: false, maxParallel: 3,
+  taskBudgetMaxUsd: 5
 };
 
 /** How long an account that reached its usage limit is not asked to take over another account's step. */
@@ -565,6 +570,12 @@ export interface WorkerHost {
    * fault. False when there is nothing to probe (not Windows), when the probe says nothing, and after its own time limit.
    */
   shellStuck?(repo: string, signal: AbortSignal): Promise<boolean>;
+  /**
+   * Whether each of these Claude Code accounts can start a step, by account id: a state and nothing else, never text from the
+   * CLI. `call` allows the small model call (the plan's check; the workspace check never does); the host's setting decides
+   * whether it is made. An account the host cannot say anything about is left out.
+   */
+  accountFacts?(profiles: readonly TerminalProfile[], signal: AbortSignal, how?: { call?: boolean }): Promise<Record<string, AccountFact>>;
   /** The state of the window's Git Bash holder (git-bash-holder.ts). The check of the setup has a note while it is `stuck`. */
   gitBashHolder?(): HolderState;
   /** The branch new worktrees start from, such as origin/dev; HEAD when undefined. */
