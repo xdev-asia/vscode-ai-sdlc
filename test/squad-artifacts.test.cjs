@@ -255,3 +255,98 @@ test('two windows that save at the same time both keep their artifact', async t 
   await windows[1].save({ name: 'After a crash', content: 'still works' }, 'dev-1');
   assert.equal((await windows[2].list()).length, 13);
 });
+
+test('spec digest check 5: context() hides digests of Squad but lists a user artifact named Digest: x', async t => {
+  const { artifacts } = await store(t);
+  const { digestAuthor } = require('../dist/spec-digest.js');
+  await artifacts.save({ name: 'Real design', content: 'd' }, 'dev-1');
+  await artifacts.saveDigest({ name: 'Digest: docs/specs/x.md (58ec0992)', content: 'digest text', description: 'source: docs/specs/x.md @ 0123456789ab' });
+  // Written into the index as an older version could have, by another author, under the same prefix.
+  const { writeFileSync } = require('node:fs');
+  const index = JSON.parse(readFileSync(join(artifacts.dir, 'index.json'), 'utf8'));
+  index.push({ id: '11111111-1111-1111-1111-111111111111', name: 'Digest: x', kind: 'markdown', description: '', author: 'dev-2', time: 1, updated: 1, version: 1, size: 1 });
+  writeFileSync(join(artifacts.dir, 'index.json'), JSON.stringify(index));
+  assert.deepEqual((await artifacts.list()).map(item => item.name).sort(), ['Digest: docs/specs/x.md (58ec0992)', 'Digest: x', 'Real design'], 'people and MCP still see every artifact');
+  assert.deepEqual((await artifacts.context()).map(item => item.name).sort(), ['Digest: x', 'Real design'], 'a worker is not told about the digest, and a user artifact stays');
+  const digest = (await artifacts.list()).find(item => item.name.includes('58ec0992'));
+  assert.deepEqual([digest.author, digest.kind, digest.description], [digestAuthor, 'markdown', 'source: docs/specs/x.md @ 0123456789ab']);
+  // The 20 newest are real documents: the digests do not take their places.
+  for (let number = 0; number < 11; number++) await artifacts.saveDigest({ name: `Digest: d${number}.md (${String(number).padStart(8, '0')})`, content: 'x' }, undefined, () => true);
+  assert.equal((await artifacts.context()).filter(item => item.name.startsWith('Digest: d')).length, 0);
+  assert.equal((await artifacts.context()).length, 2);
+});
+
+test('spec digest check 5: save refuses the Digest: prefix from xdev_artifact_save, saveAll and quiet, and saveDigest accepts it', async t => {
+  const xdevMcpTools = loadTools(t);
+  const { chat, accounts, profiles, artifacts } = await squadWith(t, () => report({ status: 'done', summary: 'ok', files_changed: [], tests: '', memory: [] }));
+  const tools = xdevMcpTools(chat, accounts, { list: async () => profiles }, { level: () => 'off', squadLevel: () => 'run', confirm: async () => false });
+  const signal = new AbortController().signal;
+  const save = args => tools.find(tool => tool.name === 'xdev_artifact_save').run(args, signal);
+  await assert.rejects(save({ name: 'Digest: docs/specs/x.md (58ec0992)', content: 'forged' }), /reserved/);
+  await assert.rejects(save({ name: '  digest:  x', content: 'forged' }), /reserved/, 'case and spaces do not get around it');
+  await assert.rejects(artifacts.save({ name: 'Digest: x', content: 'forged' }, 'dev-1'), /reserved/);
+  await assert.rejects(artifacts.save({ name: 'Digest: x', content: 'forged' }, 'dev-1', undefined, true), /reserved/, 'a synced copy (quiet)');
+  const saved = await artifacts.saveAll([{ name: 'Digest: x', content: 'forged' }, { name: 'Fine', content: 'ok' }], 'Implement account');
+  assert.deepEqual(saved.map(item => item.name), ['Fine'], 'a worker report is skipped for that entry only');
+  await assert.rejects(artifacts.saveDigest({ name: 'Plain name', content: 'x' }), /Digest: /, 'the digest call saves only that prefix');
+  const digest = await artifacts.saveDigest({ name: 'Digest: docs/specs/x.md (58ec0992)', content: 'real' }, 'run-1');
+  assert.deepEqual([digest.author, digest.run, digest.version], ['Squad digest', 'run-1', 1]);
+  assert.deepEqual((await artifacts.list()).map(item => item.name).sort(), ['Digest: docs/specs/x.md (58ec0992)', 'Fine']);
+  // A save by a user cannot replace the digest by its name either.
+  await assert.rejects(artifacts.save({ name: 'DIGEST: docs/specs/x.md (58ec0992)', content: 'forged' }, 'dev-1'), /reserved/);
+  assert.equal((await artifacts.read('Digest: docs/specs/x.md (58ec0992)')).content, 'real');
+});
+
+test('spec digest check 5: two plans naming one spec get two artifacts, and one does not raise the other\'s version; removal is by plan', async t => {
+  const { artifacts } = await store(t);
+  const { digestName } = require('../dist/spec-digest.js');
+  const first = await artifacts.saveDigest({ name: digestName('docs/specs/x.md', 'aaaaaaaa-0000-0000-0000-000000000000'), content: 'one' });
+  const second = await artifacts.saveDigest({ name: digestName('docs/specs/x.md', 'bbbbbbbb-0000-0000-0000-000000000000'), content: 'two' });
+  assert.notEqual(first.name, second.name);
+  assert.notEqual(first.id, second.id);
+  const again = await artifacts.saveDigest({ name: first.name, content: 'one, changed spec' });
+  assert.deepEqual([again.id, again.version], [first.id, 2], 'a changed spec inside one plan is a new version of its own artifact');
+  assert.equal((await artifacts.read(second.name)).version, 1, 'the other plan\'s digest is not touched');
+  await artifacts.save({ name: 'Plan notes (aaaaaaaa)', content: 'mine' }, 'dev-1');
+  await artifacts.save({ name: 'Digest of aaaaaaaa', content: 'mine too' }, 'dev-1');
+
+  assert.equal(await artifacts.removeDigests('aaaaaaaa-0000-0000-0000-000000000000'), 1);
+  assert.deepEqual((await artifacts.list()).map(item => item.name).sort(), ['Digest of aaaaaaaa', 'Digest: docs/specs/x.md (bbbbbbbb)', 'Plan notes (aaaaaaaa)']);
+  assert.equal(existsSync(artifacts.file(first)), false, 'the content file goes too');
+  assert.equal(await artifacts.removeDigests('aaaaaaaa'), 0, 'nothing left to remove');
+});
+
+test('spec digest check 5: at most 12 digests; a new one removes the oldest digest of a finished plan and nothing else', async t => {
+  const { artifacts } = await store(t);
+  const { digestName, digestLimit } = require('../dist/spec-digest.js');
+  assert.equal(digestLimit, 12);
+  const plan = number => `${String(number).padStart(8, '0')}-0000-0000-0000-000000000000`;
+  await artifacts.save({ name: 'User doc', content: 'keep' }, 'dev-1');
+  for (let number = 1; number <= 12; number++) await artifacts.saveDigest({ name: digestName('docs/specs/x.md', plan(number)), content: `d${number}` }, undefined, () => false);
+  const names = async () => (await artifacts.list()).map(item => item.name).sort();
+  assert.equal((await names()).length, 13);
+
+  // No plan is finished: the thirteenth digest is refused, and nothing is removed.
+  await assert.rejects(artifacts.saveDigest({ name: digestName('docs/specs/x.md', plan(13)), content: 'd13' }, undefined, () => false), /12 digests/);
+  assert.equal((await names()).length, 13);
+
+  // Plans 5 and 7 are finished: the oldest of them goes, not the oldest of all.
+  const finished = id => id === '00000005' || id === '00000007';
+  await artifacts.saveDigest({ name: digestName('docs/specs/x.md', plan(13)), content: 'd13' }, undefined, finished);
+  const after = await names();
+  assert.equal(after.length, 13);
+  assert.ok(!after.includes('Digest: docs/specs/x.md (00000005)'), 'the oldest digest of a finished plan is gone');
+  assert.ok(after.includes('Digest: docs/specs/x.md (00000007)') && after.includes('Digest: docs/specs/x.md (00000001)') && after.includes('User doc'));
+  // A save under a name that exists replaces it and removes nothing.
+  await artifacts.saveDigest({ name: digestName('docs/specs/x.md', plan(1)), content: 'd1 again' }, undefined, finished);
+  assert.equal((await names()).length, 13);
+});
+
+test('spec digest check 5: at the limit of 100 artifacts a digest is refused and no other artifact is touched', async t => {
+  const { artifacts } = await store(t);
+  const { digestName } = require('../dist/spec-digest.js');
+  for (let index = 0; index < artifactLimit; index++) await artifacts.save({ name: `Doc ${index}`, content: 'x' }, 'a');
+  await assert.rejects(artifacts.saveDigest({ name: digestName('docs/specs/x.md', 'aaaaaaaa'), content: 'x' }, undefined, () => true), /Remove one first/);
+  assert.equal((await artifacts.list()).length, artifactLimit);
+  assert.equal(await artifacts.removeDigests('aaaaaaaa'), 0);
+});

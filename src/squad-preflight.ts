@@ -3,6 +3,7 @@ import { agreementFindingText, type AgreementPart } from './command-agreement';
 import { readService } from './squad-services';
 import { allowedFor, listFor, repositoryLists, verifyPlanFor } from './squad-verify';
 import { readCommands, splitCommand, type DroppedCommand } from './squad-worker';
+import { commandTable } from './xdev-run';
 
 /**
  * The check of the setup before a plan is approved (and for the workspace without a plan). Plain facts in, findings
@@ -182,9 +183,17 @@ const running = /\b(?:run|runs|running|execute|executes|build with)\b/i;
 const version = /^[v<>=~^]*\d[\w.+-]*$/;
 const leadingVariables = /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/;
 
-/** Whether the command is covered by `Bash(<allowed>:*)`: the same words, or the allowed words followed by more. */
+/**
+ * Whether the command is covered by `Bash(<allowed>:*)`: the same words, or the allowed words followed by more.
+ * `xdev-run <id>` is the allowed command of that id, so it is covered when the id exists; `xdev-run` with anything else
+ * (`xdev-run npm test`) is not.
+ */
 function covered(command: string, allowed: readonly string[]): boolean {
   const text = command.replace(leadingVariables, '').trim().replace(/\s+/g, ' ');
+  if (text === 'xdev-run' || text.startsWith('xdev-run ')) {
+    const id = /^xdev-run (t[1-9]\d*)(?: |$)/.exec(text)?.[1];
+    return Boolean(id) && commandTable(allowed).some(entry => entry.id === id);
+  }
   return [...alwaysAllowed, ...allowed.map(entry => splitCommand(entry).command.trim().replace(/\s+/g, ' '))]
     .some(rule => text === rule || text.startsWith(`${rule} `));
 }
@@ -313,7 +322,7 @@ export function preflight(input: PreflightInput): PreflightFinding[] {
     const repo = task.repo;
     const allowed = input.repos[repo]?.allowed;
     if (!allowed || allowed.includes('*')) continue;
-    const words = new Set([...commandWords, ...allowed.map(entry => splitCommand(entry).command.trim().split(/\s+/)[0])]);
+    const words = new Set([...commandWords, 'xdev-run', ...allowed.map(entry => splitCommand(entry).command.trim().split(/\s+/)[0])]);
     for (const command of briefCommands(task.brief, words)) {
       if (covered(command, allowed)) continue;
       found.push({

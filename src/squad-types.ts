@@ -261,6 +261,9 @@ export interface RunRecord {
   title?: string;
   /** The parallel plan this run is one task of; its runs can be combined when they are finished. */
   batch?: string;
+  /** The plan this run was made from, and the specs two or more of its tasks name: Squad gives their digests to the steps (spec-digest.ts). */
+  planId?: string;
+  specs?: { repo: string; path: string }[];
   /** For a run that combines others: each run it was asked to merge, and the files that kept one out. */
   combined?: CombinedRun[];
   /** The run this one was merged into. */
@@ -578,6 +581,8 @@ export interface WorkerHost {
   services?(): ServicesConfig | Promise<ServicesConfig>;
   /** Trailers added to every commit of a run, and the convention Implement workers write commit messages in. */
   commitOptions?(): { trailers: readonly string[]; convention?: string };
+  /** xdevAi.squad.specDigest and its limits; undefined when it is off. Without it no spec is digested. */
+  specDigest?(): { minLines: number; maxChars: number } | undefined;
   /**
    * What the check of the setup needs to know about these repositories, from the settings: for each its dropped command
    * entries, verify commands, allowed commands, and the reason its service is not used. Starts no process.

@@ -227,6 +227,15 @@ test('an allowed command of a folder is matched by the command itself, and the f
   assert.deepEqual(found.map(quoted), ['uv sync']);
 });
 
+test('check 7 (xdev-run): `xdev-run t1` in a brief is the allowed command of id t1; `xdev-run npm test` or an id past the list is not allowed', () => {
+  const check = brief => preflight({ tasks: [{ role: 'Implement', repo: '.', brief, task: 1 }], repos: { '.': repo() } });
+  assert.deepEqual(codes(check('Run `xdev-run t1` and `xdev-run t2 --grep x` to check.')), []);
+  const found = check('Run `xdev-run npm test` to check.');
+  assert.deepEqual(codes(found), ['command-not-allowed']);
+  assert.equal(quoted(found[0]), 'xdev-run npm test');
+  assert.deepEqual(codes(check('Run `xdev-run t3` to check.')), ['command-not-allowed'], 'the list has two entries');
+});
+
 test('"*" as allowed commands silences command-not-allowed; Review and unknown allowed commands are not read', () => {
   const brief = 'Run `docker compose up`.';
   assert.deepEqual(preflight({ tasks: [{ role: 'Implement', repo: '.', brief }], repos: { '.': repo({ allowed: ['*'] }) } }), []);

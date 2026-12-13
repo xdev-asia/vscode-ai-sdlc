@@ -1,5 +1,5 @@
 import { spawn as spawnProcess, type ChildProcess, type SpawnOptions } from 'node:child_process';
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, sep, win32 } from 'node:path';
 import { gitProgram } from './git-program';
@@ -9,6 +9,7 @@ import type { WorkerMcp } from './squad-mcp';
 import { noCounts, totalOf, type TokenCounts } from './squad-tokens';
 import { shellCrashed } from './team-git';
 import { terminalProfileEnv, type TerminalProfile } from './terminal-profiles';
+import { commandTable, runRules, shimScripts, type RunEntry } from './xdev-run';
 
 export const workerStatuses = ['done', 'blocked'] as const;
 export type WorkerStatus = typeof workerStatuses[number];
@@ -120,6 +121,11 @@ export interface WorkerSettings {
   codexModel?: string;
   /** The sandbox Codex confines a worker's commands with on Windows. */
   codexWindowsSandbox?: 'mxc' | 'elevated';
+  /**
+   * Gives the roles that edit `xdev-run <id>`: an allowed command by id, printing the failures and a summary, with the
+   * full log in a read-only folder (xdevAi.squad.filterTestOutput).
+   */
+  filterOutput?: boolean;
 }
 
 /**
@@ -268,7 +274,7 @@ export const editsFiles = (role: Role, mode: WorkerMode): boolean => mode === 'w
  * whole machine, including the sign-in files of the other accounts.
  */
 export function workerTools(
-  role: Role, mode: WorkerMode, allowedCommands: readonly string[], codegraph = false
+  role: Role, mode: WorkerMode, allowedCommands: readonly string[], codegraph = false, filterOutput = false
 ): { tools: string[]; allowed: string[] } {
   const reads = [...gitRead, ...(codegraph ? codegraphRead : [])];
   // Lead plans and answers questions with read-only access, so it can check files instead of guessing.
@@ -277,10 +283,35 @@ export function workerTools(
   // Claude Code checks each part of `cd api && uv run pytest` on its own and lets `cd` into a folder of the working
   // directory pass, so a command for a folder is allowed by the rule for the command itself.
   const commands = allowedCommands.includes('*') ? ['Bash'] : [...new Set(allowedCommands.map(command => `Bash(${splitCommand(command).command}:*)`))];
+  // xdev-run takes only the id of an allowed command and plain arguments, so it runs nothing the list does not allow.
+  // It is not an entry of the list: the list stays the one place that says what may run.
+  const runner = filterOutput && commandTable(allowedCommands).length ? [xdevRunRule] : [];
   return {
     tools: [...readTools, 'Edit', 'Write', 'Bash'],
-    allowed: [...reads, editHere, ...commands]
+    allowed: [...reads, editHere, ...commands, ...runner]
   };
+}
+
+/** The rule that lets a worker run `xdev-run <id>`. */
+export const xdevRunRule = 'Bash(xdev-run:*)';
+
+/** The wrapper behind the shim: media/ beside dist/. */
+export const xdevRunScript = join(__dirname, '..', 'media', 'xdev-run.cjs');
+
+/**
+ * Prepares xdev-run in a run's private folder, in this order: the `logs` folder, the rules file (only the user may
+ * read it), then the shims: an extensionless `#!/bin/sh` script for Git Bash and other shells, and a `.cmd` for cmd and
+ * PowerShell. Puts nothing on PATH: the caller puts `folder` first. Returns the folder of the logs.
+ */
+export function writeTestRunner(folder: string, root: string, table: readonly RunEntry[], wrapper: string = xdevRunScript): string {
+  const logs = join(folder, 'logs');
+  mkdirSync(logs, { mode: 0o700 });
+  const rules = join(folder, 'xdev-run.json');
+  writeFileSync(rules, JSON.stringify(runRules(root, logs, table)), { mode: 0o600 });
+  const scripts = shimScripts(wrapper, rules);
+  writeFileSync(join(folder, 'xdev-run'), scripts.sh, { mode: 0o700 });
+  if (scripts.cmd) writeFileSync(join(folder, 'xdev-run.cmd'), scripts.cmd, { mode: 0o700 });
+  return logs;
 }
 
 /**
@@ -458,6 +489,8 @@ export function runMcp(mode: WorkerMode, settings: WorkerSettings): WorkerMcp | 
 export interface WorkerFiles {
   system: string;
   mcp?: string;
+  /** The folder of xdev-run's logs, when the run has xdev-run: the worker may read it and not change it. */
+  logs?: string;
 }
 
 /**
@@ -475,11 +508,13 @@ export function workerArguments(
   request: Omit<WorkerRequest, 'executable' | 'profile' | 'cwd' | 'signal'> & { profile?: Pick<TerminalProfile, 'configDir'>; cwd?: string }, files: WorkerFiles
 ): string[] {
   const { role, mode, settings, resume, persist } = request;
+  // The log folder comes after the readDirs, with the same rules: read, never edited, never a folder to cd into.
+  const reads = [...request.readDirs ?? [], ...(files.logs ? [files.logs] : [])];
   const denied = [
     ...envDenyRules(settings.denyRead ?? []), ...accountDenyRules(request.accounts ?? [], request.profile?.configDir),
-    ...readOnlyRules(request.readDirs ?? [], editsFiles(role, mode) ? request.cwd : undefined), gitPrintsOnly
+    ...readOnlyRules(reads, editsFiles(role, mode) ? request.cwd : undefined), gitPrintsOnly
   ];
-  const { tools, allowed } = workerTools(role, mode, settings.allowedCommands.filter(validCommand), settings.codegraph);
+  const { tools, allowed } = workerTools(role, mode, settings.allowedCommands.filter(validCommand), settings.codegraph, settings.filterOutput);
   const mcp = files.mcp ? runMcp(mode, settings) : undefined;
   if (mcp) allowed.push(...mcp.allowed);
   const args = [
@@ -493,7 +528,7 @@ export function workerArguments(
   ];
   if (mcp) args.push('--mcp-config', files.mcp!);
   if (allowed.length) args.push('--allowedTools', allowed.join(','));
-  for (const dir of request.readDirs ?? []) args.push('--add-dir', dir);
+  for (const dir of reads) args.push('--add-dir', dir);
   args.push('--disallowedTools', denied.join(','));
   if (settings.budgetUsd > 0) args.push('--max-budget-usd', String(settings.budgetUsd));
   if (settings.model) args.push('--model', settings.model);
@@ -515,7 +550,8 @@ export function launch(
   executable: string, args: readonly string[], platform: NodeJS.Platform = process.platform, comSpec: string | undefined = process.env.ComSpec,
   product: { name: string; setting: string } = { name: 'Claude Code', setting: 'xdevAi.claudeExecutable' }
 ): { command: string; args: string[] } {
-  if (platform !== 'win32' || !/\.cmd$/i.test(executable)) return { command: executable, args: [...args] };
+  // A .bat runs through cmd.exe as a .cmd does (gradlew.bat, for an allowed command run by xdev-run).
+  if (platform !== 'win32' || !/\.(?:cmd|bat)$/i.test(executable)) return { command: executable, args: [...args] };
   const unsafe = [executable, ...args].find(value => cmdRefuses.test(value));
   if (unsafe !== undefined) {
     throw new Error(`${product.name} is installed as a .cmd script, and Windows cannot pass this value to it safely: ${unsafe.slice(0, 80)}. `
@@ -572,8 +608,15 @@ export function resumeArguments(sessionId: string, readDirs: readonly string[], 
   return ['--resume', sessionId, ...terminalReads(readDirs, cwd, closedDirs)];
 }
 
-export function workerEnvironment(profile: TerminalProfile, base: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+/** The environment of a worker; `firstOnPath`, a run's folder with the xdev-run shim, comes before every folder of PATH. */
+export function workerEnvironment(
+  profile: TerminalProfile, base: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, firstOnPath?: string
+): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...base };
+  if (firstOnPath) {
+    const key = Object.keys(env).find(name => platform === 'win32' ? name.toUpperCase() === 'PATH' : name === 'PATH') ?? 'PATH';
+    env[key] = env[key] ? `${firstOnPath}${platform === 'win32' ? ';' : ':'}${env[key]}` : firstOnPath;
+  }
   // Windows reads a name without regard to case, so "anthropic_base_url" is the same variable as "ANTHROPIC_BASE_URL"; elsewhere it is another one.
   const drop = (name: string) => {
     for (const key of Object.keys(env)) if (platform === 'win32' ? key.toUpperCase() === name.toUpperCase() : key === name) delete env[key];
@@ -1158,10 +1201,14 @@ export function runClaude(request: WorkerRequest, spawn: Spawn = spawnProcess, s
   const folder = mkdtempSync(join(tmpdir(), 'xdev-squad-run-'));
   let result = '';
   const calls = new Map<string, WorkerActivity>();
-  // One environment for the probe and for the CLI.
-  const env = workerEnvironment(profile, { ...process.env, ...settings.env });
+  // xdev-run for a role that edits, when the setting is on and the allowed list has ids ("*" has none).
+  const runner = settings.filterOutput && editsFiles(request.role, request.mode) ? commandTable(settings.allowedCommands.filter(validCommand)) : [];
+  // One environment for the probe and for the CLI. The run's folder, with the xdev-run shim, is first on PATH.
+  const env = workerEnvironment(profile, { ...process.env, ...settings.env }, process.platform, runner.length ? folder : undefined);
   return Promise.resolve().then(() => shell ? shellReady(request, env, shell) : undefined).then(() => {
-    const files: WorkerFiles = { system: join(folder, 'system.md'), ...(mcp ? { mcp: join(folder, 'mcp.json') } : {}) };
+    // The log folder, the rules file and the shims exist before the arguments that name the log folder are built.
+    const logs = runner.length ? writeTestRunner(folder, cwd, runner) : undefined;
+    const files: WorkerFiles = { system: join(folder, 'system.md'), ...(mcp ? { mcp: join(folder, 'mcp.json') } : {}), ...(logs ? { logs } : {}) };
     writeFileSync(files.system, request.system, { mode: 0o600 });
     if (files.mcp) writeFileSync(files.mcp, JSON.stringify({ mcpServers: mcp!.servers }), { mode: 0o600 });
     return runProcess({

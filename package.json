@@ -1068,6 +1068,11 @@
           ],
           "markdownDescription": "Command prefixes that headless Claude Code workers (Implement and Tests) may run without asking, for example `npm test` or `dotnet test`. Other shell commands are denied and reported in the chat. Read-only git commands are always allowed. For a folder of a monorepo, write `{ \"cwd\": \"api\", \"command\": \"python -m uv run pytest\" }` or `\"cd api && python -m uv run pytest\"`. Entries with pipes, redirects, quotes, backslashes, or PowerShell syntax are left out; **Squad → Project** and the MCP plan tools (`effectiveAllowedCommands`, `droppedCommands`) show what was left out and why. Use `\"*\"` to let them run any shell command without asking."
         },
+        "xdevAi.squad.filterTestOutput": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Lets headless Claude Code workers that edit files (Implement and Tests) run an allowed command by its id, as `xdev-run t1`: they read only the failures and a short summary of the output, and the full log is kept in a read-only folder of the run that they can open, so a long test run uses fewer tokens. The ids (`t1`, `t2`, …) follow `#xdevAi.squad.workerAllowedCommands#` plus the repository's own list, and `xdev-run` takes plain extra arguments only, so it runs nothing those lists do not allow. Needs `node` on the worker's PATH. Off until its saving is measured."
+        },
         "xdevAi.sdlc.verifyCommands": {
           "type": "array",
           "items": {
@@ -1170,6 +1175,25 @@
           "maximum": 50,
           "scope": "application",
           "markdownDescription": "The most a lead may give one task as its `budgetUsd` (per attempt, in USD), when it submits a plan. A task's budget replaces `xdevAi.squad.workerBudgetUsd` for that task; a task without one keeps `workerBudgetUsd`, whatever this is. Set only in user settings, not by a workspace, so that a project cannot raise what a lead may spend."
+        },
+        "xdevAi.squad.specDigest": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "markdownDescription": "When two or more tasks of a plan name the same long spec (a `.md` file in the repository), give every step a digest of it in the prompt: the title, the goal, acceptance checks, open questions and design kept, the other sections reduced to their first paragraph, and the cut headings listed. The full file stays the authority. Squad makes the digest itself, with no model call, and keeps it as a `Digest: …` artifact until the plan's last run is finished or removed. It changes a prompt only when two tasks name one long spec."
+        },
+        "xdevAi.squad.specDigestMinLines": {
+          "type": "integer",
+          "default": 120,
+          "minimum": 20,
+          "markdownDescription": "A spec needs at least this many lines to be digested (`xdevAi.squad.specDigest`)."
+        },
+        "xdevAi.squad.specDigestMaxChars": {
+          "type": "integer",
+          "default": 3000,
+          "minimum": 500,
+          "maximum": 20000,
+          "markdownDescription": "The most characters of one spec digest. The digests of one prompt are at most twice this in all. A spec with fewer characters than this is not digested (`xdevAi.squad.specDigest`)."
         },
         "xdevAi.squad.accountCheck": {
           "type": "string",

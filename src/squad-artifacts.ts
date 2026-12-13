@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { digestAuthor, digestLimit, digestPlan, digestPrefix, isDigestName } from './spec-digest';
 
 export const artifactKinds = ['markdown', 'html', 'text', 'json'] as const;
 export type ArtifactKind = typeof artifactKinds[number];
@@ -40,6 +41,9 @@ export interface ArtifactInput {
   content?: unknown;
   link?: unknown;
 }
+
+/** A digest Squad made: its author and the reserved name both. A user's artifact that happens to be named `Digest: …` is not one. */
+const isDigest = (artifact: Pick<SquadArtifact, 'name' | 'author'>): boolean => artifact.author === digestAuthor && isDigestName(artifact.name);
 
 function nameOf(input: unknown): string {
   const name = typeof input === 'string' ? input.replace(/\s+/g, ' ').trim() : '';
@@ -112,9 +116,40 @@ export class SquadArtifacts {
     }
   }
 
-  /** Adds an artifact, or replaces the one with the same name. `quiet` is for a copy that came from a sync: listeners are not told. */
+  /**
+   * Adds an artifact, or replaces the one with the same name. `quiet` is for a copy that came from a sync: listeners are not told.
+   * The name prefix `Digest: ` is reserved for `saveDigest`: no other caller can create or replace a digest.
+   */
   async save(input: ArtifactInput, author: string, run?: string, quiet = false): Promise<SquadArtifact> {
+    return this.put(input, author, run, quiet);
+  }
+
+  /**
+   * Saves the digest of a spec (see spec-digest.ts) under the fixed author `Squad digest`. At most `digestLimit` digests are
+   * kept: a new one past that removes the oldest digest of a plan that `finished` names (by the 8 characters of its id) and
+   * no other artifact; when there is none, or the project holds its 100 artifacts, the save is refused.
+   */
+  async saveDigest(input: ArtifactInput, run?: string, finished: (planId: string) => boolean = () => false): Promise<SquadArtifact> {
+    if (typeof input?.name !== 'string' || !isDigestName(nameOf(input.name))) throw new Error(`A digest is named “${digestPrefix}…”.`);
+    return this.put({ ...input, kind: 'markdown' }, digestAuthor, run, true, finished);
+  }
+
+  /** Removes the digests of one plan (by its id, or the first 8 characters of it), and only those. Returns how many. */
+  async removeDigests(planId: string): Promise<number> {
+    const plan = planId.slice(0, 8);
+    return this.update(async artifacts => {
+      const mine = artifacts.filter(item => isDigest(item) && digestPlan(item.name) === plan);
+      for (const item of mine) {
+        artifacts.splice(artifacts.indexOf(item), 1);
+        await rm(this.file(item), { force: true });
+      }
+      return mine.length;
+    });
+  }
+
+  private async put(input: ArtifactInput, author: string, run: string | undefined, quiet: boolean, finished?: (planId: string) => boolean): Promise<SquadArtifact> {
     const name = nameOf(input?.name);
+    if (!finished && isDigestName(name)) throw new Error(`The name prefix “${digestPrefix}” is reserved for the spec digests Squad makes. Choose another name.`);
     const content = typeof input?.content === 'string' ? input.content : '';
     if (!content.trim() || content.length > artifactContentLimit) throw new Error(`Give the artifact content of up to ${artifactContentLimit.toLocaleString('en-US')} characters.`);
     const description = typeof input?.description === 'string' ? input.description.replace(/\s+/g, ' ').trim().slice(0, artifactDescriptionLimit) : '';
@@ -124,6 +159,16 @@ export class SquadArtifacts {
     const by = author.replace(/\s+/g, ' ').trim().slice(0, 60) || 'Unknown';
     const artifact = await this.update(async artifacts => {
       const existing = artifacts.find(item => item.name.toLowerCase() === name.toLowerCase());
+      if (!existing && finished) {
+        const digests = artifacts.filter(isDigest);
+        if (digests.length >= digestLimit) {
+          // The oldest first; the first in the index when two were saved in the same millisecond.
+          const gone = digests.filter(item => finished(digestPlan(item.name) ?? '')).reduce<SquadArtifact | undefined>((oldest, item) => !oldest || item.updated < oldest.updated ? item : oldest, undefined);
+          if (!gone) throw new Error(`A project keeps at most ${digestLimit} digests, and none of them is of a finished plan.`);
+          artifacts.splice(artifacts.indexOf(gone), 1);
+          await rm(this.file(gone), { force: true });
+        }
+      }
       if (!existing && artifacts.length >= artifactLimit) throw new Error(`A project keeps ${artifactLimit} artifacts. Remove one first.`);
       const now = Date.now();
       const next: SquadArtifact = {
@@ -175,7 +220,8 @@ export class SquadArtifacts {
 
   /** What a worker is told: the newest artifacts and the file each one can be read from. */
   async context(limit = 20): Promise<{ name: string; kind: ArtifactKind; description?: string; by: string; file: string }[]> {
-    return (await this.list()).slice(0, limit).map(artifact => ({
+    // The digests of specs are in the prompt already; they would take the places of real documents, which count in the 20.
+    return (await this.list()).filter(artifact => !isDigest(artifact)).slice(0, limit).map(artifact => ({
       name: artifact.name, kind: artifact.kind, ...(artifact.description ? { description: artifact.description } : {}),
       by: artifact.author, file: this.file(artifact)
     }));
