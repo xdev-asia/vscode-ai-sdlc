@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import * as vscode from 'vscode';
 import type { Role } from './squad';
 import { approvalSettings, continueLimit, limitActions, poolModes, type SquadOptions } from './squad-chat';
-import { fixRoundLimit, stablePromptModes, stepCheckModes } from './squad-types';
+import { fixRoundLimit, handoffModes, stablePromptModes, stepCheckModes } from './squad-types';
 import { allEnvFiles, envFilesFor, loadEnv } from './squad-env';
 import { readMcpGrants, readProjectMcp, workerMcp, type McpGrant } from './squad-mcp';
 import { labelRoots, resolveRepository, type LabeledRoot } from './squad-codegraph';
@@ -93,6 +93,15 @@ export function stablePromptOption(): Pick<SquadOptions, 'stablePrompt'> {
   return { stablePrompt: stablePromptModes.find(candidate => candidate === mode) ?? 'off' };
 }
 
+/**
+ * xdevAi.squad.takeoverHandoff: what an account that takes a step over after a usage limit is told of the work done
+ * ('summary' unless set to 'none'). A window setting: it adds at most 3,000 characters to one prompt and no call.
+ */
+export function takeoverHandoffOption(): Pick<SquadOptions, 'takeoverHandoff'> {
+  const mode = squadSetting<string>('takeoverHandoff', 'summary');
+  return { takeoverHandoff: handoffModes.find(candidate => candidate === mode) ?? 'summary' };
+}
+
 /** `xdevAi.squad.planApproval` and `xdevAi.squad.approver`; unset or unknown values leave every decision to the user. */
 export function approval(): Pick<SquadOptions, 'planApproval' | 'approver'> {
   const config = vscode.workspace.getConfiguration('xdevAi.squad');
@@ -114,7 +123,8 @@ export function squadOptions(): SquadOptions {
     maxContinues: maxContinues(),
     ...stepCheckOptions(),
     ...escalationOptions(),
-    ...stablePromptOption()
+    ...stablePromptOption(),
+    ...takeoverHandoffOption()
   };
 }
 

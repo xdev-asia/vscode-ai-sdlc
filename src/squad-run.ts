@@ -11,6 +11,7 @@ import type { Role } from './squad';
 import { repoName } from './run-check';
 import { limited, maskValues, outputTail, readService, serviceEntry, waitReady, type ServiceRead } from './squad-services';
 import { checksSetting, leftRunningText, mayRun, notAgreedText, type AgreementState } from './command-agreement';
+import { handoffFor, lastText, type HandoffObject } from './squad-handoff';
 import { sessionFolder } from './squad-storage';
 import { readCodexTranscript, readTranscript, type TranscriptItem } from './squad-transcript';
 import {
@@ -838,7 +839,7 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
   const record = chat.run(id)!;
   const step = record.steps[index];
   const started = Date.now();
-  const { maxContinues, stepChecks, stablePrompt } = chat.options();
+  const { maxContinues, stepChecks, stablePrompt, takeoverHandoff } = chat.options();
   const stable = stablePrompt !== 'off';
   /** Why the step's last run stopped, when this run continues its session; undefined for a run with the full task. */
   const stop = !fix && agent.kind === 'claude' && step.stoppedBy && step.resume && !step.resolves ? step.stoppedBy : undefined;
@@ -955,6 +956,8 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
       let model = raise?.model ?? step.model;
       /** The account the step was taken over from. */
       let stopped: string | undefined;
+      /** What the account that stopped left for the one that takes over: its live log and its session, read before that account's log is replaced. */
+      let taken: TakenFrom | undefined;
       const tried = new Set([agent.id]);
       let problems = 0;
       /** Commands the worker tried, and those of them that did not run because Git Bash could not start. */
@@ -984,10 +987,19 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
         const environment = own.env && Object.keys(own.env).length
           ? { note: 'Already set for your commands from the project\'s .env files. Do not look for, read, or print .env files.', names: Object.keys(own.env).slice(0, 100) }
           : undefined;
-        const takenOver = !stopped ? undefined
-          : fix ? 'Another worker was fixing the failed checks of this task ("checks_failed") under an account that then had no usage left, and stopped. What it changed so far may be in your working directory: look at the uncommitted changes first, keep what is right, and fix the failures.'
-          : step.role === 'Review' ? 'Another worker started this review under an account that then had no usage left, and stopped without a report. Do the review from the start.'
-            : 'Another worker started this task under an account that then had no usage left, and stopped. What it changed so far may be in your working directory: look at the uncommitted changes first, keep what is right, and finish the task.';
+        // A takeover: the summary of what the account that stopped did (xdevAi.squad.takeoverHandoff), or the sentence of old.
+        let takenOver: string | HandoffObject | undefined;
+        if (stopped) {
+          const summary = takeoverHandoff === 'summary' && step.role !== 'Review';
+          const handoff = handoffFor({
+            mode: takeoverHandoff, from: stopped, review: step.role === 'Review', fix: !!fix, log: taken?.log ?? [],
+            changes: summary ? await chat.host!.worktrees.changes(tree).catch(() => []) : [],
+            progress: summary && taken ? await progressOf(taken, tree.path).catch(() => undefined) : undefined
+          });
+          takenOver = handoff.taken_over;
+          const record = { from: stopped, mode: handoff.mode, chars: handoff.chars };
+          await chat.updateRun(id, saved => { saved.steps[index].handoff = record; }, run);
+        }
         // A session keeps the system text it began with: one that started under `off` is resumed with the old text.
         const resuming = !!resumeId && !stopped;
         const sessionMode = resuming ? record.sessions.find(session => session.sessionId === resumeId)?.stable ?? 'off' : undefined;
@@ -1094,6 +1106,11 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
           }
           tried.add(next.id);
           moved = true;
+          // The failed run's session: the one it named, else the one it resumed, else the newest transcript of this worktree under its account.
+          const typed = error instanceof WorkerError ? error : attempt.error instanceof WorkerError ? attempt.error : undefined;
+          const sessionId = typed?.sessionId ?? (resumed ? resumeId : undefined)
+            ?? (from.profile.provider === 'claude' ? await newestSession(from.profile.configDir, tree.path, started).catch(() => undefined) : undefined);
+          taken = { profile: from.profile, sessionId, log: (run.log ?? []).map(item => ({ kind: item.kind, text: item.text })) };
           // A model is chosen for one CLI; the other CLI keeps its own.
           if (next.profile.provider !== from.profile.provider) model = undefined;
           const kept = model;
@@ -1241,7 +1258,7 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
     // The reason replaces the summary of an earlier attempt, which no longer describes the step.
     await chat.updateRun(id, (saved, state) => {
       const current = saved.steps[index];
-      Object.assign(current, { status: 'failed', summary: shorten(detail, 600), ms: elapsed(current), ended: Date.now() }, moved ? { ...planned, tookOver: undefined } : {});
+      Object.assign(current, { status: 'failed', summary: shorten(detail, 600), ms: elapsed(current), ended: Date.now() }, moved ? { ...planned, tookOver: undefined, handoff: undefined } : {});
       if (failed) recordFailedRun(saved, current, failed);
       if (keep) {
         // With the session's tokens so far, so the run that continues it counts only what it adds.
@@ -1264,6 +1281,26 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
     }, run).catch(() => undefined);
     throw new Error(`${step.role}: ${detail}`, { cause: error });
   }
+}
+
+/** What an account that stopped at its usage limit left: its profile, the session its run named or left, and its live log. */
+interface TakenFrom {
+  profile: TerminalProfile;
+  sessionId?: string;
+  log: { kind: string; text: string }[];
+}
+
+/**
+ * What the account that stopped last said, read from its transcript under its own config folder (the extension reads
+ * the file; the worker never does). Undefined with no session id or when the transcript says nothing. Throws when it
+ * cannot be read, which the caller takes as no progress.
+ */
+async function progressOf(taken: TakenFrom, cwd: string): Promise<string | undefined> {
+  const { profile, sessionId } = taken;
+  if (!sessionId || !/^[\w-]{1,80}$/.test(sessionId)) return undefined;
+  const items = profile.provider === 'codex' ? await readCodexTranscript(profile.configDir, sessionId, cwd)
+    : profile.provider === 'claude' ? await readTranscript(join(sessionFolder(profile.configDir, cwd), `${sessionId}.jsonl`), cwd) : [];
+  return lastText(items);
 }
 
 /** What is known of the worker run a step failed in: why, its session, its cost, and the account it ran under. */

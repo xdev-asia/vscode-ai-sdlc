@@ -416,7 +416,12 @@ test('review M1: a usage limit in a fix round hands the failures to the account 
   assert.equal(takeover.task, 'Build it', 'the brief is the context');
   assert.match(takeover.note, /Do not weaken or delete a test/);
   assert.deepEqual(takeover.allowed_commands, ['npm test']);
-  assert.match(takeover.taken_over, /fixing the failed checks/);
+  // B1 (d): the summary goes with the fix payload, which stays whole.
+  assert.equal(takeover.taken_over.from, 'Implement account');
+  assert.match(takeover.taken_over.note, /fixing the failed checks of this task \("checks_failed"\) and was stopped by an account limit.*Read `git diff`/);
+  assert.deepEqual(takeover.taken_over.changed_files.map(file => file.path), ['src/a.ts']);
+  assert.equal('progress' in takeover.taken_over, false, 'no session id and no transcript: no progress, no failure');
+  assert.deepEqual(Object.keys(takeover).filter(key => ['taken_over', 'checks_failed', 'note', 'allowed_commands'].includes(key)).sort(), ['allowed_commands', 'checks_failed', 'note', 'taken_over']);
   assert.equal(work()[3].resume, 's3', 'the next round resumes the session of the account that took over');
   assert.deepEqual(Object.keys(JSON.parse(work()[3].prompt)).sort(), ['allowed_commands', 'checks_failed', 'note']);
   assert.equal(step().profile, 'Review account');

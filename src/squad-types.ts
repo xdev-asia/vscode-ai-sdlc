@@ -168,17 +168,21 @@ export interface SquadOptions {
    * system prompt, when its --help lists that (xdevAi.squad.stablePrompt).
    */
   stablePrompt: StablePromptMode;
+  /** What an account that takes a step over after a usage limit is told of the work done (xdevAi.squad.takeoverHandoff). */
+  takeoverHandoff: HandoffMode;
 }
 
 export const stepCheckModes = ['off', 'report', 'fix'] as const;
 export type StepCheckMode = typeof stepCheckModes[number];
 export const stablePromptModes = ['off', 'prompt', 'prompt+flag'] as const;
 export type StablePromptMode = typeof stablePromptModes[number];
+export const handoffModes = ['none', 'summary'] as const;
+export type HandoffMode = typeof handoffModes[number];
 
 export const defaultSquadOptions: SquadOptions = {
   leadSessionTurns: 0, planApproval: 'manual', approver: 'human', accountPool: 'role', poolAccounts: [], onLimit: 'stop', resumeFeedback: false, maxParallel: 3,
   taskBudgetMaxUsd: 5, maxContinues: 0, stepChecks: 'off', maxFixRounds: 2, stepMaxUsd: 0,
-  escalateOnRetry: 'off', escalationMaxEffort: 'high', escalationModels: [], stablePrompt: 'off'
+  escalateOnRetry: 'off', escalationMaxEffort: 'high', escalationModels: [], stablePrompt: 'off', takeoverHandoff: 'summary'
 };
 
 /** The most continues a step may have, whatever the setting says. */
@@ -290,6 +294,12 @@ export interface RunStep extends Job {
   usage?: TokenCounts;
   /** Accounts that reached their usage limit on this step, before the step's account took it over. */
   tookOver?: string[];
+  /**
+   * What the last takeover of the step told the new account: the account the step was taken from, `summary` when
+   * Squad's handoff object went in the prompt or `none` when the one-sentence text did (a Review step, or the setting),
+   * and the characters of that `taken_over` value (xdevAi.squad.takeoverHandoff).
+   */
+  handoff?: { from: string; mode: HandoffMode; chars: number };
   /**
    * Why the step's last run stopped with its session kept in `resume`, and when. Running the step again continues
    * that session; Start over (`fresh`) clears both. A step saved before this was kept has none.
