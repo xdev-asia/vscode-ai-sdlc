@@ -157,15 +157,23 @@ export interface SquadOptions {
   escalationMaxEffort: WorkerEffort;
   /** The models a retry moves up through, cheapest first (xdevAi.squad.escalationModels); empty never changes the model. */
   escalationModels: string[];
+  /**
+   * 'prompt' gives every worker of a role the same system text and puts what varies by step in the prompt, ordered for a
+   * shared cache prefix; 'prompt+flag' also asks Claude Code to leave its own working-directory sections out of its
+   * system prompt, when its --help lists that (xdevAi.squad.stablePrompt).
+   */
+  stablePrompt: StablePromptMode;
 }
 
 export const stepCheckModes = ['off', 'report', 'fix'] as const;
 export type StepCheckMode = typeof stepCheckModes[number];
+export const stablePromptModes = ['off', 'prompt', 'prompt+flag'] as const;
+export type StablePromptMode = typeof stablePromptModes[number];
 
 export const defaultSquadOptions: SquadOptions = {
   leadSessionTurns: 0, planApproval: 'manual', approver: 'human', accountPool: 'role', poolAccounts: [], onLimit: 'stop', resumeFeedback: false, maxParallel: 3,
   taskBudgetMaxUsd: 5, maxContinues: 0, stepChecks: 'off', maxFixRounds: 2, stepMaxUsd: 0,
-  escalateOnRetry: 'off', escalationMaxEffort: 'high', escalationModels: []
+  escalateOnRetry: 'off', escalationMaxEffort: 'high', escalationModels: [], stablePrompt: 'off'
 };
 
 /** The most continues a step may have, whatever the setting says. */

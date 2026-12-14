@@ -1,4 +1,4 @@
-import { spawn as spawnProcess, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { execFile, spawn as spawnProcess, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -8,7 +8,7 @@ import type { Role } from './squad';
 import { envDenyRules, rulePath } from './squad-env';
 import type { WorkerMcp } from './squad-mcp';
 import { sessionFolder } from './squad-storage';
-import type { StepRaise } from './squad-types';
+import type { StablePromptMode, StepRaise } from './squad-types';
 import { noCounts, totalOf, type TokenCounts } from './squad-tokens';
 import { shellCrashed } from './team-git';
 import { terminalProfileEnv, type TerminalProfile } from './terminal-profiles';
@@ -303,6 +303,8 @@ export interface WorkerRequest {
   accounts?: readonly string[];
   /** Called for each tool the worker uses, while it runs. */
   onActivity?: (activity: WorkerActivity) => void;
+  /** xdevAi.squad.stablePrompt of a run step: 'prompt+flag' adds `excludeDynamicFlag` when the CLI lists it. */
+  stablePrompt?: StablePromptMode;
 }
 
 export type Spawn = (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
@@ -640,9 +642,13 @@ export interface WorkerFiles {
  * it may read and not change, and git's option to write to a file. Every folder of `readDirs` is passed on, as
  * before these rules; one that no rule can close (`cannotClose`) has none, so a caller that must keep a folder
  * unchanged does not list it then. `cwd` tells which folder a rule must not close for a role that edits files.
+ *
+ * `supported` lists the flags the CLI is known to accept (`supportsFlag`): `excludeDynamicFlag` is added only for
+ * `stablePrompt` 'prompt+flag' and only when listed, because a flag the CLI does not know would make it exit.
  */
 export function workerArguments(
-  request: Omit<WorkerRequest, 'executable' | 'profile' | 'cwd' | 'signal'> & { profile?: Pick<TerminalProfile, 'configDir'>; cwd?: string }, files: WorkerFiles
+  request: Omit<WorkerRequest, 'executable' | 'profile' | 'cwd' | 'signal'> & { profile?: Pick<TerminalProfile, 'configDir'>; cwd?: string }, files: WorkerFiles,
+  supported: readonly string[] = []
 ): string[] {
   const { role, mode, settings, resume, persist } = request;
   // The log folder comes after the readDirs, with the same rules: read, never edited, never a folder to cd into.
@@ -670,10 +676,45 @@ export function workerArguments(
   if (settings.budgetUsd > 0) args.push('--max-budget-usd', String(settings.budgetUsd));
   if (settings.model) args.push('--model', settings.model);
   if (workerEffort(settings.effort)) args.push('--effort', workerEffort(settings.effort)!);
+  if (request.stablePrompt === 'prompt+flag' && supported.includes(excludeDynamicFlag)) args.push(excludeDynamicFlag);
   if (resume) args.push('--resume', resume);
   if (mode !== 'work' && !persist) args.push('--no-session-persistence');
   return args;
 }
+
+/** Moves Claude Code's own working-directory, environment and git-status sections out of its system prompt ([Unverified]; see supportsFlag). */
+export const excludeDynamicFlag = '--exclude-dynamic-system-prompt-sections';
+
+/** What `<executable> --help` prints. Rejects when it cannot run or does not answer in time. */
+export type HelpText = (executable: string) => Promise<string>;
+
+const helpTimeoutMs = 5_000;
+
+const helpOf: HelpText = executable => new Promise((resolve, reject) => {
+  const start = launch(executable, ['--help']);
+  execFile(start.command, start.args, { timeout: helpTimeoutMs, windowsHide: true, maxBuffer: 1_000_000, encoding: 'utf8' }, (error, stdout) => error ? reject(error) : resolve(stdout));
+});
+
+/** The help of each executable, asked once: a failed ask is kept as no help, so a CLI that cannot answer is not asked at every step. */
+const helps = new Map<string, Promise<string | undefined>>();
+
+/**
+ * Whether the CLI at `executable` lists `flag` in its `--help`. The help is asked once per executable path and the answer
+ * kept for the life of the process; any error, a timeout or an empty help answers false, so a flag is never passed on
+ * without a true answer. `help` stands in for the CLI in tests.
+ */
+export async function supportsFlag(executable: string, flag: string, help: HelpText = helpOf): Promise<boolean> {
+  let asked = helps.get(executable);
+  if (!asked) {
+    asked = Promise.resolve().then(() => help(executable)).then(text => typeof text === 'string' && text ? text : undefined, () => undefined);
+    helps.set(executable, asked);
+  }
+  const text = await asked;
+  return !!text && new RegExp(`(?<![\\w-])${flag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`).test(text);
+}
+
+/** Answers whether the CLI at `executable` accepts `flag`; `supportsFlag` by default. */
+export type FlagCheck = (executable: string, flag: string) => Promise<boolean>;
 
 /** The characters `launch` refuses to hand a `.cmd` install, because cmd.exe would read them. */
 export const cmdRefuses = /[%&|<>^\r\n]/;
@@ -1339,9 +1380,13 @@ export async function shellStuckNow(cwd: string, env: NodeJS.ProcessEnv, check: 
  * tool calls feed `onActivity`, and the final result line is returned for the parse functions.
  *
  * Before a work step on Windows the worker's shell is probed (`shellReady`). A caller that gives its own `spawn`
- * gets no probe unless it gives `shell` too, so a stand-in for the CLI never starts the machine's real Git Bash.
+ * gets no probe unless it gives `shell` too, so a stand-in for the CLI never starts the machine's real Git Bash. The same
+ * goes for `flags`: without it no flag is added, so a stand-in never runs the machine's real CLI.
  */
-export function runClaude(request: WorkerRequest, spawn: Spawn = spawnProcess, shell: ShellCheck | undefined = spawn === spawnProcess ? {} : undefined): Promise<string> {
+export function runClaude(
+  request: WorkerRequest, spawn: Spawn = spawnProcess, shell: ShellCheck | undefined = spawn === spawnProcess ? {} : undefined,
+  flags: FlagCheck | undefined = spawn === spawnProcess ? supportsFlag : undefined
+): Promise<string> {
   const { executable, profile, cwd, settings, signal } = request;
   if (profile.provider !== 'claude') return Promise.reject(new Error('Headless workers need a Claude Code terminal account.'));
   signal?.throwIfAborted();
@@ -1366,8 +1411,10 @@ export function runClaude(request: WorkerRequest, spawn: Spawn = spawnProcess, s
     const files: WorkerFiles = { system: join(folder, 'system.md'), ...(mcp ? { mcp: join(folder, 'mcp.json') } : {}), ...(logs ? { logs } : {}) };
     writeFileSync(files.system, request.system, { mode: 0o600 });
     if (files.mcp) writeFileSync(files.mcp, JSON.stringify({ mcpServers: mcp!.servers }), { mode: 0o600 });
+    // Asked only for prompt+flag; a check that cannot be made, or that fails, adds nothing.
+    const supported = request.stablePrompt === 'prompt+flag' && flags && await flags(executable, excludeDynamicFlag).catch(() => false) ? [excludeDynamicFlag] : [];
     return runProcess({
-      name: 'Claude Code', start: launch(executable, workerArguments(request, files)), cwd,
+      name: 'Claude Code', start: launch(executable, workerArguments(request, files, supported)), cwd,
       env, input: request.prompt, signal, timeoutMs: settings.timeoutMs, spawn,
       hint: 'Sign in to the terminal account again if its session expired.',
       line: (event, text) => {

@@ -1277,6 +1277,22 @@
           "scope": "application",
           "markdownDescription": "The models `xdevAi.squad.escalateOnRetry` `effort+model` moves a retry through, cheapest first, such as `[\"haiku\", \"sonnet\", \"opus\"]`: at the effort cap the model becomes the entry after the step's current one. A step whose model is unknown or not in the list keeps its model. Empty (the default) never changes the model. Set only in user settings, not by a workspace."
         },
+        "xdevAi.squad.stablePrompt": {
+          "type": "string",
+          "enum": [
+            "off",
+            "prompt",
+            "prompt+flag"
+          ],
+          "enumDescriptions": [
+            "A worker's system text and prompt are as before.",
+            "Every worker of a role and a CLI gets the same system text; the repository, the other repositories, the service variables, the CodeGraph path and similar sentences move to a `context` text at the start of the prompt, whose keys are ordered so that the steps of a run share the longest prefix.",
+            "As prompt, and a Claude Code worker is also started with `--exclude-dynamic-system-prompt-sections` when its `--help` lists that flag."
+          ],
+          "default": "off",
+          "scope": "window",
+          "markdownDescription": "Make the text a headless worker starts with the same for every step of its role, so that a provider's prompt cache can be shared between steps. With `prompt`, the system text holds only what is the same for the whole project (the CLI's instructions, the notes on data and artifacts, the role and its instructions); what varies by step moves to a `context` text in the prompt, before the task. The prompt's keys are ordered with what is stable first and the task last. A fix round, a continue, a resume and a takeover keep their prompts as before and use the same system text. With `prompt+flag`, Squad also runs `claude --help` once per executable and adds `--exclude-dynamic-system-prompt-sections` only when the help lists it; a help that cannot be read adds nothing. Whether either saves tokens is not measured; compare the cache counts of the same step with each value before keeping it. A worker now reads where it works in its prompt instead of its system text, which may change its behaviour."
+        },
         "xdevAi.squad.specDigest": {
           "type": "boolean",
           "default": true,

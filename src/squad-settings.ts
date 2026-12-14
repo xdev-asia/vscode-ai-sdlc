@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import * as vscode from 'vscode';
 import type { Role } from './squad';
 import { approvalSettings, continueLimit, limitActions, poolModes, type SquadOptions } from './squad-chat';
-import { fixRoundLimit, stepCheckModes } from './squad-types';
+import { fixRoundLimit, stablePromptModes, stepCheckModes } from './squad-types';
 import { allEnvFiles, envFilesFor, loadEnv } from './squad-env';
 import { readMcpGrants, readProjectMcp, workerMcp, type McpGrant } from './squad-mcp';
 import { labelRoots, resolveRepository, type LabeledRoot } from './squad-codegraph';
@@ -84,6 +84,15 @@ export function escalationOptions(): Pick<SquadOptions, 'escalateOnRetry' | 'esc
   };
 }
 
+/**
+ * xdevAi.squad.stablePrompt: whether workers get one system text per role, with what varies by step in the prompt
+ * ('off' unless set). A window setting: it changes what a worker is told, not what it may spend or run.
+ */
+export function stablePromptOption(): Pick<SquadOptions, 'stablePrompt'> {
+  const mode = squadSetting<string>('stablePrompt', 'off');
+  return { stablePrompt: stablePromptModes.find(candidate => candidate === mode) ?? 'off' };
+}
+
 /** `xdevAi.squad.planApproval` and `xdevAi.squad.approver`; unset or unknown values leave every decision to the user. */
 export function approval(): Pick<SquadOptions, 'planApproval' | 'approver'> {
   const config = vscode.workspace.getConfiguration('xdevAi.squad');
@@ -104,7 +113,8 @@ export function squadOptions(): SquadOptions {
     taskBudgetMaxUsd: taskBudgetMaxUsd(),
     maxContinues: maxContinues(),
     ...stepCheckOptions(),
-    ...escalationOptions()
+    ...escalationOptions(),
+    ...stablePromptOption()
   };
 }
 

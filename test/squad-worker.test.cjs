@@ -548,3 +548,120 @@ test('A2 check 6 and 8: an unknown base goes to high; Codex stays within low, me
   assert.equal(noModel.ended, true);
   assert.equal(retryRung({ mode: 'effort', max: 'max', models: [], codex: true }).effort, 'high');
 });
+
+// C1 of docs/specs/2026-12-13-squad-ai-efficiency-design.md: a system text that is the same for every worker of a role.
+const stableProject = { artifacts: true };
+const claudeProfile = { provider: 'claude', name: 'Work', configDir: '/profiles/claude/11111111-1111-1111-1111-111111111111' };
+const codexProfile = { provider: 'codex', name: 'Codex', configDir: '/profiles/codex/22222222-2222-2222-2222-222222222222' };
+const stableFlag = '--exclude-dynamic-system-prompt-sections';
+
+test('C1 check 4: the stable system text of Implement, Review and Tests of one provider differs only in the role part', () => {
+  const { stableSystem, workerInstructions, headlessFor, dataNote, artifactNote } = require('../dist/squad-prompts.js');
+  for (const who of [claudeProfile, codexProfile]) {
+    const [implement, review, tests] = ['Implement', 'Review', 'Tests'].map(role => stableSystem(who, role, stableProject));
+    const without = (text, role) => text.replace(` You are ${role}. ${workerInstructions[role]}`, '');
+    assert.notEqual(implement, review);
+    assert.equal(without(implement, 'Implement'), without(review, 'Review'));
+    assert.equal(without(implement, 'Implement'), without(tests, 'Tests'));
+    assert.equal(without(implement, 'Implement'), `${headlessFor(who)}${dataNote}${artifactNote} Reply in the user's language.`);
+  }
+  assert.notEqual(stableSystem(claudeProfile, 'Implement', stableProject), stableSystem(codexProfile, 'Implement', stableProject), 'the provider is still part of it');
+  assert.ok(!stableSystem(claudeProfile, 'Implement', { artifacts: false }).includes('"artifacts" lists documents'));
+  assert.equal(stableSystem(claudeProfile, 'Implement', stableProject), stableSystem(claudeProfile, 'Implement', stableProject));
+});
+
+test('C1: the context text says what the old system text said about the step, once', () => {
+  const { stepContext, stepNotes, readOnlyGitNote, specDigestNote, testRunnerNote } = require('../dist/squad-prompts.js');
+  assert.equal(stepContext({}), '', 'a step with nothing to say has no context');
+  const parts = { target: 'api', others: true, services: ['API_DB_URL', 'API_CACHE_URL'], graph: '/graph/api', testRunner: true, digest: true };
+  const notes = stepNotes(parts);
+  assert.equal(notes.testRunner, testRunnerNote);
+  assert.equal(notes.digest, specDigestNote);
+  const text = stepContext(parts);
+  const table = [
+    'Your working directory is the root of the repository "api"; read a leading "api/" in a path as this directory.',
+    'Other steps of this run work in the other repositories; change only this one, and read "previous" for what they did.',
+    'the environment variables API_DB_URL, API_CACHE_URL are already set for your commands and point to it. Do not start or stop it yourself.',
+    'A CodeGraph index of the workspace is at /graph/api: run `codegraph explore -p /graph/api "<symbols or question>"` to locate code before searching files.',
+    testRunnerNote.trim(), specDigestNote.trim()
+  ];
+  for (const sentence of table) assert.equal(text.split(sentence).length - 1, 1, sentence);
+  assert.ok(!text.startsWith(' ') && !text.endsWith(' '));
+  assert.ok(stepContext({ target: 'api' }).startsWith('Your working directory'));
+  const blind = ' In this read-only sandbox "git status" and "git diff" fail';
+  const withChanges = stepContext({ blind, measured: { files: 2, truncated: true } });
+  assert.ok(withChanges.startsWith('In this read-only sandbox'));
+  assert.match(withChanges, /"changes" holds the uncommitted changes of this worktree as measured with git; it is cut short, so read the changed files themselves as well\.$/);
+  assert.doesNotMatch(stepContext({ blind, measured: { files: 0 } }), /"changes" holds/);
+  assert.equal(readOnlyGitNote(claudeProfile), '');
+});
+
+test('C1 check 3: the prompt keys are in the order of the design, with the step-specific ones last', () => {
+  const { inStableOrder, stableKeys } = require('../dist/squad-prompts.js');
+  const design = ['request', 'repository', 'other_repositories', 'context', 'allowed_commands', 'test_runner', 'commit_convention', 'environment_variables', 'memory', 'artifacts',
+    'spec_digest', 'previous', 'changed_files', 'changes', 'task', 'taken_over', 'checks_failed', 'note', 'your_question', 'answer', 'merge'];
+  assert.deepEqual([...stableKeys], design);
+  const shuffled = Object.fromEntries([...design].reverse().map(key => [key, key === 'memory' ? ['m'] : `value of ${key}`]));
+  assert.deepEqual(Object.keys(inStableOrder(shuffled)), design);
+  assert.equal(inStableOrder(shuffled).memory[0], 'm');
+  // A key that is absent stays absent, and an unknown one is kept, after the known ones.
+  const partial = inStableOrder({ task: 't', extra: 'e', request: 'r', context: undefined });
+  assert.deepEqual(Object.keys(JSON.parse(JSON.stringify(partial))), ['request', 'task', 'extra']);
+});
+
+test('C1 check 5: supportsFlag is true only when the help lists the flag, asks once per executable, and is false when the help fails', async () => {
+  const { supportsFlag } = require('../dist/squad-worker.js');
+  const asked = [];
+  const help = text => async executable => { asked.push(executable); if (text instanceof Error) throw text; return text; };
+  const listed = `Options:\n  -p, --print  Print\n      ${stableFlag}  Move dynamic sections\n  --verbose  Verbose\n`;
+  assert.equal(await supportsFlag('/bin/claude-listed', stableFlag, help(listed)), true);
+  assert.equal(await supportsFlag('/bin/claude-listed', stableFlag, help('never asked again')), true, 'the answer is kept');
+  assert.equal(await supportsFlag('/bin/claude-listed', '--verbose', help('never asked again')), true, 'one ask per executable, for every flag');
+  assert.deepEqual(asked, ['/bin/claude-listed']);
+  assert.equal(await supportsFlag('/bin/claude-plain', stableFlag, help('Options:\n  -p, --print  Print\n')), false);
+  assert.equal(await supportsFlag('/bin/claude-prefix', stableFlag, help(`  ${stableFlag}-more  Another flag\n  --not${stableFlag}\n`)), false, 'a longer name is another flag');
+  assert.equal(await supportsFlag('/bin/claude-fails', stableFlag, help(new Error('spawn ENOENT'))), false);
+  assert.equal(await supportsFlag('/bin/claude-empty', stableFlag, help('')), false);
+  assert.equal(await supportsFlag('/bin/claude-fails', stableFlag, help(listed)), false, 'a failed ask is an answer too, so a broken CLI is not asked on every step');
+  // The real ask: `<executable> --help`, with a short timeout, and false for a program that is not there.
+  assert.equal(await supportsFlag(process.execPath, '--check'), true);
+  assert.equal(await supportsFlag(process.execPath, '--exclude-dynamic-system-prompt-sections-nope'), false);
+  assert.equal(await supportsFlag(require('node:path').join(__dirname, 'no-such-claude-executable'), stableFlag), false);
+});
+
+test('C1 check 5: workerArguments adds the flag only for prompt+flag and a true answer', () => {
+  const base = { role: 'Implement', mode: 'work', prompt: 'p', system: 's', settings: { ...settings, effort: 'high' } };
+  const files = { system: '/tmp/x/system.md' };
+  const has = (request, supported) => workerArguments(request, files, supported).includes(stableFlag);
+  assert.equal(has({ ...base, stablePrompt: 'prompt+flag' }, [stableFlag]), true);
+  assert.equal(has({ ...base, stablePrompt: 'prompt+flag' }, []), false, 'no true answer, no flag');
+  assert.equal(has({ ...base, stablePrompt: 'prompt+flag' }), false, 'no answer asked, no flag');
+  assert.equal(has({ ...base, stablePrompt: 'prompt' }, [stableFlag]), false);
+  assert.equal(has({ ...base, stablePrompt: 'off' }, [stableFlag]), false);
+  assert.equal(has(base, [stableFlag]), false);
+  const args = workerArguments({ ...base, stablePrompt: 'prompt+flag' }, files, [stableFlag]);
+  assert.equal(args.filter(arg => arg === stableFlag).length, 1);
+  assert.deepEqual(workerArguments({ ...base, stablePrompt: 'prompt' }, files, [stableFlag]), workerArguments(base, files), 'every other argument is as before');
+  assert.deepEqual(args.filter(arg => arg !== stableFlag), workerArguments(base, files));
+});
+
+test('C1: runClaude asks the CLI about the flag once per run and adds it only when the answer is true', async () => {
+  const run = async (stablePrompt, answer) => {
+    const asked = [];
+    const finished = fakeSpawn(child => {
+      child.stdout.end(result({ structured_output: { status: 'done', summary: 'ok', files_changed: [], tests: '', memory: [] } }));
+      child.emit('close', 0);
+    });
+    const request = { executable: '/bin/claude', profile, cwd: '/repo/wt', role: 'Tests', mode: 'work', prompt: 'p', system: 's', settings, stablePrompt };
+    await runClaude(request, finished.spawn, undefined, async (executable, flag) => { asked.push([executable, flag]); return answer; });
+    return { args: finished.calls[0].args, asked };
+  };
+  const on = await run('prompt+flag', true);
+  assert.ok(on.args.includes(stableFlag));
+  assert.deepEqual(on.asked, [['/bin/claude', stableFlag]]);
+  assert.ok(!(await run('prompt+flag', false)).args.includes(stableFlag));
+  const prompt = await run('prompt', true);
+  assert.ok(!prompt.args.includes(stableFlag));
+  assert.deepEqual(prompt.asked, [], 'nothing is asked below prompt+flag');
+  assert.deepEqual((await run(undefined, true)).asked, []);
+});

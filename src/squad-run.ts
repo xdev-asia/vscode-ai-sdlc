@@ -29,7 +29,7 @@ import {
   type WorkerHost, type ServicesConfig
 } from './squad-types';
 import {
-  artifactNote, dataNote, gateEvidenceFor, headlessFor, knowledgeChanged, knowledgeUnchecked, knowledgeWithheld, readOnlyGitNote, roleInstructions, specDigestNote, testRunnerNote, textOnly, withNotices,
+  artifactNote, dataNote, gateEvidenceFor, headlessFor, knowledgeChanged, knowledgeUnchecked, knowledgeWithheld, inStableOrder, readOnlyGitNote, roleInstructions, stableSystem, stepContext as stepContextText, stepNotes, textOnly, withNotices,
   workerInstructions, workerText
 } from './squad-prompts';
 import { releaseDigests, stepDigests } from './squad-digest';
@@ -826,7 +826,8 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
   const record = chat.run(id)!;
   const step = record.steps[index];
   const started = Date.now();
-  const { maxContinues, stepChecks } = chat.options();
+  const { maxContinues, stepChecks, stablePrompt } = chat.options();
+  const stable = stablePrompt !== 'off';
   /** Why the step's last run stopped, when this run continues its session; undefined for a run with the full task. */
   const stop = !fix && agent.kind === 'claude' && step.stoppedBy && step.resume && !step.resolves ? step.stoppedBy : undefined;
   const continuing = stop && (step.continued ?? 0) < maxContinues ? stop.cause : undefined;
@@ -973,24 +974,37 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
           : fix ? 'Another worker was fixing the failed checks of this task ("checks_failed") under an account that then had no usage left, and stopped. What it changed so far may be in your working directory: look at the uncommitted changes first, keep what is right, and fix the failures.'
           : step.role === 'Review' ? 'Another worker started this review under an account that then had no usage left, and stopped without a report. Do the review from the start.'
             : 'Another worker started this task under an account that then had no usage left, and stopped. What it changed so far may be in your working directory: look at the uncommitted changes first, keep what is right, and finish the task.';
+        const notes = {
+          testRunner: !!testRunner, digest: digests.length > 0, target, others: others.length > 0, services: serviceNames, graph, blind,
+          measured: measured && { files: measured.files.length, truncated: measured.truncated }
+        };
+        const noted = stepNotes(notes);
+        const fields = {
+          request: record.request, task: brief, repository: target, other_repositories: others.length ? others : undefined,
+          taken_over: takenOver,
+          // A takeover has no session to resume, so it gets the failures, with the brief as its context.
+          checks_failed: fix && (stopped || newModel) ? fix.failed : undefined, note: fix && (stopped || newModel) ? fixNote : undefined,
+          // The step was blocked on a question; this is the answer.
+          your_question: step.answer ? step.question : undefined, answer: step.answer, merge: mergeNote || undefined,
+          allowed_commands: commands, test_runner: testRunner,
+          commit_convention: step.role === 'Implement' ? chat.host!.commitOptions?.().convention || undefined : undefined,
+          // Names only: the values reach the worker's commands as environment variables, never the prompt.
+          environment_variables: environment,
+          previous: context.previous.length ? context.previous : undefined, changed_files: changed.length ? changed : undefined,
+          changes: measured?.files.length ? measured : undefined, memory: context.memory,
+          artifacts: shared.length ? shared : undefined, spec_digest: digests.length ? digests : undefined
+        };
         const request: WorkerRequest = {
           executable: await chat.host!.executable(worker.profile.provider), profile: worker.profile, cwd: tree.path, role: step.role, mode: 'work',
-          prompt: JSON.stringify({
-            request: record.request, task: brief, repository: target, other_repositories: others.length ? others : undefined,
-            taken_over: takenOver,
-            // A takeover has no session to resume, so it gets the failures, with the brief as its context.
-            checks_failed: fix && (stopped || newModel) ? fix.failed : undefined, note: fix && (stopped || newModel) ? fixNote : undefined,
-            // The step was blocked on a question; this is the answer.
-            your_question: step.answer ? step.question : undefined, answer: step.answer, merge: mergeNote || undefined,
-            allowed_commands: commands, test_runner: testRunner,
-            commit_convention: step.role === 'Implement' ? chat.host!.commitOptions?.().convention || undefined : undefined,
-            // Names only: the values reach the worker's commands as environment variables, never the prompt.
-            environment_variables: environment,
-            previous: context.previous.length ? context.previous : undefined, changed_files: changed.length ? changed : undefined,
-            changes: measured?.files.length ? measured : undefined, memory: context.memory,
-            artifacts: shared.length ? shared : undefined, spec_digest: digests.length ? digests : undefined
+          ...(stable ? {
+            // xdevAi.squad.stablePrompt: the system text is the same for every worker of the role; what varies by step is the first object of the prompt.
+            prompt: JSON.stringify(inStableOrder({ ...fields, context: stepContextText(notes) || undefined })),
+            system: stableSystem(worker.profile, step.role, { artifacts: !!chat.artifacts }),
+            stablePrompt
+          } : {
+            prompt: JSON.stringify(fields),
+            system: `${headlessFor(worker.profile)}${noted.testRunner}${dataNote}${chat.artifacts ? artifactNote : ''}${noted.digest} You are ${step.role}. ${workerInstructions[step.role]}${noted.where} Reply in the user's language.`
           }),
-          system: `${headlessFor(worker.profile)}${testRunner ? testRunnerNote : ''}${dataNote}${chat.artifacts ? artifactNote : ''}${digests.length ? specDigestNote : ''} You are ${step.role}. ${workerInstructions[step.role]}${target ? ` Your working directory is the root of the repository "${target}"; read a leading "${target}/" in a path as this directory.` : ''}${others.length ? ' Other steps of this run work in the other repositories; change only this one, and read "previous" for what they did.' : ''}${serviceNames.length ? ` A service for this repository's tests runs for this run; the environment variables ${serviceNames.slice(0, 30).join(', ')} are already set for your commands and point to it. Do not start or stop it yourself.` : ''}${graph ? ` A CodeGraph index of the workspace is at ${graph}: run \`codegraph explore -p ${graph} "<symbols or question>"\` to locate code before searching files. Its paths point to the main checkout; edit the matching files in this worktree.` : ''}${blind}${blind && measured?.files.length ? ` "changes" holds the uncommitted changes of this worktree as measured with git${measured.truncated ? '; it is cut short, so read the changed files themselves as well' : ''}.` : ''} Reply in the user's language.`,
           settings: graph ? { ...settings, codegraph: true } : settings, signal: run.signal, onActivity: chat.track(run, step.role, worker.name)
         };
         let resumed = false;
