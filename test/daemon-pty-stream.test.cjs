@@ -137,8 +137,8 @@ test('review LOW: a resize sends no full screen to a tab that already holds more
     assert.equal(state().state, 'live', 'still under 1 MB: the tab gets live frames');
     owner.size(100, 30);
     await waitUntil(() => h.host.inspect(info.id).cols === 100, 5_000, 'the resize');
-    await sleep(100);
-    assert.equal(state().state, 'dropping', 'the screen waits until the tab drains');
+    // The host marks the tab after the resize lands: wait for it instead of a fixed 100 ms, which a loaded Windows runner missed.
+    await waitUntil(() => state().state === 'dropping', 5_000, 'the screen waits until the tab drains');
     slow.resume();
     await waitUntil(() => screens(slow).some(screen => screen.cols === 100), 15_000, 'the screen at the new size after the tab drained');
   } finally {
