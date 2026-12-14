@@ -600,7 +600,7 @@ test('A2 check 4 and (e): with effort, round 1 keeps the base, round 2 is one le
   assert.equal(step().escalated.length, 1);
   assert.deepEqual({ from: step().escalated[0].from, to: step().escalated[0].to }, { from: 'medium', to: 'high' });
   assert.match(step().escalated[0].why, /fix round 2/);
-  const lines = entries.filter(entry => entry.author === 'Squad' && /escalateOnRetry/.test(entry.text));
+  const lines = entries.filter(entry => entry.author === 'Squad' && /raised by xdevAi\.squad\.escalateOnRetry/.test(entry.text));
   assert.equal(lines.length, 1, 'one line per raise');
   assert.match(lines[0].text, /effort high \(was medium\)/);
 });
@@ -669,6 +669,138 @@ test('A2 check 6: with no known base the first raise goes to high, and the line 
   assert.equal(step().escalated[0].from, 'unknown');
   const line = entries.find(entry => /effort high/.test(entry.text) && /escalateOnRetry/.test(entry.text));
   assert.match(line.text, /not known/);
+});
+
+test('A2 review: a takeover during a raised fix round keeps the raised level under the new account', async t => {
+  const { work, step, runOnce } = await checkedRun(t, {
+    tasks: mediumTask, approver: 'ai', options: { ...escalating, onLimit: 'switch', escalateOnRetry: 'effort', escalationMaxEffort: 'xhigh' },
+    results: (command, call) => call < 3 ? 1 : 0, output: (command, call) => `failure ${call}`,
+    worker: (request, n) => {
+      if (n === 3 && request.profile.name === 'Implement account') throw new Error(claudeLimit);
+      return done(`s${n}`);
+    }
+  });
+  await runOnce();
+  assert.deepEqual(work().slice(0, 4).map(request => request.profile.name), ['Implement account', 'Implement account', 'Implement account', 'Review account']);
+  assert.deepEqual(efforts(work().slice(0, 4)), ['medium', 'medium', 'high', 'high'], 'the takeover keeps the raised level');
+  assert.equal(JSON.parse(work()[3].prompt).checks_failed[0].command, 'npm test');
+  assert.equal(step().escalated.length, 1, 'the takeover is not a raise');
+  assert.equal(step().effort, 'high');
+});
+
+test('A2 review: a blocked step that is answered keeps its raised level', async t => {
+  let blocked = true;
+  const { chat, runId, work, step, runOnce } = await checkedRun(t, {
+    tasks: mediumTask, approver: 'ai', options: { ...escalating, escalateOnRetry: 'effort', escalationMaxEffort: 'xhigh' },
+    results: (command, call) => call <= 2 ? 1 : 0, output: (command, call) => `failure ${call}`,
+    worker: (request, n) => n === 3 && blocked
+      ? report({ status: 'blocked', summary: 'Need a decision', question: 'Which one?', files_changed: [], tests: '', memory: [] }, { session_id: 's3' })
+      : done(`s${n}`)
+  });
+  await runOnce();
+  assert.equal(step().status, 'blocked');
+  blocked = false;
+  await (await chat.runStep(runId, undefined, undefined, 'The first one')).finished;
+  assert.deepEqual(efforts(work().slice(0, 4)), ['medium', 'medium', 'high', 'high']);
+  assert.equal(work()[3].resume, 's3');
+  assert.equal(step().escalated.length, 1, 'an answer is not a retry of quality');
+});
+
+test('A2 review: stepMaxUsd still refuses a raised round, and nothing is raised', async t => {
+  const { work, step, runOnce } = await checkedRun(t, {
+    tasks: mediumTask, approver: 'ai', options: { ...escalating, stepMaxUsd: 2, escalateOnRetry: 'effort', escalationMaxEffort: 'xhigh' }, ...differing,
+    worker: (request, n) => done(`s${n}`, { total_cost_usd: 0.6 })
+  });
+  const entries = await runOnce();
+  assert.equal(work().length, 2, 'round 1 fits under the cap, round 2 (the raise) does not');
+  assert.deepEqual(efforts(work()), ['medium', 'medium']);
+  assert.equal(step().escalated, undefined);
+  assert.ok(entries.some(entry => /xdevAi\.squad\.stepMaxUsd/.test(entry.text)));
+  assert.equal(entries.some(entry => /escalateOnRetry/.test(entry.text)), false);
+});
+
+test('A2 review: an unknown base with a cap below high is not raised, and one line says why, once', async t => {
+  const { work, step, runOnce } = await checkedRun(t, {
+    approver: 'ai', options: { ...escalating, maxFixRounds: 3, escalateOnRetry: 'effort', escalationMaxEffort: 'low' }, ...differing
+  });
+  const entries = await runOnce();
+  assert.deepEqual(efforts(work()), [undefined, undefined, undefined, undefined], 'the effort is never lowered');
+  assert.equal(step().escalated, undefined, 'no record of a raise');
+  const lines = entries.filter(entry => /base effort is not known/.test(entry.text) && /not above high/.test(entry.text));
+  assert.equal(lines.length, 1);
+});
+
+test('A2 review: when the ladder ends one line says so, once per step', async t => {
+  for (const [name, extra, text] of [
+    ['effort mode at the cap', { escalateOnRetry: 'effort' }, /no higher effort/],
+    ['effort+model with no next model', { escalateOnRetry: 'effort+model', escalationModels: ['haiku'] }, /no model after/]
+  ]) {
+    const { work, step, runOnce } = await checkedRun(t, {
+      tasks: [{ role: 'Implement', brief: 'Build it', effort: 'high', model: 'haiku' }], approver: 'ai',
+      options: { ...escalating, maxFixRounds: 4, escalationMaxEffort: 'high', ...extra }, ...differing
+    });
+    const entries = await runOnce();
+    assert.equal(work().length, 5, name);
+    assert.equal(entries.filter(entry => text.test(entry.text)).length, 1, name);
+    assert.equal(step().escalated, undefined, name);
+  }
+});
+
+test('A2 review: a step saved before escalated existed still loads and runs a raised round', async t => {
+  const { chat, runId, work, step, runOnce } = await checkedRun(t, {
+    tasks: mediumTask, approver: 'ai', options: { ...escalating, maxFixRounds: 1, escalateOnRetry: 'effort' }, ...differing
+  });
+  await chat.write(state => { for (const saved of state.runs) for (const item of saved.steps) { delete item.escalated; delete item.ladderEnded; } });
+  assert.equal(chat.snapshot().runs[0].steps[0].escalated, undefined);
+  await runOnce();
+  assert.equal(work().length, 2);
+  assert.equal(step().status, 'done');
+  void runId;
+});
+
+test('A2 review: the settings are application scope with the defaults off, high and an empty list', () => {
+  const properties = require('../package.json').contributes.configuration.properties;
+  const mode = properties['xdevAi.squad.escalateOnRetry'];
+  assert.deepEqual([mode.default, mode.scope, mode.enum], ['off', 'application', ['off', 'effort', 'effort+model']]);
+  const max = properties['xdevAi.squad.escalationMaxEffort'];
+  assert.deepEqual([max.default, max.scope, max.enum], ['high', 'application', ['low', 'medium', 'high', 'xhigh', 'max']]);
+  const list = properties['xdevAi.squad.escalationModels'];
+  assert.deepEqual([list.default, list.scope, list.type], [[], 'application', 'array']);
+});
+
+test('A2 review: the chat normalises the escalation options as the settings reader does', async t => {
+  const valid = Array.from({ length: 12 }, (_, index) => `model-${index}`);
+  const bad = { escalateOnRetry: 'sideways', escalationMaxEffort: 'turbo', escalationModels: ['sonnet', 'bad name!', 5, '', ...valid] };
+  const { chat } = await checkedRun(t, { options: bad });
+  const got = chat.options();
+  assert.deepEqual([got.escalateOnRetry, got.escalationMaxEffort], ['off', 'high']);
+  assert.deepEqual(got.escalationModels, ['sonnet', ...valid].slice(0, 10), 'the pattern and the 10-item limit of the settings reader');
+  const fine = (await checkedRun(t, { options: { escalateOnRetry: 'effort+model', escalationMaxEffort: 'max', escalationModels: ['haiku'] } })).chat.options();
+  assert.deepEqual([fine.escalateOnRetry, fine.escalationMaxEffort, fine.escalationModels], ['effort+model', 'max', ['haiku']]);
+  const none = (await checkedRun(t, { options: { escalationModels: 'sonnet' } })).chat.options();
+  assert.deepEqual(none.escalationModels, []);
+});
+
+test('A2 review: escalationOptions reads the settings, ignores what is not valid, and keeps at most 10 models', () => {
+  const Module = require('node:module');
+  const load = Module._load;
+  const noop = () => ({ dispose() {} });
+  let config = {};
+  const base = {
+    EventEmitter: class { constructor() { this.event = noop; } fire() {} dispose() {} },
+    workspace: { isTrusted: true, workspaceFolders: [], getConfiguration: () => ({ get: key => config[key] }), onDidChangeConfiguration: noop, onDidGrantWorkspaceTrust: noop, onDidChangeWorkspaceFolders: noop }
+  };
+  const vscode = new Proxy(base, { get: (target, key) => key in target ? target[key] : new Proxy(function () {}, { get: () => noop, apply: noop }) });
+  Module._load = function (name, ...args) { return name === 'vscode' ? vscode : load.call(this, name, ...args); };
+  let read;
+  try { read = require('../dist/squad-settings.js').escalationOptions; } finally { Module._load = load; }
+  assert.deepEqual(read(), { escalateOnRetry: 'off', escalationMaxEffort: 'high', escalationModels: [] });
+  config = { escalateOnRetry: 'effort+model', escalationMaxEffort: 'XHIGH', escalationModels: ['haiku', 'a b', 7, ...Array.from({ length: 12 }, (_, index) => `m${index}`)] };
+  const got = read();
+  assert.deepEqual([got.escalateOnRetry, got.escalationMaxEffort], ['effort+model', 'xhigh']);
+  assert.deepEqual(got.escalationModels, ['haiku', ...Array.from({ length: 9 }, (_, index) => `m${index}`)]);
+  config = { escalateOnRetry: 'bogus', escalationMaxEffort: 'turbo', escalationModels: 'sonnet' };
+  assert.deepEqual(read(), { escalateOnRetry: 'off', escalationMaxEffort: 'high', escalationModels: [] });
 });
 
 test('A2 (f): a continue after a stop keeps the raised level and does not raise again', async t => {

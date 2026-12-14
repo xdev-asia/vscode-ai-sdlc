@@ -302,6 +302,8 @@ export interface RunStep extends Job {
    * the level the step is at now, so a continue keeps it.
    */
   escalated?: StepEscalation[];
+  /** The chat said that the escalation ladder has no rung left for this step; it is said once per step. */
+  ladderEnded?: boolean;
   /** Commands the allowed list blocked, over all attempts. */
   problems?: number;
   /** Commands that did not run because Git Bash could not start, over all attempts. */

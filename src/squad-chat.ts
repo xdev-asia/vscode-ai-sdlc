@@ -17,7 +17,7 @@ import type { PreflightFinding } from './squad-preflight';
 import type { TranscriptItem } from './squad-transcript';
 import { namedFirst } from './squad-codegraph';
 import {
-  cannotClose, editsFiles, escalationModes, parsePlanOutput, parseWorkerOutput, sameFolder, workerEffort, type DroppedCommand, type WorkerActivity, type WorkerMode, type WorkerRequest
+  cannotClose, editsFiles, escalationModes, parsePlanOutput, parseWorkerOutput, sameFolder, workerEffort, workerModel, type DroppedCommand, type WorkerActivity, type WorkerMode, type WorkerRequest
 } from './squad-worker';
 import type { FileChange, PushResult } from './squad-worktree';
 import { terminalProfileId, terminalProviders, type TerminalProfile, type TerminalProvider } from './terminal-profiles';
@@ -749,7 +749,7 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
       stepMaxUsd: Number.isFinite(Number(options.stepMaxUsd)) ? Math.max(0, Number(options.stepMaxUsd)) : 0,
       escalateOnRetry: escalationModes.find(mode => mode === options.escalateOnRetry) ?? 'off',
       escalationMaxEffort: workerEffort(options.escalationMaxEffort) ?? 'high',
-      escalationModels: Array.isArray(options.escalationModels) ? options.escalationModels.filter((item): item is string => typeof item === 'string' && !!item) : []
+      escalationModels: Array.isArray(options.escalationModels) ? options.escalationModels.map(item => workerModel(item)).filter((item): item is string => !!item).slice(0, 10) : []
     };
   }
 

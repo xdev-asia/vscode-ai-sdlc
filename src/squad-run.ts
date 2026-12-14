@@ -358,12 +358,15 @@ async function nextFix(chat: SquadChat, id: string, index: number, run: ActiveRu
       effort: step.effort ?? own.effort, model: step.model ?? own.model
     }) : undefined;
     const raise = rung ? retryRaise(rung, `fix round ${round}`) : undefined;
-    await chat.updateRun(id, (_saved, entries) => {
+    // A rung that raises nothing is said once per step.
+    const say = rung && (!rung.skipped || !step.ladderEnded);
+    await chat.updateRun(id, (saved, entries) => {
+      if (rung?.skipped) saved.steps[index].ladderEnded = true;
       entries.entries.push({
         author: 'Squad', run: id,
         text: `${step.role}: checks failed (${named}). It fixes them in ${raise?.model ? 'a new session' : 'its session'}, fix round ${round} of ${options.maxFixRounds}; the AI review waits.${spend}`
       });
-      if (rung) entries.entries.push({ author: 'Squad', run: id, text: retryLine(rung, step.role, `Fix round ${round}`, options.escalationMaxEffort, 'the brief and the failed checks') });
+      if (rung && say) entries.entries.push({ author: 'Squad', run: id, text: retryLine(rung, step.role, `Fix round ${round}`, options.escalationMaxEffort, 'the brief and the failed checks') });
     }, run);
     return {
       hash, ...(raise ? { raise } : {}),
@@ -928,7 +931,7 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
       const graph = await chat.host!.codegraphRoot?.(tree.target).catch(() => undefined);
       const shared = await chat.artifacts?.context().catch(() => []) ?? [];
       // A digest of each long spec that two tasks of the plan name, from this worktree as it is now; none for a step that continues its session.
-      const digests = await stepDigests(chat, record, tree, brief, !!step.resume || (!!fix && !newModel)).catch(() => []);
+      const digests = await stepDigests(chat, record, tree, brief, !newModel && (!!step.resume || !!fix)).catch(() => []);
       /** The account doing the step; another one takes over when this one has no usage left. */
       let worker = agent;
       // The untracked files before the worker runs: only what it adds is its own. Files already named by an earlier run of this step stay named.

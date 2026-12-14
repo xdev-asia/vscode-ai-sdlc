@@ -319,6 +319,7 @@ export async function requestChanges(chat: SquadChat, id: unknown, textInput: un
       role: 'Implement', brief, profile: agent.name, kind: 'claude', accountId: agent.id, revision: agent.revision,
       repo: tree.target, status: 'pending', feedback: true,
       ...(level.effort ? { effort: level.effort } : {}), ...(level.model ? { model: level.model } : {}), ...(raise ? { escalated: [raise.entry] } : {}),
+      ...(rung?.skipped ? { ladderEnded: true } : {}),
       // A session belongs to one account and one CLI: another account starts fresh. A new model starts fresh too ([Unverified] that --resume works with another --model).
       ...(pooled ? { pooled: true } : {}), ...(sessionProfile && session!.profileId === agent.id && !raise?.model ? { resume: session!.sessionId } : {})
     };
@@ -326,7 +327,8 @@ export async function requestChanges(chat: SquadChat, id: unknown, textInput: un
     insertSteps(saved, next < 0 ? saved.steps.length : next, [step]);
     saved.status = 'active';
     state.entries.push({ author: 'You', to: 'Implement', run: record.id, text: `Requested changes${(saved.trees?.length ?? 0) > 1 ? ` in ${repoName(tree.target)}` : ''}: ${textInput.trim()}` });
-    if (rung) state.entries.push({ author: 'Squad', run: record.id, text: retryLine(rung, 'Implement', 'The review-feedback step', options.escalationMaxEffort, 'the feedback in its brief') });
+    // A rung that raises nothing is said once: the feedback step after one that said it stays quiet.
+    if (rung && !(rung.skipped && escalating?.ladderEnded)) state.entries.push({ author: 'Squad', run: record.id, text: retryLine(rung, 'Implement', 'The review-feedback step', options.escalationMaxEffort, 'the feedback in its brief') });
   });
 }
 
