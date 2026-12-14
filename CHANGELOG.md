@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.41.0 - 2026-12-14
+
 ### Added
 
 - **xDev builds and refreshes the CodeGraph index.** The setup check notes a folder that has no CodeGraph index, and **xDev AI: Build CodeGraph Index** builds it (or refreshes or rebuilds one that exists) after you confirm, with Cancel and a 20-minute limit. With `xdevAi.squad.codegraphIndex` set to `auto` (user settings only; default `ask`; `off` says nothing), a trusted workspace gets a missing index built and the others refreshed in the background, one folder at a time and never in a worktree, when HEAD changed and `xdevAi.squad.codegraphRefreshMinutes` (default 30) passed; a plan never waits for it. `.codegraph/` goes into `.git/info/exclude` only, and the Project tab shows the last build's time and the index size.
