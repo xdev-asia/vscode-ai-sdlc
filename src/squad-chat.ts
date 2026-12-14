@@ -25,7 +25,7 @@ import type { SpecSource } from './spec-kit';
 import { stagesOf, type EvidenceFile, type GateFrom, type RunGate, type StageRecord, type TraceRun, type VerifyCheck, type Workflow, type WorkflowStage } from './workflow';
 import {
   approvers, archiveChat, canContinue, chatPromptLimit, claudeAgent, continueLimit, defaultSquadOptions, disposableRun, fixRoundLimit, formatCost, formatTokens, heartbeatMs, liveItems, normalizeRun, parallelLimit,
-  poolModes, responseLimit, runName, runTitle, settledAt, shorten, sinceLead, squadMetrics, stablePromptModes, staleMs, stepCheckModes, stepLogLimit, storageKey, tokensUsed, workerCli, workerProviders,
+  handoffModes, poolModes, responseLimit, runName, runTitle, settledAt, shorten, sinceLead, squadMetrics, stablePromptModes, staleMs, stepCheckModes, stepLogLimit, storageKey, tokensUsed, workerCli, workerProviders,
   type StepChecks, type StepFix, type StepRaise,
   workerRoles, type ActiveRun, type Agent, type AgentKind, type CliAgent, type GateOrigin, type GateVerdict, type InFlight, type Job, type LeadSession, type LegacyRun,
   type Plan, type ResumedSession, type RunRecord, type RunService, type RunSession, type RunStep, type RunTree, type SquadChatEntry, type SquadDelivery, type SquadNotion,
@@ -750,7 +750,8 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
       escalateOnRetry: escalationModes.find(mode => mode === options.escalateOnRetry) ?? 'off',
       escalationMaxEffort: workerEffort(options.escalationMaxEffort) ?? 'high',
       escalationModels: Array.isArray(options.escalationModels) ? options.escalationModels.map(item => workerModel(item)).filter((item): item is string => !!item).slice(0, 10) : [],
-      stablePrompt: stablePromptModes.find(mode => mode === options.stablePrompt) ?? 'off'
+      stablePrompt: stablePromptModes.find(mode => mode === options.stablePrompt) ?? 'off',
+      takeoverHandoff: handoffModes.find(mode => mode === options.takeoverHandoff) ?? 'summary'
     };
   }
 

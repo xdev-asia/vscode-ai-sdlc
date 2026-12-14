@@ -140,7 +140,9 @@ test('with "switch" another account of the same CLI takes the step over and the 
   assert.deepEqual(work().map(request => request.profile.name), ['main', 'spare']);
   const [first, second] = work().map(request => JSON.parse(request.prompt));
   assert.equal(first.taken_over, undefined);
-  assert.match(second.taken_over, /had no usage left.*look at the uncommitted changes first/);
+  // B1 level 1: Squad's summary in place of the sentence; the resume stays null.
+  assert.deepEqual([second.taken_over.from, work()[1].resume ?? null], ['main', null]);
+  assert.match(second.taken_over.note, /stopped by an account limit, not by your task.*Read `git diff`/);
   assert.equal(second.task, 'Build it');
   assert.equal(work()[1].settings.model, 'haiku', 'the task keeps its model under the same CLI');
 
