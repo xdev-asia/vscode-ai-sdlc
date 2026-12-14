@@ -87,6 +87,11 @@ export interface RunSession {
    */
   step?: number;
   /**
+   * The xdevAi.squad.stablePrompt mode the session started under, so that a resume keeps the system text it began with.
+   * Absent in runs kept by earlier versions, which started under `off`.
+   */
+  stable?: StablePromptMode;
+  /**
    * The knowledge repository its worker was given in this part of the session, which its instructions name. Absent when
    * none was, and in runs kept by earlier versions.
    */

@@ -25,7 +25,7 @@ import type { SquadChat } from './squad-chat';
 import {
   checksStopped, claudeAgent, continuableCauses, formatCost, formatTokens, gateChanges, historyLimit, limitMemoryMs, runName, ServiceFailure, shorten, stepLogLimit, stoppedWork, tokensUsed,
   workerCli, type ActiveRun, type Agent, type AgentKind, type CliAgent, type GateVerdict, type Job, type ResumedSession, type RunRecord, type RunService,
-  type RunSession, type RunStep, type RunTree, type StartedRun, type StepActivity, type StepChecks, type StepFix, type StepGate, type StepRaise, type StepStatus, type TerminalKnowledge, type Thread,
+  type RunSession, type RunStep, type RunTree, type StartedRun, type StepActivity, type StepChecks, type StepFix, type StepGate, type StepRaise, type StablePromptMode, type StepStatus, type TerminalKnowledge, type Thread,
   type WorkerHost, type ServicesConfig
 } from './squad-types';
 import {
@@ -814,6 +814,18 @@ export async function runStep(chat: SquadChat, id: unknown, briefInput?: unknown
   }, record.id);
 }
 
+/** The runs a line about the stablePrompt flag was said for, per chat: once per run is enough. */
+const flagSaid = new WeakMap<SquadChat, Set<string>>();
+
+/** Says `text` in the chat, once per run; a chat that cannot be written to is not a reason to fail the step. */
+function saySafe(chat: SquadChat, id: string, run: ActiveRun, text: string): void {
+  const said = flagSaid.get(chat) ?? new Set<string>();
+  flagSaid.set(chat, said);
+  if (said.has(id)) return;
+  said.add(id);
+  void chat.write(state => { state.entries.push({ author: 'Squad', run: id, text }); }, run).catch(() => undefined);
+}
+
 /**
  * `fix`: a fix round after failed checks (xdevAi.squad.stepChecks 'fix'). The run resumes `fix.session` with only the
  * failures; the brief stays, and the round counts in `attempts` and `fixes`.
@@ -878,6 +890,8 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
    */
   const planned = { profile: step.profile, accountId: step.accountId, revision: step.revision, pooled: step.pooled, model: step.model, resume: resumeId };
   let moved = false;
+  /** The stablePrompt mode the session that ends this run started under. */
+  let sessionStarted: StablePromptMode = 'off';
   /** The last worker run that failed, the account it ran under, whether it resumed `resumeId`, and its budget; for the record of a failed step. */
   let attempt: { error: unknown; worker: CliAgent; resumed: boolean; budgetUsd: number } | undefined;
   /** What Squad saw while the step's workers ran, such as a change in the knowledge repository. It goes on the step, after the summary. */
@@ -974,6 +988,11 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
           : fix ? 'Another worker was fixing the failed checks of this task ("checks_failed") under an account that then had no usage left, and stopped. What it changed so far may be in your working directory: look at the uncommitted changes first, keep what is right, and fix the failures.'
           : step.role === 'Review' ? 'Another worker started this review under an account that then had no usage left, and stopped without a report. Do the review from the start.'
             : 'Another worker started this task under an account that then had no usage left, and stopped. What it changed so far may be in your working directory: look at the uncommitted changes first, keep what is right, and finish the task.';
+        // A session keeps the system text it began with: one that started under `off` is resumed with the old text.
+        const resuming = !!resumeId && !stopped;
+        const sessionMode = resuming ? record.sessions.find(session => session.sessionId === resumeId)?.stable ?? 'off' : undefined;
+        const asStable = stable && sessionMode !== 'off';
+        sessionStarted = resuming ? sessionMode! : asStable ? stablePrompt : 'off';
         const notes = {
           testRunner: !!testRunner, digest: digests.length > 0, target, others: others.length > 0, services: serviceNames, graph, blind,
           measured: measured && { files: measured.files.length, truncated: measured.truncated }
@@ -996,7 +1015,8 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
         };
         const request: WorkerRequest = {
           executable: await chat.host!.executable(worker.profile.provider), profile: worker.profile, cwd: tree.path, role: step.role, mode: 'work',
-          ...(stable ? {
+          ...(stable ? { onNotice: (text: string) => saySafe(chat, id, run, text) } : {}),
+          ...(asStable ? {
             // xdevAi.squad.stablePrompt: the system text is the same for every worker of the role; what varies by step is the first object of the prompt.
             prompt: JSON.stringify(inStableOrder({ ...fields, context: stepContextText(notes) || undefined })),
             system: stableSystem(worker.profile, step.role, { artifacts: !!chat.artifacts }),
@@ -1044,6 +1064,7 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
               if (fix || !sessionGone(error)) throw error;
               resumed = false;
               resumeFailure = undefined;
+              sessionStarted = asStable ? stablePrompt : 'off';
               request.onActivity = chat.track(run, step.role, worker.name);
             }
           }
@@ -1150,7 +1171,7 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
         addRunUsage(saved, worker.id, result.usage);
         if (sessionId) {
           saved.sessions.push({
-            role: step.role, profileId: worker.id, profile: worker.name, sessionId, repo: tree.target, step: index,
+            role: step.role, profileId: worker.id, profile: worker.name, sessionId, repo: tree.target, step: index, stable: sessionStarted,
             ...(result.tokens ? { tokens: result.tokens } : {}), ...(given.folder ? { knowledge: given.folder } : {})
           });
         }
@@ -1227,7 +1248,7 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
         const known = saved.sessions.find(session => session.sessionId === keep.sessionId && session.profileId === keep.worker.id);
         if (!known) {
           saved.sessions.push({
-            role: step.role, profileId: keep.worker.id, profile: keep.worker.name, sessionId: keep.sessionId!, repo: chat.treeFor(saved, current)?.target, step: index,
+            role: step.role, profileId: keep.worker.id, profile: keep.worker.name, sessionId: keep.sessionId!, repo: chat.treeFor(saved, current)?.target, step: index, stable: sessionStarted,
             ...(keep.tokens ? { tokens: keep.tokens } : {})
           });
         } else if (keep.tokens && keep.tokens > (known.tokens ?? 0)) known.tokens = keep.tokens;

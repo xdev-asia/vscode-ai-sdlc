@@ -548,3 +548,37 @@ test('a step that took over after a usage limit counts the attempt that finished
   assert.deepEqual(run.usageByAccount, { [idOf(profiles[2])]: finished });
   assert.equal(run.tokens, 807);
 });
+
+test('C1 review 5: under stablePrompt prompt a Codex reviewer\'s read-only and changes notes leave the system text and are in the context once', async () => {
+  const { readOnlyGitNote } = require('../dist/squad-prompts.js');
+  const profiles = [
+    { provider: 'claude', name: 'lead', configDir: `/profiles/claude/${uuid(0)}` },
+    { provider: 'claude', name: 'main', configDir: `/profiles/claude/${uuid(1)}` },
+    { provider: 'codex', name: 'gpt', configDir: `/profiles/codex/${uuid(2)}` }
+  ];
+  const patch = { path: 'src/sum.js', status: 'modified', added: 1, removed: 1, binary: false, patch: '@@ -2 +2 @@\n-  return a - b;\n+  return a + b;' };
+  const { chat, start, work } = await setup({ stablePrompt: 'prompt' }, () => done(), {
+    profiles, seats: { Review: profiles[2] }, changes: [patch],
+    plan: { tasks: [{ role: 'Implement', brief: 'Fix sum' }, { role: 'Review', brief: 'Review the fix' }] }
+  });
+  const runId = await start();
+  await (await chat.runStep(runId)).finished;
+  await (await chat.runStep(runId)).finished;
+  const review = work()[1];
+  assert.equal(review.profile.name, 'gpt');
+  const prompt = JSON.parse(review.prompt);
+  const note = readOnlyGitNote(review.profile).trim();
+  const changes = '"changes" holds the uncommitted changes of this worktree as measured with git.';
+  if (codexGitReadOnly()) {
+    assert.ok(note);
+    for (const sentence of [note, changes]) {
+      assert.equal((prompt.context ?? '').split(sentence).length - 1, 1, sentence);
+      assert.ok(!review.system.includes(sentence), sentence);
+    }
+    assert.ok(Object.keys(prompt).indexOf('changes') < Object.keys(prompt).indexOf('task'));
+  } else {
+    assert.equal(note, '');
+    assert.doesNotMatch(prompt.context ?? '', /must be run in a work tree/);
+  }
+  assert.match(review.system, /Reply in the user's language\.$/);
+});

@@ -622,7 +622,6 @@ test('C1 check 5: supportsFlag is true only when the help lists the flag, asks o
   assert.equal(await supportsFlag('/bin/claude-prefix', stableFlag, help(`  ${stableFlag}-more  Another flag\n  --not${stableFlag}\n`)), false, 'a longer name is another flag');
   assert.equal(await supportsFlag('/bin/claude-fails', stableFlag, help(new Error('spawn ENOENT'))), false);
   assert.equal(await supportsFlag('/bin/claude-empty', stableFlag, help('')), false);
-  assert.equal(await supportsFlag('/bin/claude-fails', stableFlag, help(listed)), false, 'a failed ask is an answer too, so a broken CLI is not asked on every step');
   // The real ask: `<executable> --help`, with a short timeout, and false for a program that is not there.
   assert.equal(await supportsFlag(process.execPath, '--check'), true);
   assert.equal(await supportsFlag(process.execPath, '--exclude-dynamic-system-prompt-sections-nope'), false);
@@ -664,4 +663,62 @@ test('C1: runClaude asks the CLI about the flag once per run and adds it only wh
   assert.ok(!prompt.args.includes(stableFlag));
   assert.deepEqual(prompt.asked, [], 'nothing is asked below prompt+flag');
   assert.deepEqual((await run(undefined, true)).asked, []);
+});
+
+test('C1 review 1: supportsFlag answers false within its bound when the help never ends, and ends the help', async () => {
+  const { supportsFlag, flagAnswer } = require('../dist/squad-worker.js');
+  let signal;
+  const hanging = (executable, given) => { signal = given; return new Promise(() => {}); };
+  const started = Date.now();
+  assert.equal(await supportsFlag('/bin/claude-hangs', stableFlag, hanging, { timeoutMs: 50 }), false);
+  assert.ok(Date.now() - started < 2_000, 'the bound is kept, whatever the pipes do');
+  assert.equal(signal.aborted, true, 'the help is asked to end');
+  assert.equal(await flagAnswer('/bin/claude-hangs-2', stableFlag, hanging, { timeoutMs: 20 }), undefined, 'a timeout is "could not tell", not "no"');
+});
+
+test('C1 review 2: only an answer is kept; a failure is retried at most once a minute', async () => {
+  const { supportsFlag, flagAnswer } = require('../dist/squad-worker.js');
+  const listed = `  ${stableFlag}  Move\n`;
+  let time = 1_000_000, mode = 'fail';
+  const asked = [];
+  const help = async executable => { asked.push(executable); if (mode === 'fail') throw new Error('boom'); return mode === 'listed' ? listed : 'Options:\n  --verbose\n'; };
+  const limits = () => ({ now: () => time });
+  assert.equal(await flagAnswer('/bin/claude-retry', stableFlag, help, limits()), undefined);
+  mode = 'listed';
+  time += 59_000;
+  assert.equal(await flagAnswer('/bin/claude-retry', stableFlag, help, limits()), undefined, 'not asked again within the minute');
+  assert.equal(asked.length, 1);
+  time += 2_000;
+  assert.equal(await flagAnswer('/bin/claude-retry', stableFlag, help, limits()), true, 'asked again after the minute');
+  assert.equal(asked.length, 2);
+  mode = 'fail';
+  time += 10 * 60_000;
+  assert.equal(await supportsFlag('/bin/claude-retry', stableFlag, help, limits()), true, 'a success is kept');
+  assert.equal(asked.length, 2);
+  // A help that lists no such flag is an answer too: false, and kept.
+  mode = 'plain';
+  assert.equal(await flagAnswer('/bin/claude-plain-kept', stableFlag, help, limits()), false);
+  mode = 'fail';
+  time += 10 * 60_000;
+  assert.equal(await flagAnswer('/bin/claude-plain-kept', stableFlag, help, limits()), false);
+});
+
+test('C1 review 2: a prompt+flag run whose check could not tell says so once through onNotice, and adds no flag', async () => {
+  const run = async (stablePrompt, answer) => {
+    const notes = [];
+    const finished = fakeSpawn(child => {
+      child.stdout.end(result({ structured_output: { status: 'done', summary: 'ok', files_changed: [], tests: '', memory: [] } }));
+      child.emit('close', 0);
+    });
+    const request = { executable: '/bin/claude', profile, cwd: '/repo/wt', role: 'Tests', mode: 'work', prompt: 'p', system: 's', settings, stablePrompt, onNotice: text => notes.push(text) };
+    await runClaude(request, finished.spawn, undefined, async () => answer);
+    return { args: finished.calls[0].args, notes };
+  };
+  const unknown = await run('prompt+flag', undefined);
+  assert.ok(!unknown.args.includes(stableFlag));
+  assert.equal(unknown.notes.length, 1);
+  assert.match(unknown.notes[0], /--exclude-dynamic-system-prompt-sections/);
+  assert.deepEqual((await run('prompt+flag', false)).notes, [], 'a CLI without the flag is not a failure');
+  assert.deepEqual((await run('prompt+flag', true)).notes, []);
+  assert.deepEqual((await run('prompt', undefined)).notes, []);
 });

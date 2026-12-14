@@ -3005,6 +3005,29 @@ test('spec digest check 3: two tasks naming one long spec give each step spec_di
   }
 });
 
+test('C1 review 5: under off the test runner note comes before the data note and the digest note after the artifact note, as today; under prompt both are in the context', async t => {
+  const { dataNote, artifactNote, specDigestNote, testRunnerNote } = require('../dist/squad-prompts.js');
+  const settings = { settings: () => ({ budgetUsd: 1, allowedCommands: ['npm test'], timeoutMs: 60_000, filterOutput: true }) };
+  const off = await digestRun(t, { briefs: sameSpec, hostExtra: { ...settings, options: () => ({ stablePrompt: 'off' }) } });
+  const [offRun] = await off.approve();
+  await (await off.chat.runStep(offRun.id)).finished;
+  const { system } = off.work()[0];
+  const at = text => system.indexOf(text);
+  assert.ok(at(testRunnerNote) > 0 && at(testRunnerNote) < at(dataNote), 'test runner first');
+  assert.ok(at(dataNote) < at(artifactNote) && at(artifactNote) < at(specDigestNote), 'then data, artifacts, digest');
+  assert.ok(at(specDigestNote) < at(' You are Implement.'));
+  const on = await digestRun(t, { briefs: sameSpec, hostExtra: { ...settings, options: () => ({ stablePrompt: 'prompt' }) } });
+  const [onRun] = await on.approve();
+  await (await on.chat.runStep(onRun.id)).finished;
+  const request = on.work()[0];
+  assert.ok(!request.system.includes(testRunnerNote) && !request.system.includes(specDigestNote));
+  const { context } = JSON.parse(request.prompt);
+  assert.equal(occurrences(context, testRunnerNote.trim()), 1);
+  assert.equal(occurrences(context, specDigestNote.trim()), 1);
+  assert.equal(occurrences(request.system, dataNote), 1);
+  assert.equal(occurrences(request.system, artifactNote), 1);
+});
+
 test('A2 review: a fix round with a new model starts a fresh session and still gets the spec digest, also for a feedback step that had a session', async t => {
   const settings = { stepChecks: 'off', resumeFeedback: true, maxFixRounds: 2, escalateOnRetry: 'effort+model', escalationMaxEffort: 'high', escalationModels: ['haiku', 'sonnet'] };
   let failures = 0;
