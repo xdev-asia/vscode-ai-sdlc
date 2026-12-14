@@ -1,9 +1,11 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DaemonAccounts } from './accounts';
 import { loadOrCreateKey, redact, Sessions, sessionsFile } from './auth';
 import { logCrashes } from './crash-log';
 import { createDaemonServer, type DaemonServer } from './http';
 import { daemonFile, defaultPort, lockFile, type DaemonInfo } from './paths';
+import { DaemonSettings } from './settings';
 import { DaemonTerminals } from './terminals';
 
 /** The daemon process (spec part 3.1): one per user per computer, a lock file and a port file in the data folder. */
@@ -30,6 +32,9 @@ export interface RunningDaemon {
   server: DaemonServer;
   /** Undefined with `ptyHost: false`. */
   terminals?: DaemonTerminals;
+  /** The daemon's settings (user level in the data folder) and its accounts API. */
+  settings: DaemonSettings;
+  accounts: DaemonAccounts;
   /** Resolves when the daemon has stopped, by `stop()` or by `/local/stop`. */
   stopped: Promise<void>;
   stop(): Promise<void>;
@@ -88,9 +93,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       log('daemon: stopped');
       finish();
     })());
+    const mediaFolder = options.mediaFolder ?? join(__dirname, '..', '..', 'media');
+    const settings = new DaemonSettings({ dataFolder: data });
+    const accounts = new DaemonAccounts({ dataFolder: data, mediaFolder, settings, terminals });
     const context = {
-      port: 0, key, version, sessions, log, terminals,
-      mediaFolder: options.mediaFolder ?? join(__dirname, '..', '..', 'media'),
+      port: 0, key, version, sessions, log, terminals, accounts, mediaFolder,
       stop: () => { void stop(); },
       ...(options.now ? { now: options.now } : {}),
       ...(options.sessionSweepMs ? { sessionSweepMs: options.sessionSweepMs } : {}),
@@ -114,7 +121,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     // The pty host needs the daemon's port: it accepts terminal streams only from the shell's origin http://127.0.0.1:<P>.
     // A daemon whose pty host cannot start still serves its page; the terminals API answers 503 and tries again.
     await terminals?.start(port).catch((error: unknown) => log(`terminals: ${error instanceof Error ? error.message : String(error)}`));
-    return { port, server, terminals, stopped, stop };
+    return { port, server, terminals, settings, accounts, stopped, stop };
   } catch (error) {
     await terminals?.dispose().catch(() => undefined);
     await server?.close().catch(() => undefined);

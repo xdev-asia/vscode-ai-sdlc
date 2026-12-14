@@ -180,7 +180,18 @@ describe('unauthenticated routes (follow-up S1)', () => {
       'POST /api/terminals/ticket',
       'POST /api/terminals/close',
       'POST /api/terminals/resize',
+      'GET /api/accounts',
+      'POST /api/accounts/add',
+      'POST /api/accounts/rename',
+      'POST /api/accounts/remove',
+      'POST /api/accounts/open',
     ]);
+  });
+
+  test('a daemon built without accounts answers the accounts API with 503 once signed in', async () => {
+    const auth = { Origin: server.origin, Authorization: `Bearer ${session.secret}` };
+    assert.equal((await call(server.port, '/api/accounts', { headers: auth })).status, 503);
+    assert.equal((await call(server.port, '/api/accounts/add', { method: 'POST', headers: auth, body: { provider: 'claude', name: 'x' } })).status, 503);
   });
 
   test('a daemon without terminals answers the terminals API with 503 once signed in', async () => {

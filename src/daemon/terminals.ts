@@ -175,6 +175,21 @@ export class DaemonTerminals {
     return result;
   }
 
+  /** Closes every terminal whose creation environment holds all these values (an account's config directory) with reason `host`. */
+  async closeWhere(env: Record<string, string>): Promise<number> {
+    return (await this.request('closeWhere', { env })).closed;
+  }
+
+  /** A quota slot of the pty host's registry for a Claude account, or none when the account's terminals hold `limit` already. */
+  async reserveSlot(configDir: string, limit: number): Promise<string | undefined> {
+    return (await this.request('reserveSlot', { configDir, limit })).slot;
+  }
+
+  /** Gives back a slot whose terminal did not open. */
+  async releaseSlot(slot: string): Promise<void> {
+    await this.request('releaseSlot', { slot });
+  }
+
   async resize(terminal: unknown, cols: unknown, rows: unknown): Promise<void> {
     if (typeof terminal !== 'string' || !terminal) throw new TerminalsError(400, 'terminal is required.');
     if (!isWhole(cols, 2, 1_000) || !isWhole(rows, 1, 500)) throw new TerminalsError(400, 'cols (2 to 1000) and rows (1 to 500) are required.');
