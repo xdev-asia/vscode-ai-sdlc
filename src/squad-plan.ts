@@ -255,7 +255,7 @@ export async function assignPool(chat: SquadChat, jobs: Job[], pool: TerminalPro
 
 export function recordPlan(
   chat: SquadChat, role: Role, agent: Agent, prompt: string, plan: ReturnType<typeof parsePlan>, fallback: string, run: ActiveRun, cost = 0,
-  planned: { repos?: string[]; code?: string; lead?: LeadSession; keepLead?: boolean; cursor?: number; tokens?: number; usage?: TokenCounts } = {}
+  planned: { repos?: string[]; code?: string; lead?: LeadSession; keepLead?: boolean; cursor?: number; tokens?: number; usage?: TokenCounts; template?: string } = {}
 ): Promise<void> {
   run.live = undefined;
   return chat.write(state => {
@@ -268,7 +268,7 @@ export function recordPlan(
       const overall = repos && suggestRepository(repos, [plan.reply, ...plan.jobs.map(job => job.brief), planned.code ?? '']);
       const jobs = plan.jobs.map(job => job.kind !== 'claude' || !repos || job.repo ? job
         : { ...job, repo: suggestRepository(repos, [job.brief]) ?? overall });
-      state.plan = { id: randomUUID(), prompt, jobs, repos, ...(plan.parallel ? { parallel: true } : {}) };
+      state.plan = { id: randomUUID(), prompt, jobs, repos, ...(plan.parallel ? { parallel: true } : {}), ...(planned.template ? { template: planned.template } : {}) };
       linkPlan(state);
     }
     if (!plan || plan.invalid) {
@@ -310,8 +310,11 @@ function budgetAccount(label: string, job: { kind?: AgentKind; profile: string; 
  */
 export async function submitPlan(chat: SquadChat, input: unknown, lead = 'External lead'): Promise<NonNullable<ReturnType<SquadChat['pendingPlan']>>> {
   chat.requireChatIdle();
-  const { request, summary, tasks, parallel, workflow: forWorkflow } = (input ?? {}) as { request?: unknown; summary?: unknown; tasks?: unknown; parallel?: unknown; workflow?: unknown };
+  const { request, summary, tasks, parallel, workflow: forWorkflow, template } = (input ?? {}) as { request?: unknown; summary?: unknown; tasks?: unknown; parallel?: unknown; workflow?: unknown; template?: unknown };
   if (parallel !== undefined && typeof parallel !== 'boolean') throw new Error('"parallel" is true or false.');
+  // The template the plan was adapted from, for the record; one that is not saved here is refused.
+  const fromTemplate = template === undefined || template === null || template === '' ? undefined : chat.templates.find(template)?.id;
+  if (template !== undefined && template !== null && template !== '' && !fromTemplate) throw new Error('Unknown template id. Call xdev_squad_templates.');
   if (forWorkflow !== undefined && typeof forWorkflow !== 'boolean') throw new Error('"workflow" is true or false.');
   if (forWorkflow && workflowStage(chat.read().workflow)?.kind !== 'plan') throw new Error('The SDLC workflow is not at its Plan stage. Get the current workflow status.');
   if (typeof request !== 'string' || !request.trim() || request.length > chatPromptLimit) throw new Error('Give the request the plan answers, up to 8,000 characters.');
@@ -384,7 +387,7 @@ export async function submitPlan(chat: SquadChat, input: unknown, lead = 'Extern
     state.chatTitle ??= runTitle(request);
     state.entries.push({ author: 'You', text: request.trim(), to: 'Lead' });
     state.entries.push({ author: 'Lead', profile: shorten(lead, 80), text: shorten(summary.trim(), responseLimit) });
-    state.plan = { id: randomUUID(), prompt: request.trim(), jobs, repos: multiple ? repositories : undefined, ...(parallel && jobs.length > 1 ? { parallel: true } : {}) };
+    state.plan = { id: randomUUID(), prompt: request.trim(), jobs, repos: multiple ? repositories : undefined, ...(parallel && jobs.length > 1 ? { parallel: true } : {}), ...(fromTemplate ? { template: fromTemplate } : {}) };
     if (forWorkflow && state.workflow && workflowStage(state.workflow)?.kind === 'plan') state.workflow.planning = true;
     linkPlan(state);
   });
@@ -500,7 +503,7 @@ export async function approve(chat: SquadChat, id: unknown, signal?: AbortSignal
         records.push({
           id: runId, request: plan.prompt, prompt: shorten(groups.length > 1 ? `${group[0].role}: ${group[0].brief}` : plan.prompt, 500),
           time: Date.now(), status: 'active', approver, costUsd: 0, ...(batch ? { title: group[0].brief, batch } : {}),
-          sessions: [], steps: group.map(job => ({ ...job, status: 'pending' })), ...(trees.length ? { trees } : {})
+          sessions: [], steps: group.map(job => ({ ...job, status: 'pending' })), ...(trees.length ? { trees } : {}), ...(plan.template ? { template: plan.template } : {})
         });
       }
     } catch (error) {
@@ -539,6 +542,8 @@ export async function approve(chat: SquadChat, id: unknown, signal?: AbortSignal
       await chat.artifacts?.removeDigests(plan.id).catch(() => undefined);
       throw error;
     });
+    // One use per approval, however many runs the plan made.
+    if (plan.template) await chat.templates.use(plan.template).catch(() => undefined);
   });
 }
 

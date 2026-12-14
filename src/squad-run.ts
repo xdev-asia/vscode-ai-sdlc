@@ -34,6 +34,7 @@ import {
   workerInstructions, workerText
 } from './squad-prompts';
 import { releaseDigests, stepDigests } from './squad-digest';
+import { keepPlanned } from './squad-templates';
 import { completeBuild } from './squad-workflow';
 
 /**
@@ -869,7 +870,7 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
   await chat.updateRun(id, (saved, state) => {
     const current = saved.steps[index];
     // A fix round keeps the brief: the failures are what it gets.
-    Object.assign(current, { ...(fix ? {} : { brief }), status: 'running', gate: undefined, checks: undefined, attempts: (current.attempts ?? 0) + 1 });
+    Object.assign(current, { ...(fix ? {} : { ...keepPlanned(current, brief), brief }), status: 'running', gate: undefined, checks: undefined, attempts: (current.attempts ?? 0) + 1 });
     if (fix) {
       current.fixes = (current.fixes ?? 0) + 1;
       // Kept until the step ends done: a stop in this round is continued with these failures.
@@ -1535,7 +1536,7 @@ export async function startTerminalStep(chat: SquadChat, id: unknown, briefInput
     // step, which compares for both: what the session changed before the step's terminal opened is said, and said once.
     const resumed = told && chat.resumed.find(kept => kept.closed === undefined && kept.run === record.id
       && sameFolder(kept.root, told.root) && stepsOf(saved, kept.sessionId).includes(index));
-    Object.assign(now, { brief, status: 'terminal', knowledge: told && look !== undefined ? { root: told.root, look: resumed ? resumed.look : look } : undefined });
+    Object.assign(now, { ...keepPlanned(now, brief), brief, status: 'terminal', knowledge: told && look !== undefined ? { root: told.root, look: resumed ? resumed.look : look } : undefined });
     if (open && !chat.withheld.has(key)) {
       chat.withheld.add(key);
       state.entries.push({ author: 'Squad', text: knowledgeWithheld[open] });

@@ -30,6 +30,7 @@ export function squadRunTools(ctx: SquadContext): McpTool[] {
       summary: { type: 'string', maxLength: 4_000, description: 'A short summary of the plan, shown in the Squad chat.' },
       tasks: { type: 'array', minItems: 1, maxItems: 8, items: taskSchema },
       parallel: { type: 'boolean', description: 'One run per task, each in its own worktree and branch, so the tasks can work at the same time. Only for tasks that are independent; each run is reviewed and merged on its own.' },
+      template: { type: 'string', maxLength: 64, description: 'The id of the plan template (xdev_squad_templates) this plan was adapted from, for the record: the plan and its runs name it, and it counts as a use when the plan is approved. An id that is not saved here is refused.' },
       workflow: { type: 'boolean', description: 'True when this plan is the Plan stage of the current SDLC workflow (xdev_workflow_status shows stage "Plan"). Approving it completes that stage and links its runs to Build. Start each brief with the requirement ids it covers, such as "REQ-1:".' }
     }, async args => {
       const plan = await squad.submitPlan(args, 'Lead through MCP');

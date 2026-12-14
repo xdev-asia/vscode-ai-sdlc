@@ -121,7 +121,7 @@ ${item.entry}`, item);
     const fallback = squad.defaultBudget();
     const dollars = (value: number) => `$${value.toFixed(2)}`;
     return plan ? {
-      id: plan.id, parallel: plan.parallel,
+      id: plan.id, parallel: plan.parallel, ...(plan.template ? { template: plan.template } : {}),
       ...(withSetup ? { preflight: setupView(plan.id) } : {}),
       tasks: plan.jobs.map(job => ({
         role: job.role, account: job.profile, kind: job.kind, cli: job.kind === 'claude' ? job.cli ?? 'claude' : undefined, repo: job.repo, model: job.model, effort: job.effort, brief: job.brief,
@@ -410,6 +410,22 @@ export function squadReadTools(ctx: SquadContext): McpTool[] {
         id, text, by: source, pinned, at: iso(time), ...(repo ? { repo } : {}), ...(paths?.length ? { paths } : {}), ...(roles?.length ? { roles } : {}), ...(tags?.length ? { tags } : {})
       }))
     })),
+    squadReadTool('squad_templates', 'List the plan templates saved from delivered runs: id, name, when it fits, and its stats (plans approved, runs delivered, median cost). A template is a plan that worked before, not a plan to run as it is: read one with id, adapt it to the request, and name it as "template" in xdev_squad_submit_plan. Briefs are returned only for one template, cut to 4,000 characters each. Save one from a delivered run with xdev_squad_template_save.', {
+      id: { type: 'string', maxLength: 64, description: 'A template id, for its tasks with briefs.' }
+    }, ({ id }) => {
+      if (typeof id === 'string' && id) {
+        const found = squad.templates.find(id);
+        if (!found) throw new Error('Unknown template id. Call xdev_squad_templates.');
+        const { costs: _costs, request, source, updated, ...template } = found;
+        return { note: sharedTextNote, template: { ...template, request: clip(request, 500), source: { run: source.run, at: iso(source.time) }, updatedAt: iso(updated) } };
+      }
+      return {
+        note: sharedTextNote,
+        templates: squad.templates.read().map(({ id: templateId, name, when, stats, version, updated, tasks }) => ({
+          id: templateId, name, when, stats, version, updatedAt: iso(updated), taskCount: tasks.length
+        }))
+      };
+    }, []),
     squadReadTool('skills_list', 'List the workspace skills workers and stages receive: name, description, and whether each is enabled. Give id for one skill with its instructions. A skill with "taskSkill" says how to write tasks: before xdev_squad_submit_plan, read the enabled one whose description fits the request and write the tasks its way.', {
       id: { type: 'string', maxLength: 64 }
     }, ({ id }) => {

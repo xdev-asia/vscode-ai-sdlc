@@ -695,6 +695,10 @@ function mountSquadChat(vscode, roles) {
           if (deployable.some(tree => deployFor(tree.target).health)) button('Check health', 'runHealth', {}, busy);
         }
         button('Open folder', 'runOpen', {}, false);
+        // Only a run that is finished, merged or pushed in every repository, and checked, can be kept as a plan template; the person saves it.
+        if (run.status === 'done' && run.check?.state === 'passed' && trees.length && trees.every(tree => tree.merged || tree.pushed)) {
+          button('Save as template', 'runSaveTemplate', {}, busy).title = 'Keeps this run\'s tasks as a plan template that Lead can adapt to a similar request (xdevAi.squad.templates). Nothing is saved until you give it a name.';
+        }
         for (const session of run.sessions) {
           const where = multiple && session.repo ? ` (${session.repo})` : '';
           button(`Resume ${session.role}${where}`, 'runResume', { session: session.sessionId }, busy);

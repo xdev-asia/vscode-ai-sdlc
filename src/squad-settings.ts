@@ -6,7 +6,7 @@ import * as vscode from 'vscode';
 import type { Role } from './squad';
 import { approvalSettings, continueLimit, limitActions, poolModes, type SquadOptions } from './squad-chat';
 import { memoryCharsOf } from './squad-memory';
-import { fixRoundLimit, handoffModes, memorySelectionModes, stablePromptModes, stepCheckModes } from './squad-types';
+import { fixRoundLimit, handoffModes, memorySelectionModes, stablePromptModes, stepCheckModes, templateModes } from './squad-types';
 import { allEnvFiles, envFilesFor, loadEnv } from './squad-env';
 import { readMcpGrants, readProjectMcp, workerMcp, type McpGrant } from './squad-mcp';
 import { labelRoots, missingIndex, resolveRepository, type IndexMode, type LabeledRoot } from './squad-codegraph';
@@ -112,6 +112,12 @@ export function memoryOptions(): Pick<SquadOptions, 'memorySelection' | 'memoryC
   return { memorySelection: memorySelectionModes.find(candidate => candidate === mode) ?? 'recent', memoryChars: memoryCharsOf(squadSetting<unknown>('memoryChars', 3_000)) };
 }
 
+/** xdevAi.squad.templates ('off' unless set to 'suggest', a window setting): 'suggest' adds a plan template to Lead's input, so it adds Lead input tokens. */
+export function templateOption(): Pick<SquadOptions, 'templates'> {
+  const mode = squadSetting<string>('templates', 'off');
+  return { templates: templateModes.find(candidate => candidate === mode) ?? 'off' };
+}
+
 /** `xdevAi.squad.planApproval` and `xdevAi.squad.approver`; unset or unknown values leave every decision to the user. */
 export function approval(): Pick<SquadOptions, 'planApproval' | 'approver'> {
   const config = vscode.workspace.getConfiguration('xdevAi.squad');
@@ -135,7 +141,8 @@ export function squadOptions(): SquadOptions {
     ...escalationOptions(),
     ...stablePromptOption(),
     ...takeoverHandoffOption(),
-    ...memoryOptions()
+    ...memoryOptions(),
+    ...templateOption()
   };
 }
 
