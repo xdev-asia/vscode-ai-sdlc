@@ -31,7 +31,7 @@ import { detectCommands, gitHost, parseSetupValue, presetChanges, setupField, se
 import { gitIn, TeamBranch } from './team-git';
 import { TeamSync, type TeammateApprovals } from './team-sync';
 import { findCard, kanbanBoard, kanbanMove, kanbanPage, remainingSteps, type KanbanColumn } from './kanban';
-import { CodegraphPauses, workspaceRepositories } from './squad-codegraph';
+import { buildIndex, CodegraphIndexes, CodegraphPauses, hasCodegraph, indexFolders, indexState, refreshIndex, workspaceRepositories } from './squad-codegraph';
 import { knowledgeLine } from './knowledge-command';
 import { sessionIdPattern } from './squad-codex';
 import { commandText, launch, readCommands, resumeArguments, terminalArguments, workerSummary } from './squad-worker';
@@ -43,7 +43,7 @@ import { DeployWatches } from './deploy-link';
 import { squadHost } from './squad-host';
 import { receiveBoardMessage, receiveViewMessage } from './squad-messages';
 import {
-  approval, cleanupDays, commandsFor, commitOptions, deployFor, deployTargets, droppedCommands, droppedSetupCommands, folderCommands, glabApi,
+  approval, cleanupDays, codegraphIndexMode, codegraphRefreshMinutes, commandsFor, commitOptions, deployFor, deployTargets, droppedCommands, droppedSetupCommands, folderCommands, glabApi,
   mcpGrants, minFreeBytes, ownBase, readDeployTargets, repositoryBases, repositoryCommands, repositoryPath, setupEntries, squadSetting,
   workerSettings, workspaceFolder, workspaceIdentity, workspaceRoots
 } from './squad-settings';
@@ -122,6 +122,9 @@ export function registerSquad(
     vscode.commands.registerCommand('xdevAi.squad.board', () => view.openBoard()),
     vscode.commands.registerCommand('xdevAi.squad.approvePlan', (planId?: unknown) => view.approvePlan(planId)),
     vscode.commands.registerCommand('xdevAi.checkSetup', () => checkSetupCommand(view.teamChat)),
+    vscode.commands.registerCommand('xdevAi.buildCodegraphIndex', () => view.buildCodegraphIndex().catch(error => {
+      void vscode.window.showErrorMessage(error instanceof Error ? error.message : 'Could not build the CodeGraph index.');
+    })),
     vscode.commands.registerCommand('xdevAi.sdlc.report', () => view.openWorkflowReport()),
     vscode.commands.registerCommand('xdevAi.sdlc.exportEvidence', () => view.exportEvidence()),
     vscode.commands.registerCommand('xdevAi.squad.customizations', () => view.open('customizations')),
@@ -281,6 +284,10 @@ class SquadView implements vscode.WebviewViewProvider, vscode.Disposable {
   private readonly stateWatch?: { dispose(): void };
   /** @internal */
   readonly codegraphPauses = new CodegraphPauses();
+  /** @internal */
+  readonly codegraphIndexes = new CodegraphIndexes();
+  /** @internal */
+  readonly codegraphStop = new AbortController();
   private readonly worktrees: Worktrees;
 
   /**
@@ -380,7 +387,7 @@ class SquadView implements vscode.WebviewViewProvider, vscode.Disposable {
     const grants = mcpGrants();
     const projectServers = folder && vscode.workspace.isTrusted ? Object.keys(readProjectMcp(folder)).filter(name => name !== mcpServerName) : [];
     const keys = ['baseBranch', 'mergeRequests', 'mergeRequestTarget', 'workerBudgetUsd', 'workerTimeoutMinutes', 'workerAllowedCommands',
-      'repositoryAllowedCommands', 'worktreeLinks', 'worktreeSetupCommands', 'commitTrailers', 'commitConvention', 'codegraph', 'mcpServers', 'cleanupAfterDays', 'minFreeDiskGb', 'workerEnvFiles', 'deployTargets', 'repositoryBaseBranches'];
+      'repositoryAllowedCommands', 'worktreeLinks', 'worktreeSetupCommands', 'commitTrailers', 'commitConvention', 'codegraph', 'codegraphIndex', 'codegraphRefreshMinutes', 'mcpServers', 'cleanupAfterDays', 'minFreeDiskGb', 'workerEnvFiles', 'deployTargets', 'repositoryBaseBranches'];
     const free = await freeBytes(this.worktreeRoot).catch(() => undefined);
     const deploy = readDeployTargets();
     return {
@@ -404,10 +411,13 @@ class SquadView implements vscode.WebviewViewProvider, vscode.Disposable {
         commit: commitOptions(),
         worktreeLinks: squadSetting<unknown[]>('worktreeLinks', ['node_modules']).filter(item => typeof item === 'string'),
         codegraph: squadSetting('codegraph', true),
+        codegraphIndex: codegraphIndexMode(),
+        codegraphRefreshMinutes: codegraphRefreshMinutes(),
         cleanupAfterDays: cleanupDays(),
         minFreeDiskGb: minFreeBytes() / 1024 ** 3
       },
       scopes: Object.fromEntries(keys.map(key => [key, settingScope(key)])),
+      codegraphIndexes: await this.codegraphIndexInfo(),
       mcp: grants.map(grant => ({
         name: grant.name, source: grant.source, tools: grant.tools, roles: grant.roles, problem: grant.problem, server: describeServer(grant)
       })),
@@ -426,6 +436,73 @@ class SquadView implements vscode.WebviewViewProvider, vscode.Disposable {
       storageBusy: this.storageBusy,
       setup: await this.projectSetup()
     };
+  }
+
+  /** For the Project tab: each folder that has or may get a CodeGraph index, and what its last build cost (this window's record). */
+  private async codegraphIndexInfo() {
+    const roots = workspaceRoots();
+    if (!roots.length) return [];
+    const repos = await this.repositories().catch(() => [] as string[]);
+    const folders = await indexFolders(roots, repos.length ? repos : ['.']).catch(() => [] as string[]);
+    return Promise.all(folders.map(async folder => {
+      const record = this.codegraphIndexes.last(folder);
+      return {
+        name: basename(folder), present: await hasCodegraph(folder), running: this.codegraphIndexes.running(folder),
+        ...(record?.buildMs !== undefined ? { buildMs: record.buildMs } : {}), ...(record?.bytes !== undefined ? { bytes: record.bytes } : {})
+      };
+    }));
+  }
+
+  /**
+   * xDev AI: Build CodeGraph Index. Builds the index of each folder of the workspace's repositories that has none; when all
+   * have one, refreshes them or builds them again. The person is asked first, and Cancel stops it; the last index stays.
+   */
+  async buildCodegraphIndex(): Promise<void> {
+    if (!vscode.workspace.isTrusted) {
+      void vscode.window.showWarningMessage('Trust this workspace to build a CodeGraph index.');
+      return;
+    }
+    const roots = workspaceRoots();
+    if (!roots.length) {
+      void vscode.window.showWarningMessage('Open a folder to build a CodeGraph index.');
+      return;
+    }
+    const repos = await this.repositories().catch(() => [] as string[]);
+    const states = await Promise.all((await indexFolders(roots, repos.length ? repos : ['.'])).map(async folder => ({ folder, state: await indexState(folder) })));
+    if (!states.length || states.every(item => item.state === 'no-cli')) {
+      void vscode.window.showErrorMessage('The codegraph program did not run, so no index was built. Install CodeGraph and put it on the PATH, then try again.');
+      return;
+    }
+    const usable = states.filter(item => item.state !== 'no-cli');
+    const missing = usable.some(item => item.state === 'missing');
+    const names = usable.map(item => `${basename(item.folder)} (${item.state === 'missing' ? 'no index' : 'has an index'})`).join('\n');
+    const cost = 'It runs in this window and uses processor time and disk; CodeGraph 1.6.2 took 33 seconds and 34 MB for 249 files. Cancel in the progress notice stops it and keeps the last index.';
+    // Some folders have an index and others do not: the button builds the missing ones and refreshes the rest.
+    const mixed = missing && usable.some(item => item.state === 'present');
+    const choices = mixed ? ['Build and refresh'] : missing ? ['Build'] : ['Refresh', 'Rebuild'];
+    const choice = await vscode.window.showInformationMessage(
+      missing ? 'Build the CodeGraph index?' : 'Every folder has a CodeGraph index. Refresh it, or build it again?',
+      { modal: true, detail: `${mixed ? 'Folders with no index are built; the others are refreshed.\n\n' : ''}${names}\n\n${cost}` }, ...choices);
+    if (!choice) return;
+    const lines = await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: 'CodeGraph index…', cancellable: true },
+      async (progress, token) => {
+        const controller = new AbortController();
+        token.onCancellationRequested(() => controller.abort());
+        const done: string[] = [];
+        for (const { folder, state } of usable) {
+          if (controller.signal.aborted) break;
+          progress.report({ message: basename(folder) });
+          const options = { signal: controller.signal, pauses: this.codegraphPauses };
+          const result = state === 'missing' ? await buildIndex(folder, this.codegraphIndexes, options)
+            : choice === 'Rebuild' ? await buildIndex(folder, this.codegraphIndexes, { ...options, kind: 'rebuild' })
+              : await refreshIndex(folder, this.codegraphIndexes, { ...options, force: true });
+          done.push(`${basename(folder)}: ${result.problem ?? (result.status === 'busy' ? 'already running' : `${result.status}${result.durationMs !== undefined ? ` in ${Math.round(result.durationMs / 1000)} s` : ''}${result.bytes !== undefined ? `, ${formatBytes(result.bytes)}` : ''}`)}`);
+        }
+        return done;
+      });
+    void this.refresh();
+    void vscode.window.showInformationMessage(`CodeGraph index: ${lines.join('; ') || 'nothing was done'}`);
   }
 
   /** Measures what Squad keeps on disk for this project. */
@@ -1005,6 +1082,8 @@ class SquadView implements vscode.WebviewViewProvider, vscode.Disposable {
     clearTimeout(this.remotePoll);
     clearTimeout(this.pruneTimer);
     clearInterval(this.pruneTimer);
+    // Ends a background build or sync of the CodeGraph index.
+    this.codegraphStop.abort();
     this.deployWatches.dispose();
     this.stateWatch?.dispose();
     this.view = undefined;

@@ -11,7 +11,7 @@ import { removeCodexSessions } from './squad-transcript';
 import { formatBytes, freeBytes, removeFolders, sessionFolder } from './squad-storage';
 import type { AuditLog } from './audit';
 import type { GitBashHolder } from './git-bash-holder';
-import { codegraphFolder, exploreRepositories, type CodegraphPauses } from './squad-codegraph';
+import { codegraphFolder, exploreRepositories, keepIndexes, type CodegraphIndexes, type CodegraphPauses } from './squad-codegraph';
 import { folderFingerprint, workspaceKnowledge } from './knowledge-command';
 import { commandList, serviceCommands } from './command-agreement-command';
 import { runWorker } from './squad-codex';
@@ -20,7 +20,7 @@ import { runCheck, writeChangelog } from './sdlc-check';
 import { commentIssue, fetchIssue, parseIssueRef } from './sdlc-issues';
 import { readSpecFile } from './spec-kit';
 import {
-  accountCheckMode, baseBranchFor, checkTimeoutMs, codegraphTimeoutMs, commitOptions, gateSettings, issueClis, issueExec, minFreeBytes, preflightFacts, probeShell,
+  accountCheckMode, baseBranchFor, checkTimeoutMs, codegraphIndexMode, codegraphRefreshMinutes, codegraphTimeoutMs, commitOptions, gateSettings, issueClis, issueExec, minFreeBytes, preflightFacts, probeShell,
   repositoryCommands, repositoryPath, specDigestOptions, squadOptions, squadSetting, verifyCommandsFor, workerEnv, workerSettings,
   workspaceFolder, workspaceRoots
 } from './squad-settings';
@@ -31,6 +31,9 @@ export interface HostView {
   syncProfiles(): Promise<number>;
   repositories(): Promise<string[]>;
   readonly codegraphPauses: CodegraphPauses;
+  readonly codegraphIndexes: CodegraphIndexes;
+  /** Aborted when the extension deactivates, so a background build or sync does not outlive it. */
+  readonly codegraphStop: AbortController;
   readonly gitBash?: Pick<GitBashHolder, 'state'>;
   readonly audit?: AuditLog;
 }
@@ -65,8 +68,14 @@ export function squadHost(view: HostView, { profiles, worktrees, worktreeRoot, u
       const roots = workspaceRoots();
       if (!roots.length || !squadSetting('codegraph', true)) return undefined;
       const timeoutMs = codegraphTimeoutMs();
+      const names = repositories?.length ? repositories : ['.'];
+      // With `auto` xDev builds or refreshes each folder's index in the background; the plan does not wait for it and uses the index as it is.
+      void keepIndexes(roots, names, {
+        mode: codegraphIndexMode(), trusted: vscode.workspace.isTrusted, indexes: view.codegraphIndexes, minutes: codegraphRefreshMinutes(), pauses: view.codegraphPauses,
+        signal: view.codegraphStop.signal
+      });
       // The repositories the plan may be about, each in its own folder, within one time limit.
-      const { text, slow } = await exploreRepositories(roots, repositories?.length ? repositories : ['.'], request, { signal, totalMs: timeoutMs, pauses: view.codegraphPauses });
+      const { text, slow } = await exploreRepositories(roots, names, request, { signal, totalMs: timeoutMs, pauses: view.codegraphPauses, busy: folder => view.codegraphIndexes.running(folder) });
       for (const { folder, ms } of slow) {
         // A busy, locked, or very large index would otherwise delay every message by the full timeout; only its folder pauses.
         void vscode.window.showWarningMessage(`CodeGraph did not answer in ${basename(folder)} within ${Math.round(ms / 1000)} seconds. Squad plans without it there for the next 10 minutes. A large index may need a longer xdevAi.squad.codegraphTimeoutSeconds; a stale lock clears with "codegraph unlock".`);

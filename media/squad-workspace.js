@@ -516,6 +516,10 @@ function mountSquadWorkspace(vscode) {
       ['Commit messages', `${settings.commit?.convention ? settings.commit.convention.split('\n')[0].slice(0, 80) : 'the worker follows CLAUDE.md or git log'}${settings.commit?.trailers?.length ? ` · + ${settings.commit.trailers.join(', ')}` : ''}`, 'commitConvention'],
       ['Linked into worktrees', settings.worktreeLinks.join(', ') || 'nothing', 'worktreeLinks'],
       ['CodeGraph', settings.codegraph ? 'on' : 'off', 'codegraph'],
+      // What xDev does about the index, and what the last build in this window cost (time and size).
+      ['CodeGraph index', [`${settings.codegraphIndex}${settings.codegraphIndex === 'auto' ? `, refresh every ${settings.codegraphRefreshMinutes} min` : ''}`,
+        ...(project.codegraphIndexes ?? []).map(item => `${item.name}: ${item.running ? 'building…' : !item.present ? 'none' : [
+          item.buildMs !== undefined ? `built in ${Math.round(item.buildMs / 1000)} s` : 'has an index', item.bytes !== undefined ? bytes(item.bytes) : ''].filter(Boolean).join(', ')}`)].join(' · '), 'codegraphIndex'],
       ['Clean up merged or pushed runs', settings.cleanupAfterDays ? `after ${settings.cleanupAfterDays} days` : 'off', 'cleanupAfterDays'],
       ['Minimum free disk', settings.minFreeDiskGb ? `${settings.minFreeDiskGb} GB` : 'not checked', 'minFreeDiskGb'],
       ...(project.envFiles ?? []).map(file => [`Env · ${file.repo}`, file.problem
