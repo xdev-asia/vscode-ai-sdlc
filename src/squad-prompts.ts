@@ -52,6 +52,72 @@ export const specDigestNote = ' "spec_digest" is a digest of each spec this task
 
 export const artifactNote =' "artifacts" lists documents that every account of this project shares; read an entry\'s "file" when it helps your task. Return in your report\'s "artifacts" any document teammates under other accounts should read later, such as a design, a report, or a spec, with its full content.';
 
+/** What a worker's own system text says about its step: where it works, which services and CodeGraph it has. Every part starts with a space. */
+export interface StepNotes {
+  /** The prompt has "test_runner". */
+  testRunner?: boolean;
+  /** The prompt has "spec_digest". */
+  digest?: boolean;
+  /** The repository the step works in; none for the workspace folder. */
+  target?: string;
+  /** The run works in other repositories too. */
+  others?: boolean;
+  /** The names of the service variables the worker's commands get. */
+  services?: readonly string[];
+  /** The path of the CodeGraph index of the workspace. */
+  graph?: string;
+  /** A Codex reviewer's note that "git diff" fails (`readOnlyGitNote`), and the changes the extension measured for it. */
+  blind?: string;
+  measured?: { files: number; truncated?: boolean };
+}
+
+/**
+ * The sentences about the step, in the order the system text always had them: `testRunner` and `digest` stand between the
+ * notes on data, `where` follows the role's instructions.
+ */
+export function stepNotes(parts: StepNotes): { testRunner: string; digest: string; where: string } {
+  const { target, services = [], graph, blind = '', measured } = parts;
+  return {
+    testRunner: parts.testRunner ? testRunnerNote : '',
+    digest: parts.digest ? specDigestNote : '',
+    where: `${target ? ` Your working directory is the root of the repository "${target}"; read a leading "${target}/" in a path as this directory.` : ''}${parts.others ? ' Other steps of this run work in the other repositories; change only this one, and read "previous" for what they did.' : ''}${services.length ? ` A service for this repository's tests runs for this run; the environment variables ${services.slice(0, 30).join(', ')} are already set for your commands and point to it. Do not start or stop it yourself.` : ''}${graph ? ` A CodeGraph index of the workspace is at ${graph}: run \`codegraph explore -p ${graph} "<symbols or question>"\` to locate code before searching files. Its paths point to the main checkout; edit the matching files in this worktree.` : ''}${blind}${blind && measured?.files ? ` "changes" holds the uncommitted changes of this worktree as measured with git${measured.truncated ? '; it is cut short, so read the changed files themselves as well' : ''}.` : ''}`
+  };
+}
+
+/** The first object of a stable prompt (xdevAi.squad.stablePrompt): everything `stepNotes` says, as one text; empty when there is none. */
+export function stepContext(parts: StepNotes): string {
+  const notes = stepNotes(parts);
+  return `${notes.where}${notes.testRunner}${notes.digest}`.trim();
+}
+
+/**
+ * The system text that is the same for every worker of a role and a provider (xdevAi.squad.stablePrompt): what varies by
+ * step is in `stepContext`. `project.artifacts`: the project has shared artifacts, which is so for the whole project.
+ */
+export function stableSystem(profile: TerminalProfile, role: WorkerRole, project: { artifacts: boolean }): string {
+  return `${headlessFor(profile)}${dataNote}${project.artifacts ? artifactNote : ''} You are ${role}. ${workerInstructions[role]} Reply in the user's language.`;
+}
+
+/**
+ * The keys of a worker's prompt in the order a shared cache prefix wants: what is the same for most steps first, the
+ * step's own task and what answers it last. `test_runner` follows the commands it names, `spec_digest` the documents, and
+ * `checks_failed` with `note` follow `taken_over`.
+ */
+export const stableKeys = [
+  'request', 'repository', 'other_repositories', 'context', 'allowed_commands', 'test_runner', 'commit_convention', 'environment_variables',
+  'memory', 'artifacts', 'spec_digest', 'previous', 'changed_files', 'changes',
+  'task', 'taken_over', 'checks_failed', 'note', 'your_question', 'answer', 'merge'
+] as const;
+
+/** The same fields with their keys in `stableKeys` order; a key it does not list comes last, in the order it had. */
+export function inStableOrder(fields: Record<string, unknown>): Record<string, unknown> {
+  const known: readonly string[] = stableKeys;
+  return Object.fromEntries([
+    ...known.filter(key => key in fields).map(key => [key, fields[key]] as const),
+    ...Object.entries(fields).filter(([key]) => !known.includes(key))
+  ]);
+}
+
 /**
  * What the user reads when the knowledge repository did not look the same after a worker ran as before. `during` names
  * the time it was compared over, for a worker session resumed in a terminal.

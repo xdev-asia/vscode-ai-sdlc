@@ -823,3 +823,142 @@ test('A2 (f): a continue after a stop keeps the raised level and does not raise 
   assert.equal(step().escalated.length, 1, 'the continue is not a retry of quality');
   assert.equal(step().effort, 'high');
 });
+
+// C1 of the same spec: the fix, continue, resume and takeover prompts keep their shapes; only the stable system text applies to them.
+test('C1 (c) and check 6: under stablePrompt prompt a fix round has exactly checks_failed, note and allowed_commands, and the same system text', async t => {
+  const { stableSystem } = require('../dist/squad-prompts.js');
+  const { work, runOnce } = await checkedRun(t, {
+    approver: 'ai', options: { stepChecks: 'fix', stablePrompt: 'prompt' }, results: (command, call) => call === 1 ? 1 : 0, output: (command, call) => `failure ${call}`,
+    verdict: () => 'changes'
+  });
+  await runOnce();
+  const [first, second] = work();
+  assert.equal(second.resume, 's1');
+  const prompt = JSON.parse(second.prompt);
+  assert.deepEqual(Object.keys(prompt), ['checks_failed', 'note', 'allowed_commands']);
+  assert.deepEqual(prompt.checks_failed, [{ command: 'npm test', exit_code: 1, output_tail: 'failure 1' }]);
+  assert.equal(second.system, first.system, 'the resumed run has the stable text of the first');
+  assert.equal(first.system, stableSystem(first.profile, 'Implement', { artifacts: false }));
+  const firstPrompt = JSON.parse(first.prompt);
+  assert.deepEqual(Object.keys(firstPrompt), ['request', 'allowed_commands', 'task'], 'no repository or sentence to say, so no context');
+  assert.equal(firstPrompt.task, 'Build it');
+});
+
+test('C1 check 6: a takeover has the stable system text of its role, and its prompt keeps the stable order', async t => {
+  const { stableSystem } = require('../dist/squad-prompts.js');
+  const { work, runOnce } = await checkedRun(t, {
+    approver: 'ai', options: { ...fixOptions, stablePrompt: 'prompt' }, results: (command, call) => call < 3 ? 1 : 0, output: (command, call) => `failure ${call}`,
+    worker: (request, n) => {
+      if (n === 2 && request.profile.name === 'Implement account') throw new Error(claudeLimit);
+      return done(`s${n}`);
+    }
+  });
+  await runOnce();
+  const takeover = work()[2];
+  assert.equal(takeover.resume, undefined, 'a session belongs to one account');
+  const prompt = JSON.parse(takeover.prompt);
+  assert.deepEqual(Object.keys(prompt), ['request', 'allowed_commands', 'task', 'taken_over', 'checks_failed', 'note']);
+  assert.equal(takeover.system, stableSystem(takeover.profile, 'Implement', { artifacts: false }));
+  assert.equal(takeover.system, work()[0].system);
+  assert.equal(work()[3].resume, 's3');
+  assert.deepEqual(Object.keys(JSON.parse(work()[3].prompt)), ['checks_failed', 'note', 'allowed_commands']);
+});
+
+test('C1 (a): with stablePrompt off a fix round and a takeover are as they were', async t => {
+  const { work, runOnce } = await checkedRun(t, {
+    approver: 'ai', options: { ...fixOptions, stablePrompt: 'off' }, results: (command, call) => call < 3 ? 1 : 0, output: (command, call) => `failure ${call}`,
+    worker: (request, n) => {
+      if (n === 2 && request.profile.name === 'Implement account') throw new Error(claudeLimit);
+      return done(`s${n}`);
+    }
+  });
+  await runOnce();
+  assert.deepEqual(Object.keys(JSON.parse(work()[0].prompt)), ['request', 'task', 'allowed_commands']);
+  assert.deepEqual(Object.keys(JSON.parse(work()[2].prompt)), ['request', 'task', 'taken_over', 'checks_failed', 'note', 'allowed_commands']);
+  assert.match(work()[0].system, /You are Implement\. .* Reply in the user's language\.$/);
+});
+
+test('C1 review 5: under stablePrompt prompt a continue after a stop keeps its prompt shape and the stable system text', async t => {
+  let stop = true;
+  const { work, step, runOnce } = await checkedRun(t, {
+    tasks: [{ role: 'Implement', brief: 'Build it' }], options: { maxContinues: 2, stablePrompt: 'prompt' },
+    worker: (request, n) => {
+      if (n === 1 && stop) throw new WorkerError('timeout', 'The worker did not finish within 20 minutes.', { sessionId: 's1' });
+      return done(`s${n}`);
+    }
+  });
+  await runOnce();
+  assert.equal(step().stoppedBy.cause, 'timeout');
+  stop = false;
+  await runOnce();
+  const [first, second] = work();
+  assert.equal(second.resume, 's1');
+  const prompt = JSON.parse(second.prompt);
+  assert.deepEqual(Object.keys(prompt), ['task', 'note', 'allowed_commands']);
+  assert.match(prompt.note, /Your previous run stopped \(timeout\)/);
+  assert.equal(second.system, first.system);
+  assert.deepEqual(Object.keys(JSON.parse(first.prompt)), ['request', 'allowed_commands', 'task']);
+});
+
+const blockedReport = report({ status: 'blocked', summary: 'Which database?', files_changed: [], tests: '', memory: [] }, { session_id: 's1' });
+
+test('C1 review 5: under stablePrompt prompt a blocked step that is answered resumes with its prompt shape and the stable system text', async t => {
+  const { work, chat, runId, runOnce } = await checkedRun(t, {
+    tasks: [{ role: 'Implement', brief: 'Build it' }], options: { stablePrompt: 'prompt' }, worker: (request, n) => n === 1 ? blockedReport : done(`s${n}`)
+  });
+  await runOnce();
+  await (await chat.runStep(runId, undefined, undefined, 'PostgreSQL 16')).finished;
+  const [first, second] = work();
+  assert.equal(second.resume, 's1');
+  const prompt = JSON.parse(second.prompt);
+  assert.deepEqual(Object.keys(prompt), ['answer', 'note', 'allowed_commands']);
+  assert.equal(prompt.answer, 'PostgreSQL 16');
+  assert.equal(second.system, first.system);
+  assert.equal(chat.run(runId).steps[0].status, 'done');
+});
+
+test('C1 review 4: a session that started under off is resumed with the old system text after the setting moves to prompt, and a new one is stable', async t => {
+  const options = { stablePrompt: 'off' };
+  const { work, chat, runId, runOnce } = await checkedRun(t, {
+    tasks: [{ role: 'Implement', brief: 'Build it' }, { role: 'Review', brief: 'Review it' }], options, approver: 'human',
+    worker: (request, n) => n === 1 ? blockedReport : done(`s${n}`)
+  });
+  await runOnce();
+  options.stablePrompt = 'prompt';
+  await (await chat.runStep(runId, undefined, undefined, 'PostgreSQL 16')).finished;
+  const [first, resumed] = work();
+  assert.equal(resumed.resume, 's1');
+  assert.equal(resumed.system, first.system, 'the session began with the old text, so it keeps it');
+  assert.deepEqual(Object.keys(JSON.parse(resumed.prompt)), ['answer', 'note', 'allowed_commands']);
+  // The next step has no session of its own: it gets the stable text.
+  await runOnce();
+  const review = work()[2];
+  const { stableSystem } = require('../dist/squad-prompts.js');
+  assert.equal(review.system, stableSystem(review.profile, 'Review', { artifacts: false }));
+  // The resumed run adds a line for the same session, which keeps the mode the session began with.
+  assert.deepEqual([...new Set(chat.run(runId).sessions.filter(session => session.role === 'Implement').map(session => session.stable))], ['off']);
+});
+
+test('C1 review 4: a session that started under prompt is resumed under the stable text', async t => {
+  const { work, chat, runId, runOnce } = await checkedRun(t, {
+    tasks: [{ role: 'Implement', brief: 'Build it' }], options: { stablePrompt: 'prompt' }, approver: 'human', worker: (request, n) => n === 1 ? blockedReport : done(`s${n}`)
+  });
+  await runOnce();
+  await (await chat.runStep(runId, undefined, undefined, 'PostgreSQL 16')).finished;
+  const [first, resumed] = work();
+  assert.equal(resumed.system, first.system);
+  assert.equal(chat.run(runId).sessions[0].stable, 'prompt');
+});
+
+test('C1 review 2: a prompt+flag run whose help could not be read is told once per run', async t => {
+  const note = 'help could not be read';
+  const { chat, runId, runOnce } = await checkedRun(t, {
+    options: { stablePrompt: 'prompt+flag' }, approver: 'human',
+    worker: (request, n) => { request.onNotice?.(note); return done(`s${n}`); }
+  });
+  await runOnce();
+  await runOnce();
+  const said = chat.snapshot().entries.filter(entry => entry.author === 'Squad' && entry.text === note);
+  assert.equal(said.length, 1);
+  assert.equal(said[0].run, runId);
+});

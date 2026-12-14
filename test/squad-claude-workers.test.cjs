@@ -3005,6 +3005,29 @@ test('spec digest check 3: two tasks naming one long spec give each step spec_di
   }
 });
 
+test('C1 review 5: under off the test runner note comes before the data note and the digest note after the artifact note, as today; under prompt both are in the context', async t => {
+  const { dataNote, artifactNote, specDigestNote, testRunnerNote } = require('../dist/squad-prompts.js');
+  const settings = { settings: () => ({ budgetUsd: 1, allowedCommands: ['npm test'], timeoutMs: 60_000, filterOutput: true }) };
+  const off = await digestRun(t, { briefs: sameSpec, hostExtra: { ...settings, options: () => ({ stablePrompt: 'off' }) } });
+  const [offRun] = await off.approve();
+  await (await off.chat.runStep(offRun.id)).finished;
+  const { system } = off.work()[0];
+  const at = text => system.indexOf(text);
+  assert.ok(at(testRunnerNote) > 0 && at(testRunnerNote) < at(dataNote), 'test runner first');
+  assert.ok(at(dataNote) < at(artifactNote) && at(artifactNote) < at(specDigestNote), 'then data, artifacts, digest');
+  assert.ok(at(specDigestNote) < at(' You are Implement.'));
+  const on = await digestRun(t, { briefs: sameSpec, hostExtra: { ...settings, options: () => ({ stablePrompt: 'prompt' }) } });
+  const [onRun] = await on.approve();
+  await (await on.chat.runStep(onRun.id)).finished;
+  const request = on.work()[0];
+  assert.ok(!request.system.includes(testRunnerNote) && !request.system.includes(specDigestNote));
+  const { context } = JSON.parse(request.prompt);
+  assert.equal(occurrences(context, testRunnerNote.trim()), 1);
+  assert.equal(occurrences(context, specDigestNote.trim()), 1);
+  assert.equal(occurrences(request.system, dataNote), 1);
+  assert.equal(occurrences(request.system, artifactNote), 1);
+});
+
 test('A2 review: a fix round with a new model starts a fresh session and still gets the spec digest, also for a feedback step that had a session', async t => {
   const settings = { stepChecks: 'off', resumeFeedback: true, maxFixRounds: 2, escalateOnRetry: 'effort+model', escalationMaxEffort: 'high', escalationModels: ['haiku', 'sonnet'] };
   let failures = 0;
@@ -3145,3 +3168,146 @@ test('spec digest check 5: a plan\'s digests are removed when its last run is fi
   await again.chat.removeRun(run.id);
   assert.deepEqual(await again.store.list(), []);
 });
+
+// C1 of docs/specs/2026-12-13-squad-ai-efficiency-design.md: a system text that is the same for every worker of a role.
+const stableServices = {
+  api: { start: 'up api', ready: 'ready api', stop: 'down api', env: { API_DB_URL: 'postgres://api' } },
+  web: { start: 'up web', ready: 'ready web', stop: 'down web', env: { WEB_DB_URL: 'postgres://web' } }
+};
+
+/**
+ * Three steps over two repositories, each with its own service variable and CodeGraph path, in a project with shared
+ * artifacts, memory, and a commit convention: Implement in api, Implement in web, and Review or Tests in web.
+ */
+async function stableRun(t, stablePrompt, { third = 'Review', tasks, hostExtra = {} } = {}) {
+  const store = new SquadArtifacts(join(await mkdtemp(join(tmpdir(), 'xdev-stable-artifacts-')), 'shared'));
+  t.after(() => rm(join(store.dir, '..'), { recursive: true, force: true }));
+  await store.save({ name: 'Design', content: 'The design' }, 'someone');
+  const { open, runs } = await setup(t, request => request.mode === 'plan'
+    ? report({ reply: 'Go', tasks: tasks ?? [
+      { role: 'Implement', brief: 'Add GET /bills', repo: 'api' }, { role: 'Implement', brief: 'Show bills', repo: 'web' }, { role: third, brief: 'Check bills', repo: 'web' }] })
+    : report({ status: 'done', summary: `${request.role} done`, files_changed: ['x.ts'], tests: '', memory: [] }, { session_id: `session-${runs.length}` }), {
+    repositories: async () => ['api', 'web'],
+    ...(stablePrompt ? { options: () => ({ stablePrompt }) } : {}),
+    codegraphRoot: async repo => `/graph/${repo}`,
+    services: () => ({ trusted: true, setting: stableServices }),
+    check: async () => ({ code: 0, output: '', ms: 1 }),
+    verifyCommands: () => [],
+    commitOptions: () => ({ trailers: [], convention: 'Conventional Commits' }),
+    settings: () => ({ budgetUsd: 1, allowedCommands: ['npm test'], timeoutMs: 60_000, env: { PROJECT_TOKEN: 'value' } }),
+    ...hostExtra
+  }, store);
+  const chat = open();
+  await chat.memory.add(['Use Fastify, not Express'], 'You');
+  await chat.send('Bills end to end');
+  await settle(chat);
+  await (await chat.approve(chat.snapshot().plan.id)).finished;
+  const runId = chat.snapshot().runs[0].id;
+  const count = (tasks ?? [0, 1, 2]).length;
+  for (let step = 0; step < count; step++) await (await chat.runStep(runId)).finished;
+  return { chat, runId, work: runs.filter(request => request.mode === 'work'), prompts: runs.filter(request => request.mode === 'work').map(request => JSON.parse(request.prompt)) };
+}
+
+const stableSentences = {
+  api: [
+    'Your working directory is the root of the repository "api"; read a leading "api/" in a path as this directory.',
+    'Other steps of this run work in the other repositories; change only this one, and read "previous" for what they did.',
+    'A service for this repository\'s tests runs for this run; the environment variables API_DB_URL are already set for your commands and point to it. Do not start or stop it yourself.',
+    'A CodeGraph index of the workspace is at /graph/api: run `codegraph explore -p /graph/api "<symbols or question>"` to locate code before searching files. Its paths point to the main checkout; edit the matching files in this worktree.'
+  ],
+  web: [
+    'Your working directory is the root of the repository "web"; read a leading "web/" in a path as this directory.',
+    'Other steps of this run work in the other repositories; change only this one, and read "previous" for what they did.',
+    'A service for this repository\'s tests runs for this run; the environment variables WEB_DB_URL are already set for your commands and point to it. Do not start or stop it yourself.',
+    'A CodeGraph index of the workspace is at /graph/web: run `codegraph explore -p /graph/web "<symbols or question>"` to locate code before searching files. Its paths point to the main checkout; edit the matching files in this worktree.'
+  ]
+};
+const occurrences = (text, part) => text.split(part).length - 1;
+
+test('C1 (a): with stablePrompt off the system text and the prompt are as they were', async t => {
+  const { headlessFor, dataNote, artifactNote, workerInstructions } = require('../dist/squad-prompts.js');
+  for (const setting of [undefined, 'off', 'bogus']) {
+    const { work, prompts } = await stableRun(t, setting);
+    const [api, web] = work;
+    const expected = (repo, sentences) => `${headlessFor(api.profile)}${dataNote}${artifactNote} You are Implement. ${workerInstructions.Implement} ${sentences.join(' ')} Reply in the user's language.`;
+    assert.equal(api.system, expected('api', stableSentences.api), String(setting));
+    assert.equal(web.system, expected('web', stableSentences.web), String(setting));
+    assert.notEqual(api.system, web.system);
+    assert.deepEqual(Object.keys(prompts[0]), ['request', 'task', 'repository', 'other_repositories', 'allowed_commands', 'commit_convention', 'environment_variables', 'memory', 'artifacts']);
+    assert.deepEqual(Object.keys(prompts[1]), ['request', 'task', 'repository', 'other_repositories', 'allowed_commands', 'commit_convention', 'environment_variables', 'previous', 'memory', 'artifacts']);
+    assert.deepEqual(Object.keys(prompts[2]), ['request', 'task', 'repository', 'other_repositories', 'environment_variables', 'previous', 'changed_files', 'memory', 'artifacts']);
+    assert.equal(prompts[0].context, undefined);
+  }
+});
+
+test('C1 check 1: with stablePrompt prompt the system text is the same for two steps of one role in different repositories, and not with off', async t => {
+  const stable = await stableRun(t, 'prompt');
+  assert.equal(stable.work[0].system, stable.work[1].system, 'repositories, services and CodeGraph paths are not in it');
+  for (const sentence of [...stableSentences.api, ...stableSentences.web]) assert.ok(!stable.work[0].system.includes(sentence), sentence);
+  assert.doesNotMatch(stable.work[0].system, /API_DB_URL|WEB_DB_URL|\/graph\/|"api"|"web"/);
+  assert.match(stable.work[0].system, /Reply in the user's language\.$/);
+  const off = await stableRun(t, 'off');
+  assert.notEqual(off.work[0].system, off.work[1].system);
+  const flagged = await stableRun(t, 'prompt+flag');
+  assert.equal(flagged.work[0].system, stable.work[0].system, 'prompt+flag has the same text as prompt');
+  assert.equal(flagged.work[0].stablePrompt, 'prompt+flag');
+});
+
+test('C1 check 2: the repository and context come before task, and the context holds what the system text said, once', async t => {
+  const { prompts, work } = await stableRun(t, 'prompt');
+  for (const [index, repo] of ['api', 'web', 'web'].entries()) {
+    const keys = Object.keys(prompts[index]);
+    assert.ok(keys.indexOf('repository') < keys.indexOf('context') && keys.indexOf('context') < keys.indexOf('task'), `${repo}: ${keys.join(',')}`);
+    assert.equal(prompts[index].repository, repo);
+    assert.equal(typeof prompts[index].context, 'string');
+    for (const sentence of stableSentences[repo]) {
+      assert.equal(occurrences(prompts[index].context, sentence), 1, `${repo}: ${sentence}`);
+      assert.equal(occurrences(work[index].system, sentence), 0);
+    }
+    assert.doesNotMatch(prompts[index].context, /^\s|\s$/);
+  }
+  // Nothing of the system text is lost: the old text is the stable text with the context sentences put back.
+  const old = await stableRun(t, 'off');
+  const { stableSystem } = require('../dist/squad-prompts.js');
+  assert.equal(work[0].system, stableSystem(work[0].profile, 'Implement', { artifacts: true }));
+  assert.equal(old.work[0].system.includes(prompts[0].context), true, 'the same sentences, in the same order, as the old system text');
+});
+
+test('C1 check 3: the prompt keys follow the design, for a step with its optional fields, and the step-specific ones come last', async t => {
+  const implement = await stableRun(t, 'prompt');
+  assert.deepEqual(Object.keys(implement.prompts[0]), ['request', 'repository', 'other_repositories', 'context', 'allowed_commands', 'commit_convention', 'environment_variables', 'memory', 'artifacts', 'task']);
+  assert.deepEqual(Object.keys(implement.prompts[1]), ['request', 'repository', 'other_repositories', 'context', 'allowed_commands', 'commit_convention', 'environment_variables', 'memory', 'artifacts', 'previous', 'task']);
+  assert.deepEqual(Object.keys(implement.prompts[2]), ['request', 'repository', 'other_repositories', 'context', 'environment_variables', 'memory', 'artifacts', 'previous', 'changed_files', 'task']);
+  // `previous` stays before `task`, as the design puts it (open question 3).
+  assert.ok(Object.keys(implement.prompts[1]).indexOf('previous') < Object.keys(implement.prompts[1]).indexOf('task'));
+  assert.equal(implement.prompts[0].task, 'Add GET /bills');
+  assert.deepEqual(implement.prompts[0].memory, ['Use Fastify, not Express']);
+  assert.equal(implement.prompts[0].artifacts[0].name, 'Design');
+});
+
+test('C1 check 4: Implement, Review and Tests of one repository have a system text that differs only in the role part', async t => {
+  const { workerInstructions } = require('../dist/squad-prompts.js');
+  const tasks = ['Implement', 'Review', 'Tests'].map(role => ({ role, brief: `${role} it`, repo: 'api' }));
+  const { work } = await stableRun(t, 'prompt', { tasks });
+  assert.deepEqual(work.map(request => request.role), ['Implement', 'Review', 'Tests']);
+  const without = request => request.system.replace(` You are ${request.role}. ${workerInstructions[request.role]}`, '');
+  assert.equal(without(work[0]), without(work[1]));
+  assert.equal(without(work[0]), without(work[2]));
+  assert.equal(new Set(work.map(request => request.system)).size, 3);
+});
+
+test('C1: the filtered test runner and the spec digest sentences move to the context under prompt, and stay in the system text under off', async t => {
+  const { specDigestNote, testRunnerNote } = require('../dist/squad-prompts.js');
+  const hostExtra = { settings: () => ({ budgetUsd: 1, allowedCommands: ['npm test'], timeoutMs: 60_000, filterOutput: true }) };
+  const stable = await stableRun(t, 'prompt', { tasks: [{ role: 'Implement', brief: 'Add it', repo: 'api' }, { role: 'Implement', brief: 'Show it', repo: 'web' }], hostExtra });
+  const off = await stableRun(t, 'off', { tasks: [{ role: 'Implement', brief: 'Add it', repo: 'api' }, { role: 'Implement', brief: 'Show it', repo: 'web' }], hostExtra });
+  assert.ok(stable.prompts[0].test_runner, 'the table is in the prompt');
+  assert.ok(Object.keys(stable.prompts[0]).indexOf('test_runner') === Object.keys(stable.prompts[0]).indexOf('allowed_commands') + 1);
+  assert.equal(occurrences(stable.prompts[0].context, testRunnerNote.trim()), 1);
+  assert.ok(!stable.work[0].system.includes(testRunnerNote.trim()));
+  assert.equal(stable.work[0].system, stable.work[1].system);
+  assert.ok(off.work[0].system.includes(testRunnerNote));
+  assert.equal(occurrences(off.work[0].system, testRunnerNote), 1);
+  assert.equal(occurrences(off.work[0].system, specDigestNote), 0, 'no spec is named, so no digest');
+});
+
