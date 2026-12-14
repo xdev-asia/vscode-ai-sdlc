@@ -14,6 +14,24 @@ const linkLimit = 500;
 /** How long a change waits for another window's change, and when a lock is taken to be left behind. */
 const lockWaitMs = 10_000;
 const lockStaleMs = 30_000;
+const busyCodes = ['EPERM', 'EACCES', 'EBUSY'];
+
+/**
+ * Removes the lock folder. On Windows another window's look at the folder (its `stat`) can make the removal fail for a moment;
+ * a lock that stayed would hold every other window until it is taken to be stale, 30 s later, so the removal is tried again.
+ */
+async function release(path: string): Promise<void> {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    try {
+      await rmdir(path);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? '';
+      if (code === 'ENOENT' || !busyCodes.includes(code)) return;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  }
+}
 const extensions: Record<ArtifactKind, string> = { markdown: 'md', html: 'html', text: 'txt', json: 'json' };
 
 export interface SquadArtifact {
@@ -74,7 +92,8 @@ export class SquadArtifacts {
   private writes = Promise.resolve();
   private readonly saved = new Set<(artifact: SquadArtifact, content: string) => void>();
 
-  constructor(readonly dir: string) {}
+  /** `lockWaitMs`: how long a change waits for another window's change; tests give a loaded machine longer. */
+  constructor(readonly dir: string, private readonly lockWait = lockWaitMs) {}
 
   /** Calls the listener after each save made in this window, with what was saved. */
   onDidSave(listener: (artifact: SquadArtifact, content: string) => void): { dispose(): void } {
@@ -236,18 +255,21 @@ export class SquadArtifacts {
    */
   private async lock(): Promise<() => Promise<void>> {
     const path = join(this.dir, 'index.lock');
-    const end = Date.now() + lockWaitMs;
+    const end = Date.now() + this.lockWait;
     for (;;) {
       try {
         await mkdir(path);
-        return () => rmdir(path).catch(() => undefined);
+        return () => release(path);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        // On Windows a folder another process has open, or that is being deleted, refuses with EPERM or EACCES instead of EEXIST.
+        const code = (error as NodeJS.ErrnoException).code ?? '';
+        if (code !== 'EEXIST' && !(process.platform === 'win32' && busyCodes.includes(code))) throw error;
       }
       const age = await stat(path).then(info => Date.now() - info.mtimeMs, () => 0);
       if (age > lockStaleMs) await rmdir(path).catch(() => undefined);
       else if (Date.now() > end) throw new Error('The shared artifacts are being changed by another window. Try again.');
-      else await new Promise(resolve => setTimeout(resolve, 25));
+      // A short, uneven pause: windows that all wake every 25 ms keep missing the moment the holder lets go.
+      else await new Promise(resolve => setTimeout(resolve, 5 + Math.random() * 10));
     }
   }
 
@@ -265,6 +287,8 @@ export class SquadArtifacts {
         return result;
       } finally {
         await unlock();
+        // This window's next change would take the lock again at once, before any other window's poll could find it free: let them in.
+        await new Promise(resolve => setTimeout(resolve, 2));
       }
     });
     this.writes = pending.then(() => undefined, () => undefined);

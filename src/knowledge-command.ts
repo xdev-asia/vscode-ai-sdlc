@@ -35,6 +35,14 @@ const run: KnowledgeGit = (args, cwd) => new Promise((resolve, reject) => {
     (error, stdout, stderr) => error ? reject(new Error(stderr.trim().split('\n').at(-1) || error.message)) : resolve(stdout));
 });
 
+let queue: Promise<unknown> = Promise.resolve();
+/** Runs `task` after the tasks given before it have ended, whether they succeeded or not: one git operation at a time on the knowledge clone. */
+export function exclusively<T>(task: () => Promise<T>): Promise<T> {
+  const result = queue.then(task);
+  queue = result.catch(() => undefined);
+  return result;
+}
+
 let state: vscode.Memento | undefined;
 let cached: { key: string; value: WorkspaceKnowledge } | undefined;
 let behind: KnowledgeState | undefined;
@@ -154,7 +162,7 @@ export async function knowledgeStatus(fetch = false): Promise<Record<string, unk
                 : 'The setting names a folder nobody chose in this workspace. The user runs “xDev AI: Choose Knowledge Repository”.'
     };
   }
-  const now = await knowledgeState(knowledge.root, run, fetch).catch(() => undefined);
+  const now = await exclusively(() => knowledgeState(knowledge.root, run, fetch)).catch(() => undefined);
   if (now && (fetch || !behind)) behind = now;
   const { index } = knowledge;
   return {
@@ -297,19 +305,23 @@ export function registerKnowledge(
     if (asked !== undefined && found.root !== asked) {
       throw new Error(`Another knowledge repository, ${found.root}, was chosen after the yes to update ${asked}. Nothing was updated.`);
     }
-    const before = (await run(['rev-parse', 'HEAD'], found.root)).trim();
-    const line = JSON.stringify(knowledgeLine());
-    try {
-      behind = apply
-        ? await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Updating the knowledge repository…' }, () => updateKnowledge(found.root, run))
-        : await updateKnowledge(found.root, run, false);
-    } catch (error) {
-      // Refused or failed: the line says what the clone is now, and offers Update only when it still may.
-      behind = await knowledgeState(found.root, run, false).catch(() => behind);
-      changed();
-      throw error;
-    }
-    const state = behind;
+    // Not while the check every 15 minutes, or another update, works in the same clone: two git processes would fetch and move its refs together.
+    const { before, line } = await exclusively(async () => {
+      const head = (await run(['rev-parse', 'HEAD'], found.root)).trim();
+      const was = JSON.stringify(knowledgeLine());
+      try {
+        behind = apply
+          ? await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Updating the knowledge repository…' }, () => updateKnowledge(found.root, run))
+          : await updateKnowledge(found.root, run, false);
+      } catch (error) {
+        // Refused or failed: the line says what the clone is now, and offers Update only when it still may.
+        behind = await knowledgeState(found.root, run, false).catch(() => behind);
+        changed();
+        throw error;
+      }
+      return { before: head, line: was };
+    });
+    const state = behind!;
     const moved = state.head !== before;
     if (apply) {
       cached = undefined;
@@ -336,7 +348,7 @@ export function registerKnowledge(
   async function check(notify = true): Promise<void> {
     const found = chosenRoot();
     if (!found) return;
-    const now = await knowledgeState(found.root, run, true).catch(() => undefined);
+    const now = await exclusively(() => knowledgeState(found.root, run, true)).catch(() => undefined);
     // Another folder may have been chosen while the remote was asked.
     if (!now || chosenRoot()?.root !== found.root) return;
     const line = JSON.stringify(knowledgeLine());

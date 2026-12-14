@@ -21,7 +21,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const gotHex = text => [...text.matchAll(/got ([0-9a-f]+)/g)].map(match => match[1]).join('');
 const screens = tab => tab.messages.filter(message => message.type === 'screen');
 
-test('check 4: a terminal sends its output over its WebSocket and input reaches the CLI; no or an expired ticket is refused', { skip }, async () => {
+test('check 4: a terminal sends its output over its WebSocket and input reaches the CLI; no or an expired ticket is refused', { skip, timeout: 60_000 }, async () => {
   const h = await startHost();
   try {
     const info = await h.open('echo', ['one', 'two words']);
@@ -41,7 +41,7 @@ test('check 4: a terminal sends its output over its WebSocket and input reaches 
   }
 });
 
-test('check 5: a tab that attaches again gets the earlier output first, then new output; scrollback is cut at the set number of lines', { skip }, async () => {
+test('check 5: a tab that attaches again gets the earlier output first, then new output; scrollback is cut at the set number of lines', { skip, timeout: 60_000 }, async () => {
   const h = await startHost();
   try {
     assert.equal((await h.daemon.request('settings', { settings: { scrollbackLines: 500 } })).scrollbackLines, 500);
@@ -115,7 +115,7 @@ test('S9: under this platform\'s pty, pty.pause() stops the CLI once the pipe fi
   }
 });
 
-test('check 9: é written as two bytes 50 ms apart and 😀 as 1 + 3 bytes arrive as é😀 in the tab and in the mirror', { skip }, async () => {
+test('check 9: é written as two bytes 50 ms apart and 😀 as 1 + 3 bytes arrive as é😀 in the tab and in the mirror', { skip, timeout: 60_000 }, async () => {
   const h = await startHost();
   try {
     const info = await h.open('bytes');
@@ -129,7 +129,7 @@ test('check 9: é written as two bytes 50 ms apart and 😀 as 1 + 3 bytes arriv
   }
 });
 
-test('check 10: Vietnamese text and emoji arrive as sent; a resize from 80x24 to 120x40 reaches the CLI and the mirror has 120 columns', { skip }, async t => {
+test('check 10: Vietnamese text and emoji arrive as sent; a resize from 80x24 to 120x40 reaches the CLI and the mirror has 120 columns', { skip, timeout: 60_000 }, async t => {
   const h = await startHost();
   try {
     const info = await h.open('vi');
@@ -148,7 +148,7 @@ test('check 10: Vietnamese text and emoji arrive as sent; a resize from 80x24 to
   }
 });
 
-test('check 12: a null env value removes the variable; closeWhere on an account\'s CLAUDE_CONFIG_DIR ends exactly its terminals with reason host', { skip }, async () => {
+test('check 12: a null env value removes the variable; closeWhere on an account\'s CLAUDE_CONFIG_DIR ends exactly its terminals with reason host', { skip, timeout: 60_000 }, async () => {
   process.env.XDEV_PTY_REMOVE = 'from the pty host';
   const h = await startHost();
   try {
@@ -179,7 +179,7 @@ test('check 12: a null env value removes the variable; closeWhere on an account\
   }
 });
 
-test('check 13: a paste with ESC [ 2 0 1 ~ inside arrives without it; input over 1 MB is refused', { skip }, async () => {
+test('check 13: a paste with ESC [ 2 0 1 ~ inside arrives without it; input over 1 MB is refused', { skip, timeout: 60_000 }, async () => {
   const h = await startHost();
   try {
     const info = await h.open('echo');

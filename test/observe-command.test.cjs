@@ -234,7 +234,8 @@ test('connecting asks for the address, the token, and consent; then the project 
   current = a;
   t.mock.timers.tick(5_000);
   let live;
-  for (let attempt = 0; attempt < 100 && !live; attempt++) {
+  // The bound is a time, not a count of looks: a loaded machine takes longer for each, and only a wait that never ends should fail.
+  for (const end = Date.now() + 30_000; !live && Date.now() < end;) {
     await wait(20);
     live = (await page('/api/state')).runs[0].live;
   }
@@ -310,7 +311,7 @@ test('a machine signs in with the browser, without a token typed, and a change i
   current = a;
   t.mock.timers.tick(1_000);
   let cost;
-  for (let attempt = 0; attempt < 100 && cost !== 0.75; attempt++) {
+  for (const end = Date.now() + 30_000; cost !== 0.75 && Date.now() < end;) {
     await wait(20);
     cost = (await page('/api/state')).runs[0].cost;
   }
@@ -575,7 +576,7 @@ test('a yes on the web is carried out once by the machine that offered it, as it
 
   /** Looks again, as the window does every second, until `check` holds. */
   const until = async (check, what) => {
-    for (let attempt = 0; attempt < 200; attempt++) {
+    for (const end = Date.now() + 60_000; Date.now() < end;) {
       current = a;
       t.mock.timers.tick(1_000);
       await wait(15);

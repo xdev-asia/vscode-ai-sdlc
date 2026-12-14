@@ -61,7 +61,8 @@ process.exitCode = out.code ?? 0;
   };
 }
 
-const probe = (made, options) => probeAccount(made.profile, made.executable, new AbortController().signal, options);
+// Each stand-in run starts node; under the load of the whole suite that can take longer than the 8 s and 20 s a person's computer gets.
+const probe = (made, options) => probeAccount(made.profile, made.executable, new AbortController().signal, { statusMs: 120_000, callMs: 120_000, ...options });
 
 test('stage 1 reads claude auth status: signed out, logged in, and a failure it cannot read', async t => {
   const made = await standIn(t);
