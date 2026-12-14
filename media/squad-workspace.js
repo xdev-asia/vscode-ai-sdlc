@@ -355,7 +355,9 @@ function mountSquadWorkspace(vscode) {
       text.textContent = `${note.pinned ? '📌 ' : ''}${note.text}`;
       text.title = `${note.source} · ${new Date(note.time).toLocaleString()}`;
       const source = document.createElement('small');
-      source.textContent = note.source;
+      // Where the note applies, as text; a general note has none. It is set with the xdev_memory_edit MCP tool.
+      const scope = [note.repo, ...(note.paths ?? []), ...(note.roles ?? []), ...(note.tags ?? []).map(tag => `#${tag}`)].filter(Boolean);
+      source.textContent = scope.length ? `${note.source} · ${scope.join(' · ')}` : note.source;
       const actions = document.createElement('div');
       actions.className = 'actions';
       for (const [label, handler] of [

@@ -404,9 +404,11 @@ export function squadReadTools(ctx: SquadContext): McpTool[] {
     }),
     squadReadTool('squad_storage', 'Measure what Squad keeps on disk for this project, as the Project tab shows it: the worktrees of each run, worktree folders no run uses, worker transcripts, the Squad state, and the free disk space with the configured minimum. Sizes are in bytes. Measuring can take up to a minute. Free space with xdev_squad_clean_storage.', {}, async () =>
       storageView(await needs(delivery().storage)())),
-    squadReadTool('memory_list','List the shared Squad memory: short notes every worker gets with its task, pinned ones first.', {}, () => ({
+    squadReadTool('memory_list','List the shared Squad memory: short notes every worker gets with its task, pinned ones first. A note can have a scope (repo, paths, roles, tags); a note with none is general.', {}, () => ({
       note: sharedTextNote,
-      notes: squad.memory.read().map(({ id, text, source, pinned, time }) => ({ id, text, by: source, pinned, at: iso(time) }))
+      notes: squad.memory.read().map(({ id, text, source, pinned, time, repo, paths, roles, tags }) => ({
+        id, text, by: source, pinned, at: iso(time), ...(repo ? { repo } : {}), ...(paths?.length ? { paths } : {}), ...(roles?.length ? { roles } : {}), ...(tags?.length ? { tags } : {})
+      }))
     })),
     squadReadTool('skills_list', 'List the workspace skills workers and stages receive: name, description, and whether each is enabled. Give id for one skill with its instructions. A skill with "taskSkill" says how to write tasks: before xdev_squad_submit_plan, read the enabled one whose description fits the request and write the tasks its way.', {
       id: { type: 'string', maxLength: 64 }

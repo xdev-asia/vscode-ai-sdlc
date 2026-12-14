@@ -10,7 +10,7 @@ import { taskSkillRule, taskSkills } from './default-skills';
 import type { SquadArtifacts } from './squad-artifacts';
 import type { DeployProgress } from './deploy-link';
 import { repoName, shownCheck, type RunCheck } from './run-check';
-import { SquadMemory } from './squad-memory';
+import { memoryCharsOf, SquadMemory, type MemoryQuery } from './squad-memory';
 import type { ServiceRead } from './squad-services';
 import { cannotStopText, mayRun, type AgreementState, type SquadCommandAgreement } from './command-agreement';
 import type { PreflightFinding } from './squad-preflight';
@@ -25,7 +25,7 @@ import type { SpecSource } from './spec-kit';
 import { stagesOf, type EvidenceFile, type GateFrom, type RunGate, type StageRecord, type TraceRun, type VerifyCheck, type Workflow, type WorkflowStage } from './workflow';
 import {
   approvers, archiveChat, canContinue, chatPromptLimit, claudeAgent, continueLimit, defaultSquadOptions, disposableRun, fixRoundLimit, formatCost, formatTokens, heartbeatMs, liveItems, normalizeRun, parallelLimit,
-  handoffModes, poolModes, responseLimit, runName, runTitle, settledAt, shorten, sinceLead, squadMetrics, stablePromptModes, staleMs, stepCheckModes, stepLogLimit, storageKey, tokensUsed, workerCli, workerProviders,
+  handoffModes, memorySelectionModes, poolModes, responseLimit, runName, runTitle, settledAt, shorten, sinceLead, squadMetrics, stablePromptModes, staleMs, stepCheckModes, stepLogLimit, storageKey, tokensUsed, workerCli, workerProviders,
   type StepChecks, type StepFix, type StepRaise,
   workerRoles, type ActiveRun, type Agent, type AgentKind, type CliAgent, type GateOrigin, type GateVerdict, type InFlight, type Job, type LeadSession, type LegacyRun,
   type Plan, type ResumedSession, type RunRecord, type RunService, type RunSession, type RunStep, type RunTree, type SquadChatEntry, type SquadDelivery, type SquadNotion,
@@ -253,12 +253,12 @@ export class SquadChat {
       state.chatTitle ??= runTitle(message);
       state.entries.push({ author: 'You', text: message, to: role });
     }, async run => {
-      const memory = this.memory.context();
       let repositories: string[] = [];
       if (role === 'Lead' && this.host) {
         repositories = await (this.host.repositories?.().catch(() => []) ?? Promise.resolve([]));
         run.signal.throwIfAborted();
       }
+      const memory = this.memoryFor({ role, task: message, repositories });
       const code = async () => {
         if (role !== 'Lead' || !this.host?.codeContext) return undefined;
         run.status = 'Lead is reading the code map…';
@@ -751,7 +751,9 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
       escalationMaxEffort: workerEffort(options.escalationMaxEffort) ?? 'high',
       escalationModels: Array.isArray(options.escalationModels) ? options.escalationModels.map(item => workerModel(item)).filter((item): item is string => !!item).slice(0, 10) : [],
       stablePrompt: stablePromptModes.find(mode => mode === options.stablePrompt) ?? 'off',
-      takeoverHandoff: handoffModes.find(mode => mode === options.takeoverHandoff) ?? 'summary'
+      takeoverHandoff: handoffModes.find(mode => mode === options.takeoverHandoff) ?? 'summary',
+      memorySelection: memorySelectionModes.find(mode => mode === options.memorySelection) ?? 'recent',
+      memoryChars: memoryCharsOf(options.memoryChars)
     };
   }
 
@@ -953,7 +955,16 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
   /** @internal */ activeRun(id: unknown): { record: RunRecord; index: number; step: RunStep } { return activeRun(this, id); }
   /** @internal */ requireNotInTerminal(step: RunStep): void { return requireNotInTerminal(this, step); }
   /** @internal */ requireNotChecking(id: string, then?: string): void { return requireNotChecking(this, id, then); }
-  /** @internal */ stepContext(record: RunRecord, index: number) { return stepContext(this, record, index); }
+  /** @internal */ stepContext(record: RunRecord, index: number, brief?: string) { return stepContext(this, record, index, brief); }
+
+  /**
+   * The memory notes for a task: the newest ones as before, or, with xdevAi.squad.memorySelection `relevant`, those that
+   * fit `query`; within xdevAi.squad.memoryChars.
+   */
+  memoryFor(query: MemoryQuery): string[] {
+    const { memorySelection, memoryChars } = this.options();
+    return this.memory.context(memorySelection === 'relevant' ? query : undefined, memoryChars);
+  }
   /** @internal */ briefFrom(input: unknown, fallback: string): string { return briefFrom(this, input, fallback); }
   /** @internal */ setupTree(id: string, tree: RunTree, run: ActiveRun): Promise<void> { return setupTree(this, id, tree, run); }
   /** @internal */ saveService(id: string, item: RunService, run?: ActiveRun, text?: string): Promise<void> { return saveService(this, id, item, run, text); }

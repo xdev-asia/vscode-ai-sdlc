@@ -420,9 +420,20 @@ export function requireNotChecking(chat: SquadChat, id: string, then = 'Start th
   if (chat.verifying.has(id)) throw new Error(`The checks of this run are running. ${then} when they end.`);
 }
 
-export function stepContext(chat: SquadChat, record: RunRecord, index: number) {
+/** The repository a memory note is scoped to for a tree: none for the workspace itself. */
+const memoryRepo = (tree: RunTree | undefined) => tree && tree.target !== '.' ? tree.target : undefined;
+
+/**
+ * `brief`: the brief this run of the step has, which can be newer than the step's own. The memory notes are chosen for the
+ * step's repository and role, the brief, and the files the earlier steps of the run changed (which is what a Review step reads about).
+ */
+export function stepContext(chat: SquadChat, record: RunRecord, index: number, brief?: string) {
   const done = record.steps.slice(0, index).filter(step => step.status === 'done');
-  const memory = chat.memory.context();
+  const step = record.steps[index];
+  const memory = chat.memoryFor({
+    repo: memoryRepo(step && chat.treeFor(record, step)), role: step?.role, task: brief ?? step?.brief,
+    files: done.filter(earlier => !step || !earlier.repo || !step.repo || earlier.repo === step.repo).flatMap(earlier => earlier.files ?? [])
+  });
   return {
     previous: done.map(step => ({
       role: step.role, status: 'done', summary: shorten(step.summary ?? '', 2_000), files: step.files?.length ? step.files : undefined,
@@ -883,7 +894,7 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
       });
     }
   }, run);
-  const context = chat.stepContext(record, index);
+  const context = chat.stepContext(record, index, brief);
   const elapsed = (saved: RunStep) => (saved.ms ?? 0) + Date.now() - started;
   /**
    * The step's account as planned. A step that fails after another account took it over goes back to it, with the
@@ -1168,7 +1179,8 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
         }
       }
       if (notices.length) result = { ...result, summary: withNotices(result.summary, notices, summaryLimitFor(step.role)) };
-      await chat.memory.add(result.memory, step.role);
+      // A note is scoped to where the step worked: its repository and the files it changed, or, for a reviewer, the files it read about.
+      await chat.memory.add(result.memory, step.role, { repo: memoryRepo(tree), files: step.role === 'Review' ? changed : result.filesChanged });
       // Saved under the account that wrote them, so every other account can read them later.
       const documents = result.artifacts.length ? await chat.artifacts?.saveAll(result.artifacts, worker.name, id).catch(() => []) ?? [] : [];
       // The worker's own status stays; the line says what its report could not rest on.

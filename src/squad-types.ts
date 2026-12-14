@@ -170,6 +170,10 @@ export interface SquadOptions {
   stablePrompt: StablePromptMode;
   /** What an account that takes a step over after a usage limit is told of the work done (xdevAi.squad.takeoverHandoff). */
   takeoverHandoff: HandoffMode;
+  /** Which memory notes a task gets: the newest, or those that fit it (xdevAi.squad.memorySelection). */
+  memorySelection: MemorySelection;
+  /** The most characters of memory notes one task gets, 500 to 12,000 (xdevAi.squad.memoryChars). */
+  memoryChars: number;
 }
 
 export const stepCheckModes = ['off', 'report', 'fix'] as const;
@@ -178,11 +182,14 @@ export const stablePromptModes = ['off', 'prompt', 'prompt+flag'] as const;
 export type StablePromptMode = typeof stablePromptModes[number];
 export const handoffModes = ['none', 'summary'] as const;
 export type HandoffMode = typeof handoffModes[number];
+export const memorySelectionModes = ['recent', 'relevant'] as const;
+export type MemorySelection = typeof memorySelectionModes[number];
 
 export const defaultSquadOptions: SquadOptions = {
   leadSessionTurns: 0, planApproval: 'manual', approver: 'human', accountPool: 'role', poolAccounts: [], onLimit: 'stop', resumeFeedback: false, maxParallel: 3,
   taskBudgetMaxUsd: 5, maxContinues: 0, stepChecks: 'off', maxFixRounds: 2, stepMaxUsd: 0,
-  escalateOnRetry: 'off', escalationMaxEffort: 'high', escalationModels: [], stablePrompt: 'off', takeoverHandoff: 'summary'
+  escalateOnRetry: 'off', escalationMaxEffort: 'high', escalationModels: [], stablePrompt: 'off', takeoverHandoff: 'summary',
+  memorySelection: 'recent', memoryChars: 3_000
 };
 
 /** The most continues a step may have, whatever the setting says. */

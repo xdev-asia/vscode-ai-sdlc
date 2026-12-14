@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import * as vscode from 'vscode';
 import type { Role } from './squad';
 import { approvalSettings, continueLimit, limitActions, poolModes, type SquadOptions } from './squad-chat';
-import { fixRoundLimit, handoffModes, stablePromptModes, stepCheckModes } from './squad-types';
+import { memoryCharsOf } from './squad-memory';
+import { fixRoundLimit, handoffModes, memorySelectionModes, stablePromptModes, stepCheckModes } from './squad-types';
 import { allEnvFiles, envFilesFor, loadEnv } from './squad-env';
 import { readMcpGrants, readProjectMcp, workerMcp, type McpGrant } from './squad-mcp';
 import { labelRoots, resolveRepository, type LabeledRoot } from './squad-codegraph';
@@ -102,6 +103,15 @@ export function takeoverHandoffOption(): Pick<SquadOptions, 'takeoverHandoff'> {
   return { takeoverHandoff: handoffModes.find(candidate => candidate === mode) ?? 'summary' };
 }
 
+/**
+ * xdevAi.squad.memorySelection ('recent' unless set to 'relevant', a window setting: it changes which notes a task is told) and
+ * xdevAi.squad.memoryChars (500 to 12,000, 3,000 unless set; an application setting, because it raises the input of every step).
+ */
+export function memoryOptions(): Pick<SquadOptions, 'memorySelection' | 'memoryChars'> {
+  const mode = squadSetting<string>('memorySelection', 'recent');
+  return { memorySelection: memorySelectionModes.find(candidate => candidate === mode) ?? 'recent', memoryChars: memoryCharsOf(squadSetting<unknown>('memoryChars', 3_000)) };
+}
+
 /** `xdevAi.squad.planApproval` and `xdevAi.squad.approver`; unset or unknown values leave every decision to the user. */
 export function approval(): Pick<SquadOptions, 'planApproval' | 'approver'> {
   const config = vscode.workspace.getConfiguration('xdevAi.squad');
@@ -124,7 +134,8 @@ export function squadOptions(): SquadOptions {
     ...stepCheckOptions(),
     ...escalationOptions(),
     ...stablePromptOption(),
-    ...takeoverHandoffOption()
+    ...takeoverHandoffOption(),
+    ...memoryOptions()
   };
 }
 

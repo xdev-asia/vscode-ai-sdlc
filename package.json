@@ -1291,6 +1291,28 @@
           "scope": "window",
           "markdownDescription": "What the account that takes a step over (`xdevAi.squad.onUsageLimit` `switch`) is told of the work the stopped account did. With `summary`, `taken_over` in the prompt is an object: `from`, a `note`, `progress` (the old worker's last text, at most 1,500 characters, left out when its transcript or session is unknown or unreadable), `last_actions` (at most 15, each at most 160 characters), and `changed_files` (names and counts, at most 50, from git); the whole is at most 3,000 characters, each part is cut on its own and `Cut:` names what was cut. It applies to a takeover by a Codex account too, and to a fix round. A Review step keeps its one sentence. No session is copied or resumed: the new account starts its own, and the text of the old worker is data, not instructions. Whether a summary saves tokens is not measured."
         },
+        "xdevAi.squad.memorySelection": {
+          "type": "string",
+          "enum": [
+            "recent",
+            "relevant"
+          ],
+          "enumDescriptions": [
+            "Pinned memory notes first, then the newest, up to `xdevAi.squad.memoryChars`: what every task gets today.",
+            "Pinned notes first, then the notes that fit the task: a path glob that matches a file the task changes or names, the repository, words shared with the task, the role; then general notes, newest first. A note of another repository or of other roles is left out. No model call. A project whose notes have no repository, paths, roles or tags gets the same notes as `recent`."
+          ],
+          "default": "recent",
+          "scope": "window",
+          "markdownDescription": "Which memory notes a step, Lead or a workflow stage receives. A note can carry a repository, up to 5 path globs, roles and up to 5 tags (set with `xdev_memory_edit`; a note a step wrote gets the step's repository and up to 3 folders of its changed files). Whether `relevant` finds the right notes in your own project is not measured; the check on a made-up set of 200 notes is in `test/squad-memory-select.test.cjs`."
+        },
+        "xdevAi.squad.memoryChars": {
+          "type": "integer",
+          "minimum": 500,
+          "maximum": 12000,
+          "default": 3000,
+          "scope": "application",
+          "markdownDescription": "The most characters of memory notes one step, Lead turn or workflow stage receives (500 to 12,000). A note that does not fit is skipped, never cut. Raising it adds input tokens to every step, so it is set only in user settings, not by a workspace."
+        },
         "xdevAi.squad.stablePrompt": {
           "type": "string",
           "enum": [

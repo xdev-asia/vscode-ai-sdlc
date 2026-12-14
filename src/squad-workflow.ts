@@ -240,7 +240,7 @@ export function stageRequest(chat: SquadChat, id: unknown, step: unknown): {
   checks?: VerifyCheck[];
 } {
   const { workflow, stage } = chat.currentStage(chat.read(), id, step);
-  const memory = chat.memory.context();
+  const memory = chat.memoryFor({ role: stage.role, task: workflow.brief });
   const stages = stagesOf(workflow);
   const runs = stage.kind === 'release' ? chat.traceRuns(workflow) : [];
   return {
