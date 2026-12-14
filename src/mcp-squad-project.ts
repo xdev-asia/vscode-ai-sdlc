@@ -8,7 +8,7 @@ import { showSetupValue } from './project-setup';
 import { roles, type Role } from './squad';
 import { artifactContentLimit, artifactDescriptionLimit, artifactKinds, artifactNameLimit } from './squad-artifacts';
 import { skillDescriptionLimit, skillInstructionsLimit, skillNameLimit } from './squad-customizations';
-import { memoryTextLimit } from './squad-memory';
+import { memoryPathLimit, memoryTagLength, memoryTagLimit, memoryTextLimit } from './squad-memory';
 import { formatBytes } from './squad-storage';
 
 /**
@@ -89,10 +89,14 @@ export function squadProjectTools(ctx: SquadContext): McpTool[] {
       await squad.delivery?.refresh?.();
       return { notes: squad.memory.read().length };
     }),
-    squadRunTool('memory_edit', 'Change the text of a memory note, or pin it so it always comes first.', {
-      id: { type: 'string', maxLength: 64 }, text: { type: 'string', minLength: 1, maxLength: memoryTextLimit }, pinned: { type: 'boolean' }
-    }, async ({ id, text, pinned }) => {
-      await squad.memory.edit(id, { text, pinned });
+    squadRunTool('memory_edit', 'Change the text of a memory note, pin it so it always comes first, or set where it applies (xdevAi.squad.memorySelection "relevant" uses this): a field left out stays, an empty one clears it. A note with no scope is general and goes to every task.', {
+      id: { type: 'string', maxLength: 64 }, text: { type: 'string', minLength: 1, maxLength: memoryTextLimit }, pinned: { type: 'boolean' },
+      repo: { type: 'string', maxLength: 200, description: 'The repository the note is about; the note is left out of tasks in other repositories.' },
+      paths: { type: 'array', maxItems: memoryPathLimit, items: { type: 'string', minLength: 1, maxLength: 200 }, description: `Up to ${memoryPathLimit} globs inside the repository, such as src/billing/**. A glob with ".." or an absolute path is refused.` },
+      roles: { type: 'array', maxItems: roles.length, items: { type: 'string', enum: [...roles] }, description: 'The roles that get the note; the others do not.' },
+      tags: { type: 'array', maxItems: memoryTagLimit, items: { type: 'string', minLength: 1, maxLength: memoryTagLength }, description: `Up to ${memoryTagLimit} words of ${memoryTagLength} characters or fewer that name what the note is about.` }
+    }, async ({ id, text, pinned, repo, paths, roles: noteRoles, tags }) => {
+      await squad.memory.edit(id, { text, pinned, repo, paths, roles: noteRoles, tags });
       await squad.delivery?.refresh?.();
       return { done: true };
     }, ['id']),
