@@ -1237,6 +1237,46 @@
           "scope": "application",
           "markdownDescription": "The most one step may spend, in USD, before a fix round (`xdevAi.squad.stepChecks`) or a continue (`xdevAi.squad.maxContinues`) starts: no such run starts when the step's cost so far plus its budget per run could pass it, and the chat says why. With no budget per run (`xdevAi.squad.workerBudgetUsd` 0) no such run starts while this is set. `0` is no cap. Set only in user settings, not by a workspace."
         },
+        "xdevAi.squad.escalateOnRetry": {
+          "type": "string",
+          "enum": [
+            "off",
+            "effort",
+            "effort+model"
+          ],
+          "enumDescriptions": [
+            "A retry runs at the step's own effort and model, as before.",
+            "Fix round 1 and the first review-feedback step keep the step's effort; each later one raises effort one level, up to xdevAi.squad.escalationMaxEffort.",
+            "As effort, and with the effort at its cap the model moves to the next entry of xdevAi.squad.escalationModels after the step's current one. A round with a new model starts a new session instead of resuming."
+          ],
+          "default": "off",
+          "scope": "application",
+          "markdownDescription": "Raise effort, then model, when a step is retried: a fix round after failed checks (`xdevAi.squad.stepChecks` `fix`) or the step Request changes adds. The first attempt, a step answered after it was blocked, a continue after a stop, and a takeover by another account keep their level. Fix round 1 and the first review-feedback step keep the step's effort (its own, else the role's in `xdevAi.squad.workerEfforts`); with no effort known, the first raise goes to `high`. A Codex step is raised within `low`, `medium` and `high` and keeps its model. The budget per run (`--max-budget-usd`) is never raised, and `xdevAi.squad.stepMaxUsd` still applies. Whether `--resume` works with a different `--model` is not verified, so a round that changes the model does not resume: it gets the brief and the failures in a new session. Each raise can cost more tokens per round. Set only in user settings, not by a workspace, because it spends more."
+        },
+        "xdevAi.squad.escalationMaxEffort": {
+          "type": "string",
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "high",
+          "scope": "application",
+          "markdownDescription": "The highest effort `xdevAi.squad.escalateOnRetry` raises a retry to. A step already at or above it is not raised. Set only in user settings, not by a workspace."
+        },
+        "xdevAi.squad.escalationModels": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[\\w.:[\\]-]{1,80}$"
+          },
+          "maxItems": 10,
+          "default": [],
+          "scope": "application",
+          "markdownDescription": "The models `xdevAi.squad.escalateOnRetry` `effort+model` moves a retry through, cheapest first, such as `[\"haiku\", \"sonnet\", \"opus\"]`: at the effort cap the model becomes the entry after the step's current one. A step whose model is unknown or not in the list keeps its model. Empty (the default) never changes the model. Set only in user settings, not by a workspace."
+        },
         "xdevAi.squad.specDigest": {
           "type": "boolean",
           "default": true,

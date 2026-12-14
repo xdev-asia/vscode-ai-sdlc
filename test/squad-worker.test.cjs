@@ -4,7 +4,7 @@ const { existsSync, readFileSync } = require('node:fs');
 const { PassThrough } = require('node:stream');
 const { test } = require('node:test');
 const {
-  describeTool, launch, limitReached, newestSession, parseGateOutput, parsePlanOutput, parseWorkerOutput, resumeArguments, runClaude, streamActivities, terminalArguments,
+  describeTool, launch, limitReached, newestSession, nextModel, parseGateOutput, parsePlanOutput, parseWorkerOutput, raiseEffort, resumeArguments, retryRung, runClaude, streamActivities, terminalArguments,
   workerArguments, workerEnvironment, WorkerError, workerSummary, workerTools
 } = require('../dist/squad-worker.js');
 
@@ -488,4 +488,63 @@ test('the budget of a step reaches --max-budget-usd unchanged, and 0 leaves the 
   assert.equal(budget(2), '2');
   assert.equal(budget(0.25), '0.25');
   assert.equal(budget(0), undefined);
+});
+
+// A2 of docs/specs/2026-12-13-squad-ai-efficiency-design.md: escalate effort, then model, on a retry.
+test('A2 check 1: raiseEffort goes one level up, stops at the cap, and gives nothing for an unknown level', () => {
+  assert.equal(raiseEffort('medium', 'high'), 'high');
+  assert.equal(raiseEffort('low', 'max'), 'medium');
+  assert.equal(raiseEffort('high', 'high'), undefined);
+  assert.equal(raiseEffort('max', 'max'), undefined);
+  assert.equal(raiseEffort('max', 'high'), undefined, 'a level above the cap is not raised');
+  assert.equal(raiseEffort('turbo', 'high'), undefined);
+  assert.equal(raiseEffort(undefined, 'high'), undefined);
+  assert.equal(raiseEffort('low', 'turbo'), undefined);
+});
+
+test('A2 check 2: nextModel is the entry after the current one, and nothing at the end or for a model not in the list', () => {
+  assert.equal(nextModel('haiku', ['haiku', 'sonnet', 'opus']), 'sonnet');
+  assert.equal(nextModel('sonnet', ['haiku', 'sonnet', 'opus']), 'opus');
+  assert.equal(nextModel('opus', ['haiku', 'sonnet', 'opus']), undefined);
+  assert.equal(nextModel('fable', ['haiku', 'sonnet', 'opus']), undefined);
+  assert.equal(nextModel(undefined, ['haiku']), undefined);
+  assert.equal(nextModel('haiku', []), undefined);
+});
+
+test('A2 retryRung: off does nothing; effort goes up to the cap; the model moves only at the cap with effort+model', () => {
+  const base = { max: 'high', models: ['haiku', 'sonnet'], codex: false };
+  assert.equal(retryRung({ ...base, mode: 'off', effort: 'low' }), undefined);
+  assert.deepEqual(retryRung({ ...base, mode: 'effort', effort: 'low' }), { kind: 'effort', from: 'low', to: 'medium', effort: 'medium' });
+  const ended = retryRung({ ...base, mode: 'effort', effort: 'high', model: 'haiku' });
+  assert.equal(ended.model, undefined, 'effort mode never changes the model');
+  assert.equal(ended.effort, undefined);
+  assert.match(ended.skipped, /no higher effort/i);
+  assert.equal(ended.ended, true);
+  assert.deepEqual(retryRung({ ...base, mode: 'effort+model', effort: 'high', model: 'haiku' }), { kind: 'model', from: 'haiku', to: 'sonnet', model: 'sonnet' });
+  assert.match(retryRung({ ...base, mode: 'effort+model', effort: 'high', model: 'sonnet' }).skipped, /no model after/i);
+  assert.match(retryRung({ ...base, mode: 'effort+model', effort: 'high' }).skipped, /model.*not known/i);
+  assert.match(retryRung({ ...base, mode: 'effort+model', effort: 'high', model: 'opus' }).skipped, /not in/i);
+  const empty = retryRung({ ...base, mode: 'effort+model', models: [], effort: 'high', model: 'haiku' });
+  assert.equal(empty.model, undefined, 'no list, no model change');
+  assert.equal(empty.ended, true);
+  assert.equal(retryRung({ ...base, mode: 'effort+model', effort: 'high', model: 'sonnet' }).ended, true);
+});
+
+test('A2 check 6 and 8: an unknown base goes to high; Codex stays within low, medium, high and keeps its model', () => {
+  const unknown = retryRung({ mode: 'effort', max: 'xhigh', models: [], codex: false });
+  assert.deepEqual(unknown, { kind: 'effort', from: 'unknown', to: 'high', effort: 'high', unknownBase: true });
+  for (const max of ['low', 'medium']) {
+    const skipped = retryRung({ mode: 'effort', max, models: [], codex: false });
+    assert.equal(skipped.effort, undefined, `a cap of ${max} must not lower an unknown base`);
+    assert.match(skipped.skipped, /not known.*not above high/i);
+    assert.equal(skipped.unknownBase, true);
+  }
+  assert.equal(retryRung({ mode: 'effort', max: 'high', models: [], codex: false }).effort, 'high');
+  assert.equal(retryRung({ mode: 'effort', max: 'max', models: [], codex: true, effort: 'medium' }).effort, 'high');
+  assert.equal(retryRung({ mode: 'effort', max: 'max', models: [], codex: true, effort: 'high' }).effort, undefined, 'Codex has no level above high');
+  assert.equal(retryRung({ mode: 'effort', max: 'max', models: [], codex: true, effort: 'high' }).ended, true);
+  const noModel = retryRung({ mode: 'effort+model', max: 'max', models: ['a', 'b'], codex: true, effort: 'high', model: 'a' });
+  assert.equal(noModel.model, undefined, 'Codex has no model rung');
+  assert.equal(noModel.ended, true);
+  assert.equal(retryRung({ mode: 'effort', max: 'max', models: [], codex: true }).effort, 'high');
 });

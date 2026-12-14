@@ -17,7 +17,7 @@ import type { PreflightFinding } from './squad-preflight';
 import type { TranscriptItem } from './squad-transcript';
 import { namedFirst } from './squad-codegraph';
 import {
-  cannotClose, editsFiles, parsePlanOutput, parseWorkerOutput, sameFolder, type DroppedCommand, type WorkerActivity, type WorkerMode, type WorkerRequest
+  cannotClose, editsFiles, escalationModes, parsePlanOutput, parseWorkerOutput, sameFolder, workerEffort, workerModel, type DroppedCommand, type WorkerActivity, type WorkerMode, type WorkerRequest
 } from './squad-worker';
 import type { FileChange, PushResult } from './squad-worktree';
 import { terminalProfileId, terminalProviders, type TerminalProfile, type TerminalProvider } from './terminal-profiles';
@@ -26,7 +26,7 @@ import { stagesOf, type EvidenceFile, type GateFrom, type RunGate, type StageRec
 import {
   approvers, archiveChat, canContinue, chatPromptLimit, claudeAgent, continueLimit, defaultSquadOptions, disposableRun, fixRoundLimit, formatCost, formatTokens, heartbeatMs, liveItems, normalizeRun, parallelLimit,
   poolModes, responseLimit, runName, runTitle, settledAt, shorten, sinceLead, squadMetrics, staleMs, stepCheckModes, stepLogLimit, storageKey, tokensUsed, workerCli, workerProviders,
-  type StepChecks, type StepFix,
+  type StepChecks, type StepFix, type StepRaise,
   workerRoles, type ActiveRun, type Agent, type AgentKind, type CliAgent, type GateOrigin, type GateVerdict, type InFlight, type Job, type LeadSession, type LegacyRun,
   type Plan, type ResumedSession, type RunRecord, type RunService, type RunSession, type RunStep, type RunTree, type SquadChatEntry, type SquadDelivery, type SquadNotion,
   type SquadObserve, type SquadOptions, type SquadSpecKit, type SquadTeamRequests, type StartedRun, type StepActivity, type StepStatus, type Thread, type WorkerHost,
@@ -746,7 +746,10 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
       maxContinues: Math.max(0, Math.min(continueLimit, Math.floor(Number(options.maxContinues) || 0))),
       stepChecks: stepCheckModes.find(mode => mode === options.stepChecks) ?? 'off',
       maxFixRounds: Math.max(1, Math.min(fixRoundLimit, Math.floor(Number(options.maxFixRounds) || 2))),
-      stepMaxUsd: Number.isFinite(Number(options.stepMaxUsd)) ? Math.max(0, Number(options.stepMaxUsd)) : 0
+      stepMaxUsd: Number.isFinite(Number(options.stepMaxUsd)) ? Math.max(0, Number(options.stepMaxUsd)) : 0,
+      escalateOnRetry: escalationModes.find(mode => mode === options.escalateOnRetry) ?? 'off',
+      escalationMaxEffort: workerEffort(options.escalationMaxEffort) ?? 'high',
+      escalationModels: Array.isArray(options.escalationModels) ? options.escalationModels.map(item => workerModel(item)).filter((item): item is string => !!item).slice(0, 10) : []
     };
   }
 
@@ -960,7 +963,7 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
   /** @internal */ stopServices(id: string, run?: ActiveRun, only?: string, given?: ServicesConfig): Promise<void> { return stopServices(this, id, run, only, given); }
   /** @internal */ updateRun(id: string, change: (record: RunRecord, state: Thread) => void, run?: ActiveRun): Promise<void> { return updateRun(this, id, change, run); }
   runStep(id: unknown, briefInput?: unknown, signal?: AbortSignal, answerInput?: unknown, fresh?: boolean): Promise<StartedRun> { return runStep(this, id, briefInput, signal, answerInput, fresh); }
-  /** @internal */ executeStep(id: string, index: number, brief: string, agent: Agent, run: ActiveRun, fix?: StepFix): Promise<StepStatus> { return executeStep(this, id, index, brief, agent, run, fix); }
+  /** @internal */ executeStep(id: string, index: number, brief: string, agent: Agent, run: ActiveRun, fix?: StepFix, raise?: StepRaise): Promise<StepStatus> { return executeStep(this, id, index, brief, agent, run, fix, raise); }
   /** @internal */ checkStep(id: string, index: number, run: ActiveRun, rounds = 0): Promise<StepChecks | undefined> { return checkStep(this, id, index, run, rounds); }
   /** @internal */ gateStep(id: string, index: number, run: ActiveRun): Promise<GateVerdict | undefined> { return gateStep(this, id, index, run); }
   startTerminalStep(id: unknown, briefInput?: unknown, cmdScript = false) { return startTerminalStep(this, id, briefInput, cmdScript); }

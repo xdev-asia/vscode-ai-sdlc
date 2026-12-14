@@ -8,7 +8,7 @@ import type { DeployState } from './deploy-link';
 import { runCheckState } from './run-check';
 import type { AccountFact, PreflightFacts } from './squad-preflight';
 import type { TokenCounts } from './squad-tokens';
-import type { ActivityKind, WorkerCause, WorkerEffort, WorkerRequest, WorkerSettings } from './squad-worker';
+import type { ActivityKind, EscalationMode, WorkerCause, WorkerEffort, WorkerRequest, WorkerSettings } from './squad-worker';
 import type { FileChange, PushResult, RunWorktree, Worktrees } from './squad-worktree';
 import { terminalProfileId, type TerminalProfile, type TerminalProvider } from './terminal-profiles';
 import type { Issue, IssueRef } from './sdlc-issues';
@@ -151,6 +151,12 @@ export interface SquadOptions {
   maxFixRounds: number;
   /** The most a step may spend before a fix round or a continue starts (xdevAi.squad.stepMaxUsd); 0 is no cap. */
   stepMaxUsd: number;
+  /** How a retry (a fix round, a review-feedback step) raises effort, then model (xdevAi.squad.escalateOnRetry). */
+  escalateOnRetry: EscalationMode;
+  /** The highest effort a retry may be raised to (xdevAi.squad.escalationMaxEffort). */
+  escalationMaxEffort: WorkerEffort;
+  /** The models a retry moves up through, cheapest first (xdevAi.squad.escalationModels); empty never changes the model. */
+  escalationModels: string[];
 }
 
 export const stepCheckModes = ['off', 'report', 'fix'] as const;
@@ -158,7 +164,8 @@ export type StepCheckMode = typeof stepCheckModes[number];
 
 export const defaultSquadOptions: SquadOptions = {
   leadSessionTurns: 0, planApproval: 'manual', approver: 'human', accountPool: 'role', poolAccounts: [], onLimit: 'stop', resumeFeedback: false, maxParallel: 3,
-  taskBudgetMaxUsd: 5, maxContinues: 0, stepChecks: 'off', maxFixRounds: 2, stepMaxUsd: 0
+  taskBudgetMaxUsd: 5, maxContinues: 0, stepChecks: 'off', maxFixRounds: 2, stepMaxUsd: 0,
+  escalateOnRetry: 'off', escalationMaxEffort: 'high', escalationModels: []
 };
 
 /** The most continues a step may have, whatever the setting says. */
@@ -188,6 +195,21 @@ export interface StepFix {
   /** Which fix round of the step this is, from 1. */
   round: number;
   failed: { command: string; exit_code: number | null; output_tail: string }[];
+}
+
+/** One raise of a retry (xdevAi.squad.escalateOnRetry), recorded on the step: effort or model `from` one value `to` another. */
+export interface StepEscalation {
+  from: string;
+  to: string;
+  /** What the raise was for: "effort, fix round 2", or "model, fix round 3". */
+  why: string;
+}
+
+/** What a retry changes for its run: the effort and/or model that replace the step's own, and the raise to record. */
+export interface StepRaise {
+  effort?: WorkerEffort;
+  model?: string;
+  entry: StepEscalation;
 }
 
 /** The line a step's checks show: "Checks: passed (2 commands, 41 s)" or "Checks: failed (npm test, exit 1) after 2 fix rounds". */
@@ -275,6 +297,13 @@ export interface RunStep extends Job {
   unreported?: string[];
   /** Fix rounds the step had: runs that resumed its session with only the failed checks. They count in `attempts` too. */
   fixes?: number;
+  /**
+   * The raises of effort or model this step had on retries (xdevAi.squad.escalateOnRetry). `effort` and `model` hold
+   * the level the step is at now, so a continue keeps it.
+   */
+  escalated?: StepEscalation[];
+  /** The chat said that the escalation ladder has no rung left for this step; it is said once per step. */
+  ladderEnded?: boolean;
   /** Commands the allowed list blocked, over all attempts. */
   problems?: number;
   /** Commands that did not run because Git Bash could not start, over all attempts. */

@@ -12,6 +12,7 @@ import type { RunGate } from './workflow';
 import type { SquadChat } from './squad-chat';
 import { noRoomText } from './command-agreement';
 import { noRoomFrom } from './squad-plan';
+import { retryLine, retryRaise, retryRung } from './squad-worker';
 import {
   addGate, claudeAgent, disposableRun, gitAnswer, insertSteps, inVsCode, keptRuns, runLimit, runName, shorten, type CombinedRun, type GateOrigin, type RunRecord,
   type RunStep, type RunTree, type StartedRun, type Thread, type WorkerHost
@@ -298,19 +299,36 @@ export async function requestChanges(chat: SquadChat, id: unknown, textInput: un
   const agent = pooled ? claudeAgent(pooled) : seat;
   if (agent?.kind !== 'claude') throw new Error('Assign a Claude Code account to Implement under Roles to apply review feedback.');
   const brief = `Apply this review feedback to the changes already made in this worktree (see git diff ${tree.base.slice(0, 12)}):\n${textInput.trim()}`;
+  // xdevAi.squad.escalateOnRetry: the first feedback step keeps the base; each later one is a rung up from the last Implement
+  // step's level, and keeps that level when the ladder has no rung left.
+  const feedbacks = record.steps.filter(step => step.role === 'Implement' && step.feedback && (step.repo ?? tree.target) === tree.target);
+  const last = feedbacks.at(-1);
+  const lastWork = [...record.steps].reverse().find(step => step.role === 'Implement' && (step.repo ?? tree.target) === tree.target);
+  const escalating = options.escalateOnRetry !== 'off' && last ? lastWork : undefined;
+  const own = escalating ? chat.host?.settings('Implement', tree.target) : undefined;
+  const rung = escalating ? retryRung({
+    mode: options.escalateOnRetry, max: options.escalationMaxEffort, models: options.escalationModels, codex: false,
+    effort: escalating.effort ?? own?.effort, model: escalating.model ?? own?.model
+  }) : undefined;
+  const raise = rung ? retryRaise(rung, 'review feedback') : undefined;
+  const level = escalating ? { effort: raise?.effort ?? escalating.effort, model: raise?.model ?? escalating.model } : {};
   await chat.updateRun(record.id, (saved, state) => {
     // A step of this run may have started while the accounts were read: it keeps its place, and the request is refused.
     chat.requireRunIdle(record.id);
     const step: RunStep = {
       role: 'Implement', brief, profile: agent.name, kind: 'claude', accountId: agent.id, revision: agent.revision,
       repo: tree.target, status: 'pending', feedback: true,
-      // A session belongs to one account and one CLI: another account starts fresh.
-      ...(pooled ? { pooled: true } : {}), ...(sessionProfile && session!.profileId === agent.id ? { resume: session!.sessionId } : {})
+      ...(level.effort ? { effort: level.effort } : {}), ...(level.model ? { model: level.model } : {}), ...(raise ? { escalated: [raise.entry] } : {}),
+      ...(rung?.skipped ? { ladderEnded: true } : {}),
+      // A session belongs to one account and one CLI: another account starts fresh. A new model starts fresh too ([Unverified] that --resume works with another --model).
+      ...(pooled ? { pooled: true } : {}), ...(sessionProfile && session!.profileId === agent.id && !raise?.model ? { resume: session!.sessionId } : {})
     };
     const next = saved.status === 'active' ? chat.currentStep(saved) : -1;
     insertSteps(saved, next < 0 ? saved.steps.length : next, [step]);
     saved.status = 'active';
     state.entries.push({ author: 'You', to: 'Implement', run: record.id, text: `Requested changes${(saved.trees?.length ?? 0) > 1 ? ` in ${repoName(tree.target)}` : ''}: ${textInput.trim()}` });
+    // A rung that raises nothing is said once: the feedback step after one that said it stays quiet.
+    if (rung && !(rung.skipped && escalating?.ladderEnded)) state.entries.push({ author: 'Squad', run: record.id, text: retryLine(rung, 'Implement', 'The review-feedback step', options.escalationMaxEffort, 'the feedback in its brief') });
   });
 }
 

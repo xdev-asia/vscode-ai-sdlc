@@ -8,6 +8,7 @@ import type { Role } from './squad';
 import { envDenyRules, rulePath } from './squad-env';
 import type { WorkerMcp } from './squad-mcp';
 import { sessionFolder } from './squad-storage';
+import type { StepRaise } from './squad-types';
 import { noCounts, totalOf, type TokenCounts } from './squad-tokens';
 import { shellCrashed } from './team-git';
 import { terminalProfileEnv, type TerminalProfile } from './terminal-profiles';
@@ -137,6 +138,94 @@ export function classifyStartFailure(failure: unknown): AccountState {
 /** The effort levels of the Claude Code CLI (`--effort`), lowest first. */
 export const workerEfforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type WorkerEffort = typeof workerEfforts[number];
+
+/** The level one step above `level`, or nothing when `level` is not a level, `max` is not a level, or `level` is at or above `max`. */
+export function raiseEffort(level: unknown, max: unknown): WorkerEffort | undefined {
+  const from = workerEfforts.findIndex(item => item === level);
+  const to = workerEfforts.findIndex(item => item === max);
+  return from < 0 || to < 0 || from >= to ? undefined : workerEfforts[from + 1];
+}
+
+/** The entry of `list` after `current`, or nothing when `current` is the last entry, is not in the list, or is not known. */
+export function nextModel(current: string | undefined, list: readonly string[]): string | undefined {
+  const at = current === undefined ? -1 : list.indexOf(current);
+  return at < 0 ? undefined : list[at + 1];
+}
+
+/**
+ * The chat line for a rung: what runs at the new level and why. `what` names the retry ("fix round 2"), `max` is
+ * the cap for a skipped model rung, and `resets` says what a changed model gets instead of the earlier session.
+ */
+export function retryLine(rung: RetryRung, role: string, what: string, max: WorkerEffort, resets: string): string {
+  if (rung.skipped) return `${role}: ${rung.skipped} (xdevAi.squad.escalateOnRetry).`;
+  if (rung.kind === 'model') {
+    return `${role}: ${what} runs with model ${rung.to} (was ${rung.from}), the effort being at its cap (${max}; xdevAi.squad.escalateOnRetry). `
+      + `A new model starts a new session, so this round does not resume the earlier one: it gets ${resets}.`;
+  }
+  return rung.unknownBase
+    ? `${role}: ${what} runs at effort ${rung.to}. No effort is set for the step or its role, so its base effort is not known (xdevAi.squad.escalateOnRetry).`
+    : `${role}: ${what} runs at effort ${rung.to} (was ${rung.from}), raised by xdevAi.squad.escalateOnRetry.`;
+}
+
+/** The raise a rung makes, with the record of it for the step; nothing for a skipped rung. */
+export function retryRaise(rung: RetryRung, what: string): StepRaise | undefined {
+  if (rung.skipped) return undefined;
+  return {
+    ...(rung.effort ? { effort: rung.effort } : {}), ...(rung.model ? { model: rung.model } : {}),
+    entry: { from: rung.from, to: rung.to, why: `${rung.kind}, ${what}` }
+  };
+}
+
+/** How a retry is escalated (xdevAi.squad.escalateOnRetry). */
+export const escalationModes = ['off', 'effort', 'effort+model'] as const;
+export type EscalationMode = typeof escalationModes[number];
+
+/** One step up the ladder of a retry: effort first, then the model. */
+export interface RetryRung {
+  kind: 'effort' | 'model';
+  from: string;
+  to: string;
+  effort?: WorkerEffort;
+  model?: string;
+  /** The step had no known effort, so the raise went to `high` (or nothing was raised: see `skipped`). */
+  unknownBase?: boolean;
+  /** Why nothing is raised: the ladder ended, or the cap is below high for an unknown base. */
+  skipped?: string;
+  /** The ladder has no rung left. */
+  ended?: boolean;
+}
+
+/**
+ * The next rung for a retry of a step whose effort is `effort` and model `model` (either may be unknown): one level of
+ * effort up to `max`; only with the effort at its cap and `mode` 'effort+model', the next entry of `models` after the
+ * current model. Codex has three levels (low, medium, high) and no model rung. Nothing for 'off'; a rung with `skipped`
+ * (and `ended`, when no rung is left) says why nothing is raised.
+ */
+export function retryRung(input: {
+  mode: EscalationMode; max: WorkerEffort; models: readonly string[]; codex: boolean; effort?: WorkerEffort; model?: string;
+}): RetryRung | undefined {
+  const { mode, models, codex, effort, model } = input;
+  if (mode === 'off') return undefined;
+  const cap = codex && workerEfforts.indexOf(input.max) > workerEfforts.indexOf('high') ? 'high' : input.max;
+  if (!effort) {
+    // The base is unknown, so the first raise goes to high. A cap below high could lower the effort, so nothing is raised then.
+    if (workerEfforts.indexOf(cap) < workerEfforts.indexOf('high')) {
+      return { kind: 'effort', from: 'unknown', to: 'unknown', unknownBase: true, skipped: `the base effort is not known and xdevAi.squad.escalationMaxEffort (${cap}) is not above high, so the effort stays` };
+    }
+    return { kind: 'effort', from: 'unknown', to: 'high', effort: 'high', unknownBase: true };
+  }
+  const raised = raiseEffort(effort, cap);
+  if (raised) return { kind: 'effort', from: effort, to: raised, effort: raised };
+  const none = { kind: 'effort' as const, from: effort, to: effort, ended: true };
+  const atCap = `the effort is at its cap (${cap})`;
+  if (mode !== 'effort+model' || codex) return { ...none, skipped: `${atCap} and there is no higher effort${codex ? ' for Codex (low, medium, high) and no model rung' : ''}, so the ladder ends` };
+  const stays = { ...none, kind: 'model' as const, from: model ?? 'unknown', to: model ?? 'unknown' };
+  if (!models.length) return { ...stays, skipped: `${atCap} and xdevAi.squad.escalationModels is empty: no model after it, so the ladder ends` };
+  if (!model) return { ...stays, skipped: `${atCap} and the step's current model is not known, so the model stays and the ladder ends` };
+  if (!models.includes(model)) return { ...stays, skipped: `${atCap} and ${model} is not in xdevAi.squad.escalationModels, so the model stays and the ladder ends` };
+  const next = nextModel(model, models);
+  return next ? { kind: 'model', from: model, to: next, model: next } : { ...stays, skipped: `${atCap} and ${model} is the last entry of xdevAi.squad.escalationModels: no model after it, so the ladder ends` };
+}
 
 export interface PlanReport {
   reply: string;

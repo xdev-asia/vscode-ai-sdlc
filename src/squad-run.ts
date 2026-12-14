@@ -14,7 +14,7 @@ import { checksSetting, leftRunningText, mayRun, notAgreedText, type AgreementSt
 import { sessionFolder } from './squad-storage';
 import { readCodexTranscript, readTranscript, type TranscriptItem } from './squad-transcript';
 import {
-  cannotClose, cmdRefuses, editsFiles, limitReached, newestSession, parseGateOutput, parseWorkerOutput, sameFolder, shellProblem, shellStuck, summaryLimitFor, validCommand, withTrailers,
+  cannotClose, cmdRefuses, editsFiles, limitReached, newestSession, parseGateOutput, parseWorkerOutput, retryLine, retryRaise, retryRung, sameFolder, shellProblem, shellStuck, summaryLimitFor, validCommand, withTrailers,
   WorkerError, type DroppedCommand, type WorkerCause, type WorkerRequest, type WorkerResult
 } from './squad-worker';
 import { commandTable, testRunnerPrompt } from './xdev-run';
@@ -25,7 +25,7 @@ import type { SquadChat } from './squad-chat';
 import {
   checksStopped, claudeAgent, continuableCauses, formatCost, formatTokens, gateChanges, historyLimit, limitMemoryMs, runName, ServiceFailure, shorten, stepLogLimit, stoppedWork, tokensUsed,
   workerCli, type ActiveRun, type Agent, type AgentKind, type CliAgent, type GateVerdict, type Job, type ResumedSession, type RunRecord, type RunService,
-  type RunSession, type RunStep, type RunTree, type StartedRun, type StepActivity, type StepChecks, type StepFix, type StepGate, type StepStatus, type TerminalKnowledge, type Thread,
+  type RunSession, type RunStep, type RunTree, type StartedRun, type StepActivity, type StepChecks, type StepFix, type StepGate, type StepRaise, type StepStatus, type TerminalKnowledge, type Thread,
   type WorkerHost, type ServicesConfig
 } from './squad-types';
 import {
@@ -333,7 +333,7 @@ function overStepCap(chat: SquadChat, record: RunRecord, step: RunStep): string 
  * merges nothing, a round left of xdevAi.squad.maxFixRounds, failures other than the last round's, the session the run
  * just recorded (`since`: how many sessions the run had before it), and room under xdevAi.squad.stepMaxUsd.
  */
-async function nextFix(chat: SquadChat, id: string, index: number, run: ActiveRun, checks: StepChecks, state: { rounds: number; hash?: string; since: number }): Promise<{ fix: StepFix; hash: string } | undefined> {
+async function nextFix(chat: SquadChat, id: string, index: number, run: ActiveRun, checks: StepChecks, state: { rounds: number; hash?: string; since: number }): Promise<{ fix: StepFix; hash: string; raise?: StepRaise } | undefined> {
   const record = chat.run(id)!;
   const step = record.steps[index];
   const options = chat.options();
@@ -351,11 +351,25 @@ async function nextFix(chat: SquadChat, id: string, index: number, run: ActiveRu
   if (why === undefined) {
     const round = state.rounds + 1;
     const spend = budget > 0 ? ` With fix rounds the step may spend up to ${1 + options.maxFixRounds} × $${budget.toFixed(2)} (1 + xdevAi.squad.maxFixRounds runs).` : '';
-    await chat.updateRun(id, (_saved, entries) => {
-      entries.entries.push({ author: 'Squad', run: id, text: `${step.role}: checks failed (${named}). It fixes them in its session, fix round ${round} of ${options.maxFixRounds}; the AI review waits.${spend}` });
+    // Fix round 1 keeps the step's level; each later round is one rung up (xdevAi.squad.escalateOnRetry).
+    const own = round > 1 && options.escalateOnRetry !== 'off' ? chat.host?.settings(step.role, chat.treeFor(record, step)?.target ?? '.') : undefined;
+    const rung = own ? retryRung({
+      mode: options.escalateOnRetry, max: options.escalationMaxEffort, models: options.escalationModels, codex: workerCli(step) === 'codex',
+      effort: step.effort ?? own.effort, model: step.model ?? own.model
+    }) : undefined;
+    const raise = rung ? retryRaise(rung, `fix round ${round}`) : undefined;
+    // A rung that raises nothing is said once per step.
+    const say = rung && (!rung.skipped || !step.ladderEnded);
+    await chat.updateRun(id, (saved, entries) => {
+      if (rung?.skipped) saved.steps[index].ladderEnded = true;
+      entries.entries.push({
+        author: 'Squad', run: id,
+        text: `${step.role}: checks failed (${named}). It fixes them in ${raise?.model ? 'a new session' : 'its session'}, fix round ${round} of ${options.maxFixRounds}; the AI review waits.${spend}`
+      });
+      if (rung && say) entries.entries.push({ author: 'Squad', run: id, text: retryLine(rung, step.role, `Fix round ${round}`, options.escalationMaxEffort, 'the brief and the failed checks') });
     }, run);
     return {
-      hash,
+      hash, ...(raise ? { raise } : {}),
       fix: { session: session!, round, failed: failed.slice(0, fixChecksLimit).map(check => ({ command: check.command, exit_code: check.code, output_tail: outputTail(check.output, fixTailLimit) })) }
     };
   }
@@ -762,13 +776,13 @@ export async function runStep(chat: SquadChat, id: unknown, briefInput?: unknown
     }
     state.entries.push({ author: 'You', to: step.role, run: record.id, text: answer ?? brief });
   }, async run => {
-    let current: { index: number; brief: string; agent: Agent; fix?: StepFix } = { index, brief, agent };
+    let current: { index: number; brief: string; agent: Agent; fix?: StepFix; raise?: StepRaise } = { index, brief, agent };
     /** The fix rounds of the current step in this loop, and what the last round's failures were. */
     // A step that stopped in a fix round and is continued goes on with the rounds it had.
     let fixing: { rounds: number; hash?: string } = { rounds: !fresh && step.stoppedBy && step.resume && step.fixPending ? step.fixPending.round : 0 };
     for (;;) {
       const since = chat.run(record.id)?.sessions.length ?? 0;
-      const status = await chat.executeStep(record.id, current.index, current.brief, current.agent, run, current.fix);
+      const status = await chat.executeStep(record.id, current.index, current.brief, current.agent, run, current.fix, current.raise);
       if (status !== 'done') break;
       // The verify commands before any review (xdevAi.squad.stepChecks); failures skip the paid review.
       const checks = await chat.checkStep(record.id, current.index, run, fixing.rounds);
@@ -778,7 +792,7 @@ export async function runStep(chat: SquadChat, id: unknown, briefInput?: unknown
         fixing = { rounds: fixing.rounds + 1, hash: next.hash };
         // The account may have changed in the round (a usage limit): the next round runs under the one that has the session.
         const moved = chat.run(record.id)?.steps[current.index];
-        current = { ...current, fix: next.fix, agent: moved ? chat.verify(moved, await chat.directory()) : current.agent };
+        current = { ...current, fix: next.fix, raise: next.raise, agent: moved ? chat.verify(moved, await chat.directory()) : current.agent };
         continue;
       }
       const approver = chat.run(record.id)?.approver ?? 'human';
@@ -803,8 +817,11 @@ export async function runStep(chat: SquadChat, id: unknown, briefInput?: unknown
 /**
  * `fix`: a fix round after failed checks (xdevAi.squad.stepChecks 'fix'). The run resumes `fix.session` with only the
  * failures; the brief stays, and the round counts in `attempts` and `fixes`.
+ * `raise`: the retry's new effort and/or model (xdevAi.squad.escalateOnRetry), kept on the step so a continue keeps the
+ * level. A changed model does not resume `fix.session` ([Unverified] that --resume works with another --model): that round
+ * starts a new session with the brief and the failures.
  */
-export async function executeStep(chat: SquadChat, id: string, index: number, brief: string, agent: Agent, run: ActiveRun, fix?: StepFix): Promise<StepStatus> {
+export async function executeStep(chat: SquadChat, id: string, index: number, brief: string, agent: Agent, run: ActiveRun, fix?: StepFix, raise?: StepRaise): Promise<StepStatus> {
   run.claims.add(id);
   const record = chat.run(id)!;
   const step = record.steps[index];
@@ -814,7 +831,8 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
   const stop = !fix && agent.kind === 'claude' && step.stoppedBy && step.resume && !step.resolves ? step.stoppedBy : undefined;
   const continuing = stop && (step.continued ?? 0) < maxContinues ? stop.cause : undefined;
   /** The session this run resumes, when it resumes one. */
-  const resumeId = fix ? fix.session : stop && !continuing ? undefined : step.resume;
+  const newModel = fix && raise?.model ? raise.model : undefined;
+  const resumeId = fix ? (newModel ? undefined : fix.session) : stop && !continuing ? undefined : step.resume;
   const capped = continuing ? overStepCap(chat, record, step) : undefined;
   if (capped) {
     // xdevAi.squad.stepMaxUsd: no continue starts that could pass it; the step stays as it stopped.
@@ -832,6 +850,12 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
       // Kept until the step ends done: a stop in this round is continued with these failures.
       current.fixPending = { failed: fix.failed, round: fix.round };
     } else if (!continuing) delete current.fixPending;
+    if (raise) {
+      // The level stays on the step: a continue after a stop, or a later round, starts from it.
+      if (raise.effort) current.effort = raise.effort;
+      if (raise.model) current.model = raise.model;
+      current.escalated = [...(current.escalated ?? []), raise.entry].slice(-20);
+    }
     if (continuing) current.continued = (current.continued ?? 0) + 1;
     else if (stop) {
       // The bound is reached: the run starts over, and the person reads why.
@@ -907,13 +931,13 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
       const graph = await chat.host!.codegraphRoot?.(tree.target).catch(() => undefined);
       const shared = await chat.artifacts?.context().catch(() => []) ?? [];
       // A digest of each long spec that two tasks of the plan name, from this worktree as it is now; none for a step that continues its session.
-      const digests = await stepDigests(chat, record, tree, brief, !!step.resume || !!fix).catch(() => []);
+      const digests = await stepDigests(chat, record, tree, brief, !newModel && (!!step.resume || !!fix)).catch(() => []);
       /** The account doing the step; another one takes over when this one has no usage left. */
       let worker = agent;
       // The untracked files before the worker runs: only what it adds is its own. Files already named by an earlier run of this step stay named.
       const untrackedBefore = editsFiles(step.role, 'work') && chat.host!.worktrees.untracked
         ? await chat.host!.worktrees.untracked(tree).catch(() => undefined) : undefined;
-      let model = step.model;
+      let model = raise?.model ?? step.model;
       /** The account the step was taken over from. */
       let stopped: string | undefined;
       const tried = new Set([agent.id]);
@@ -932,7 +956,8 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
         const configured = serviceNames.length ? { ...own, env: { ...own.env, ...serviceEnv } } : own;
         const codex = worker.profile.provider === 'codex';
         const chosen = !model ? configured : codex ? { ...configured, codexModel: model } : { ...configured, model };
-        const efforted = step.effort ? { ...chosen, effort: step.effort } : chosen;
+        const stepEffort = raise?.effort ?? step.effort;
+        const efforted = stepEffort ? { ...chosen, effort: stepEffort } : chosen;
         // The task's own budget replaces the global one for each attempt of the step, also when the global one is 0 (no cap).
         const settings = step.budgetUsd !== undefined ? { ...efforted, budgetUsd: step.budgetUsd } : efforted;
         const commands = step.role === 'Review' || codex ? undefined : settings.allowedCommands;
@@ -954,7 +979,7 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
             request: record.request, task: brief, repository: target, other_repositories: others.length ? others : undefined,
             taken_over: takenOver,
             // A takeover has no session to resume, so it gets the failures, with the brief as its context.
-            checks_failed: fix && stopped ? fix.failed : undefined, note: fix && stopped ? fixNote : undefined,
+            checks_failed: fix && (stopped || newModel) ? fix.failed : undefined, note: fix && (stopped || newModel) ? fixNote : undefined,
             // The step was blocked on a question; this is the answer.
             your_question: step.answer ? step.question : undefined, answer: step.answer, merge: mergeNote || undefined,
             allowed_commands: commands, test_runner: testRunner,

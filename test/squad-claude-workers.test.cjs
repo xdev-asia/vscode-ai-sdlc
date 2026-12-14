@@ -1475,6 +1475,72 @@ test('one run spans repositories: a worktree per repository, steps in their own,
   assert.equal(worktrees.removed.length, 2);
 });
 
+// A2 of docs/specs/2026-12-13-squad-ai-efficiency-design.md: the step Request changes adds is a retry too.
+async function feedbackRounds(t, options, settings, count = 3) {
+  const { workerArguments } = require('../dist/squad-worker.js');
+  const { open, runs } = await setup(t, request => {
+    if (request.mode === 'plan') return report({ reply: 'One step', tasks: [{ role: 'Implement', brief: 'Add the endpoint' }] });
+    return report({ status: 'done', summary: 'Built', files_changed: ['x.ts'], tests: '', memory: [] }, { session_id: `session-${runs.length}` });
+  }, {
+    settings: () => ({ budgetUsd: 1, allowedCommands: ['npm test'], timeoutMs: 60_000, ...settings }),
+    options: () => ({ resumeFeedback: true, ...options })
+  });
+  const chat = open();
+  await chat.send('Add it');
+  await settle(chat);
+  await (await chat.approve(chat.snapshot().plan.id)).finished;
+  const runId = chat.snapshot().runs[0].id;
+  await (await chat.runStep(runId)).finished;
+  const optionOf = (request, name) => {
+    const args = workerArguments(request, { system: '/tmp/system.md' });
+    const at = args.indexOf(name);
+    return at < 0 ? undefined : args[at + 1];
+  };
+  const feedback = [];
+  for (let n = 1; n <= count; n++) {
+    await chat.requestChanges(runId, `Change ${n}`);
+    const step = chat.snapshot().runs[0].steps.at(-1);
+    await (await chat.runStep(runId)).finished;
+    feedback.push({ step, request: runs.at(-1), effort: optionOf(runs.at(-1), '--effort'), model: optionOf(runs.at(-1), '--model') });
+  }
+  return { chat, runs, feedback, entries: () => chat.snapshot().entries };
+}
+
+test('A2 check 7: with escalateOnRetry off the feedback steps are as today', async t => {
+  const { feedback, entries } = await feedbackRounds(t, { escalateOnRetry: 'off' }, { effort: 'low' });
+  assert.deepEqual(feedback.map(item => item.step.effort), [undefined, undefined, undefined]);
+  assert.deepEqual(feedback.map(item => item.step.model), [undefined, undefined, undefined]);
+  assert.deepEqual(feedback.map(item => item.step.escalated), [undefined, undefined, undefined]);
+  assert.deepEqual(feedback.map(item => item.effort), ['low', 'low', 'low']);
+  assert.ok(feedback.every(item => item.request.resume), 'each feedback step resumes the session as before');
+  assert.equal(entries().some(entry => /escalateOnRetry/.test(entry.text)), false);
+});
+
+test('A2 check 7: with effort the first feedback step keeps the base and each later one is a level up, to the cap', async t => {
+  const { feedback, entries } = await feedbackRounds(t, { escalateOnRetry: 'effort', escalationMaxEffort: 'high' }, { effort: 'low' }, 4);
+  assert.deepEqual(feedback.map(item => item.step.effort), [undefined, 'medium', 'high', 'high']);
+  assert.deepEqual(feedback.map(item => item.effort), ['low', 'medium', 'high', 'high']);
+  assert.deepEqual(feedback.map(item => item.step.escalated?.length), [undefined, 1, 1, undefined], 'only a raise is recorded');
+  assert.ok(feedback.every(item => item.request.resume), 'an effort raise keeps the session');
+  const lines = entries().filter(entry => /raised by xdevAi\.squad\.escalateOnRetry/.test(entry.text));
+  assert.equal(lines.length, 2, 'one line per raise');
+  assert.equal(entries().filter(entry => /no higher effort/.test(entry.text)).length, 1, 'the end of the ladder is said once');
+  assert.match(lines[0].text, /effort medium \(was low\)/);
+});
+
+test('A2 check 7 and (d): a feedback step at the cap moves to the next model and starts a new session', async t => {
+  const { feedback, entries } = await feedbackRounds(
+    t, { escalateOnRetry: 'effort+model', escalationMaxEffort: 'high', escalationModels: ['haiku', 'sonnet'] }, { effort: 'high', model: 'haiku' }
+  );
+  assert.deepEqual(feedback.map(item => item.model), ['haiku', 'sonnet', 'sonnet']);
+  assert.ok(feedback[0].request.resume, 'the first feedback step keeps the base and resumes');
+  assert.equal(feedback[1].request.resume, undefined, 'a new model does not resume');
+  assert.equal(feedback[1].step.resume, undefined);
+  assert.equal(feedback[1].step.model, 'sonnet');
+  assert.match(JSON.parse(feedback[1].request.prompt).task, /Change 2/);
+  assert.ok(entries().some(entry => /model sonnet \(was haiku\)/.test(entry.text) && /does not resume/.test(entry.text)));
+});
+
 test('windows sharing the state see a running step, block new work, and recover from a dead window', async t => {
   let release;
   const gate = new Promise(resolve => { release = resolve; });
@@ -2872,7 +2938,7 @@ const specText = (mark = 'v1', length = 70) => [
 const specPath = 'docs/specs/x.md';
 
 /** A workspace folder with one long spec, real worktrees that hold a copy of it, and a plan whose tasks come from Lead. */
-async function digestRun(t, { briefs, parallel = false, options = { minLines: 20, maxChars: 1_000 }, shared = true, existing = 0, spec = specText() }) {
+async function digestRun(t, { briefs, parallel = false, options = { minLines: 20, maxChars: 1_000 }, shared = true, existing = 0, spec = specText(), hostExtra = {} }) {
   const root = await mkdtemp(join(tmpdir(), 'xdev-spec-digest-'));
   const store = new SquadArtifacts(join(await mkdtemp(join(tmpdir(), 'xdev-spec-artifacts-')), 'shared'));
   t.after(async () => { await rm(root, { recursive: true, force: true }); await rm(join(store.dir, '..'), { recursive: true, force: true }); });
@@ -2896,7 +2962,7 @@ async function digestRun(t, { briefs, parallel = false, options = { minLines: 20
   const made = await setup(t, request => request.mode === 'plan'
     ? report({ reply: 'Go', tasks: briefs.map((brief, index) => ({ role: ['Implement', 'Review', 'Tests'][index], brief })), ...(parallel ? { parallel: true } : {}) })
     : report({ status: 'done', summary: 'Done', files_changed: [], tests: '', memory: [] }, { session_id: 'session' }),
-  { folder: () => root, worktrees, specDigest: () => flag.options }, shared ? store : undefined);
+  { folder: () => root, worktrees, specDigest: () => flag.options, ...hostExtra }, shared ? store : undefined);
   const chat = made.open();
   await chat.send('Build it');
   await settle(chat);
@@ -2937,6 +3003,32 @@ test('spec digest check 3: two tasks naming one long spec give each step spec_di
     assert.match(request.system, /"spec_digest" is a digest of each spec/);
     assert.match(request.system, /full file[^.]*is the authority/);
   }
+});
+
+test('A2 review: a fix round with a new model starts a fresh session and still gets the spec digest, also for a feedback step that had a session', async t => {
+  const settings = { stepChecks: 'off', resumeFeedback: true, maxFixRounds: 2, escalateOnRetry: 'effort+model', escalationMaxEffort: 'high', escalationModels: ['haiku', 'sonnet'] };
+  let failures = 0;
+  const { chat, approve, work } = await digestRun(t, {
+    briefs: sameSpec,
+    hostExtra: {
+      options: () => settings,
+      settings: () => ({ budgetUsd: 1, allowedCommands: ['npm test'], timeoutMs: 60_000, effort: 'high', model: 'haiku' }),
+      verifyCommands: () => ['npm test'],
+      check: async () => ({ code: 1, output: `failure ${++failures}`, ms: 5 })
+    }
+  });
+  const [run] = await approve();
+  await (await chat.runStep(run.id)).finished;
+  await chat.write(state => { state.runs.find(candidate => candidate.id === run.id).approver = 'ai'; });
+  settings.stepChecks = 'fix';
+  await chat.requestChanges(run.id, `Rename it as in ${specPath}.`);
+  await (await chat.runStep(run.id)).finished;
+  const [, feedback, fix1, fix2] = work();
+  assert.ok(feedback.resume, 'the feedback step resumes its earlier session');
+  assert.equal(fix1.resume, 'session');
+  assert.equal(JSON.parse(fix1.prompt).spec_digest, undefined, 'a resumed round has the digest already');
+  assert.equal(fix2.resume, undefined, 'a new model starts a new session');
+  assert.equal(JSON.parse(fix2.prompt).spec_digest?.length, 1, 'so it gets the digest again');
 });
 
 test('spec digest check 3: with the setting off, one task, a short spec, or a spec that no brief names twice, the prompt has no spec_digest and no artifact is made', async t => {

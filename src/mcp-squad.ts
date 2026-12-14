@@ -43,6 +43,8 @@ ${item.entry}`, item);
       }
     } : {}),
     ...(step.fixes ? { fixes: step.fixes } : {}),
+    // The raises of effort or model on retries (xdevAi.squad.escalateOnRetry): from, to, and why.
+    ...(step.escalated?.length ? { escalated: step.escalated.map(({ from, to, why }) => ({ from, to, why })) } : {}),
     ...(brief ? {} : {
       brief: clip(step.brief, 1_000), summary: step.summary === undefined ? undefined : clip(step.summary, 4_000),
       question: step.status === 'blocked' ? step.question : undefined,
