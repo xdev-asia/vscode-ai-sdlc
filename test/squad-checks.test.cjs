@@ -9,7 +9,7 @@ const { test } = require('node:test');
 const { Accounts } = require('../dist/accounts.js');
 const { SquadChat } = require('../dist/squad-chat.js');
 const { SquadStore } = require('../dist/squad.js');
-const { WorkerError } = require('../dist/squad-worker.js');
+const { WorkerError, workerArguments } = require('../dist/squad-worker.js');
 
 const roleNames = ['Lead', 'Implement', 'Review', 'Tests'];
 
@@ -561,4 +561,133 @@ test('review L8: a Review summary of 5,000 characters is kept whole in the step'
   });
   await runOnce();
   assert.equal(step().summary.length, 5_000);
+});
+
+// A2 of docs/specs/2026-12-13-squad-ai-efficiency-design.md: a fix round raises effort, then model.
+/** The value of a command-line option of the CLI arguments one worker request gets, as the worker would start. */
+const optionOf = (request, name) => {
+  const args = workerArguments(request, { system: '/tmp/system.md' });
+  const at = args.indexOf(name);
+  return at < 0 ? undefined : args[at + 1];
+};
+const efforts = requests => requests.map(request => optionOf(request, '--effort'));
+const models = requests => requests.map(request => optionOf(request, '--model'));
+const escalating = { stepChecks: 'fix', maxFixRounds: 3 };
+const differing = { results: failingAlways, output: (command, call) => `failure ${call}` };
+const mediumTask = [{ role: 'Implement', brief: 'Build it', effort: 'medium', model: 'haiku' }];
+
+test('A2 check 3: with escalateOnRetry off every request of a fix round carries the step\'s own effort and model', async t => {
+  const { work, step, runOnce } = await checkedRun(t, { tasks: mediumTask, approver: 'ai', options: { ...escalating, escalateOnRetry: 'off' }, ...differing });
+  const entries = await runOnce();
+  assert.equal(work().length, 4);
+  assert.deepEqual(efforts(work()), ['medium', 'medium', 'medium', 'medium']);
+  assert.deepEqual(models(work()), ['haiku', 'haiku', 'haiku', 'haiku']);
+  assert.equal(step().escalated, undefined);
+  assert.equal(entries.some(entry => /escalateOnRetry/.test(entry.text)), false);
+  assert.ok(work().slice(1).every(request => request.resume), 'the fix rounds resume as before');
+});
+
+test('A2 check 4 and (e): with effort, round 1 keeps the base, round 2 is one level up, never above the cap, and the budget never moves', async t => {
+  const { work, step, runOnce } = await checkedRun(t, {
+    tasks: mediumTask, approver: 'ai', options: { ...escalating, escalateOnRetry: 'effort', escalationMaxEffort: 'high' }, ...differing
+  });
+  const entries = await runOnce();
+  assert.deepEqual(efforts(work()), ['medium', 'medium', 'high', 'high']);
+  assert.deepEqual(models(work()), ['haiku', 'haiku', 'haiku', 'haiku'], 'effort mode never changes the model');
+  assert.deepEqual(work().map(request => optionOf(request, '--max-budget-usd')), ['1', '1', '1', '1']);
+  assert.ok(work().slice(1).every(request => request.resume), 'an effort raise still resumes the session');
+  assert.equal(step().effort, 'high');
+  assert.equal(step().escalated.length, 1);
+  assert.deepEqual({ from: step().escalated[0].from, to: step().escalated[0].to }, { from: 'medium', to: 'high' });
+  assert.match(step().escalated[0].why, /fix round 2/);
+  const lines = entries.filter(entry => entry.author === 'Squad' && /escalateOnRetry/.test(entry.text));
+  assert.equal(lines.length, 1, 'one line per raise');
+  assert.match(lines[0].text, /effort high \(was medium\)/);
+});
+
+test('A2 check 4: the role\'s configured effort is the base when the step names none', async t => {
+  const { work, runOnce } = await checkedRun(t, {
+    approver: 'ai', options: { ...escalating, escalateOnRetry: 'effort', escalationMaxEffort: 'xhigh' }, ...differing,
+    hostExtra: { settings: () => ({ budgetUsd: 1, allowedCommands: ['npm test'], timeoutMs: 60_000, effort: 'low' }) }
+  });
+  await runOnce();
+  assert.deepEqual(efforts(work()), ['low', 'low', 'medium', 'high']);
+});
+
+test('A2 check 5 and (d): at the cap with effort+model the model moves up the list, and a round with a new model does not resume', async t => {
+  const { work, step, runOnce } = await checkedRun(t, {
+    tasks: [{ role: 'Implement', brief: 'Build it', effort: 'high', model: 'haiku' }], approver: 'ai',
+    options: { ...escalating, escalateOnRetry: 'effort+model', escalationMaxEffort: 'high', escalationModels: ['haiku', 'sonnet', 'opus'] }, ...differing
+  });
+  const entries = await runOnce();
+  assert.deepEqual(models(work()), ['haiku', 'haiku', 'sonnet', 'opus']);
+  assert.deepEqual(efforts(work()), ['high', 'high', 'high', 'high']);
+  assert.equal(work()[1].resume, 's1', 'fix round 1 keeps the base and resumes');
+  for (const request of work().slice(2)) {
+    assert.equal(request.resume, undefined, 'a model change starts a new session');
+    assert.equal(optionOf(request, '--resume'), undefined);
+    const prompt = JSON.parse(request.prompt);
+    assert.equal(prompt.task, 'Build it', 'the brief comes with the failures');
+    assert.equal(prompt.checks_failed[0].command, 'npm test');
+    assert.match(prompt.note, /Do not weaken or delete a test/);
+    assert.equal(prompt.taken_over, undefined);
+  }
+  assert.deepEqual(optionOf(work()[2], '--max-budget-usd'), '1');
+  assert.deepEqual(step().escalated.map(item => [item.from, item.to]), [['haiku', 'sonnet'], ['sonnet', 'opus']]);
+  assert.equal(step().model, 'opus');
+  const lines = entries.filter(entry => entry.author === 'Squad' && /escalateOnRetry|new session/.test(entry.text) && /model/.test(entry.text));
+  assert.ok(lines.some(entry => /sonnet \(was haiku\)/.test(entry.text) && /does not resume/.test(entry.text)));
+});
+
+test('A2 check 5: with escalationModels empty the model never changes, at the cap or after it', async t => {
+  const { work, step, runOnce } = await checkedRun(t, {
+    tasks: [{ role: 'Implement', brief: 'Build it', effort: 'high', model: 'haiku' }], approver: 'ai',
+    options: { ...escalating, escalateOnRetry: 'effort+model', escalationMaxEffort: 'high', escalationModels: [] }, ...differing
+  });
+  await runOnce();
+  assert.deepEqual(models(work()), ['haiku', 'haiku', 'haiku', 'haiku']);
+  assert.ok(work().slice(1).every(request => request.resume));
+  assert.equal(step().escalated, undefined);
+});
+
+test('A2 check 5: a model that is not in the list is not moved, and the line says why', async t => {
+  const { work, runOnce } = await checkedRun(t, {
+    tasks: [{ role: 'Implement', brief: 'Build it', effort: 'high', model: 'haiku' }], approver: 'ai',
+    options: { ...escalating, maxFixRounds: 2, escalateOnRetry: 'effort+model', escalationMaxEffort: 'high', escalationModels: ['sonnet', 'opus'] }, ...differing
+  });
+  const entries = await runOnce();
+  assert.deepEqual(models(work()), ['haiku', 'haiku', 'haiku']);
+  assert.ok(entries.some(entry => /haiku is not in xdevAi\.squad\.escalationModels/.test(entry.text)));
+});
+
+test('A2 check 6: with no known base the first raise goes to high, and the line names the unknown base', async t => {
+  const { work, step, runOnce } = await checkedRun(t, {
+    approver: 'ai', options: { ...escalating, escalateOnRetry: 'effort', escalationMaxEffort: 'max' }, ...differing
+  });
+  const entries = await runOnce();
+  assert.deepEqual(efforts(work()), [undefined, undefined, 'high', 'xhigh']);
+  assert.equal(step().escalated[0].from, 'unknown');
+  const line = entries.find(entry => /effort high/.test(entry.text) && /escalateOnRetry/.test(entry.text));
+  assert.match(line.text, /not known/);
+});
+
+test('A2 (f): a continue after a stop keeps the raised level and does not raise again', async t => {
+  let stop = true;
+  const { work, step, runOnce } = await checkedRun(t, {
+    tasks: mediumTask, approver: 'ai', options: { ...escalating, maxContinues: 2, escalateOnRetry: 'effort', escalationMaxEffort: 'xhigh' },
+    results: (command, call) => call <= 2 ? 1 : 0, output: (command, call) => `failure ${call}`,
+    worker: (request, n) => {
+      if (n === 3 && stop) throw new WorkerError('timeout', 'The worker did not finish within 20 minutes.', { sessionId: 's3' });
+      return done(`s${n}`);
+    }
+  });
+  await runOnce();
+  assert.equal(step().stoppedBy.cause, 'timeout');
+  assert.deepEqual(efforts(work()), ['medium', 'medium', 'high']);
+  stop = false;
+  await runOnce();
+  assert.deepEqual(efforts(work().slice(0, 4)), ['medium', 'medium', 'high', 'high']);
+  assert.equal(work()[3].resume, 's3');
+  assert.equal(step().escalated.length, 1, 'the continue is not a retry of quality');
+  assert.equal(step().effort, 'high');
 });

@@ -11,7 +11,7 @@ import { readMcpGrants, readProjectMcp, workerMcp, type McpGrant } from './squad
 import { labelRoots, resolveRepository, type LabeledRoot } from './squad-codegraph';
 import { codexWindowsSandboxes } from './squad-codex';
 import { allowedFor, listFor, repositoryLists, verifyPlanFor } from './squad-verify';
-import { readCommands, shellStuckNow, type DroppedCommand, type WorkerSettings, workerEffort } from './squad-worker';
+import { escalationModes, readCommands, shellStuckNow, type DroppedCommand, type WorkerSettings, workerEffort, workerModel } from './squad-worker';
 import { repoFacts, type PreflightFacts } from './squad-preflight';
 import { accountCheckModes, type AccountCheckMode } from './squad-account-check';
 import { validBranch } from './squad-worktree';
@@ -69,6 +69,21 @@ export function stepCheckOptions(): Pick<SquadOptions, 'stepChecks' | 'maxFixRou
   };
 }
 
+/**
+ * xdevAi.squad.escalateOnRetry, escalationMaxEffort and escalationModels: whether a retry raises effort, then model
+ * ('off' unless set), up to which effort ('high' unless set), and through which models (none unless set, so the model
+ * never changes without a choice). Application settings: they spend money, so a project's settings cannot turn them on.
+ */
+export function escalationOptions(): Pick<SquadOptions, 'escalateOnRetry' | 'escalationMaxEffort' | 'escalationModels'> {
+  const mode = squadSetting<string>('escalateOnRetry', 'off');
+  const models = squadSetting<unknown>('escalationModels', []);
+  return {
+    escalateOnRetry: escalationModes.find(candidate => candidate === mode) ?? 'off',
+    escalationMaxEffort: workerEffort(squadSetting<unknown>('escalationMaxEffort', 'high')) ?? 'high',
+    escalationModels: Array.isArray(models) ? models.map(item => workerModel(item)).filter((item): item is string => !!item).slice(0, 10) : []
+  };
+}
+
 /** `xdevAi.squad.planApproval` and `xdevAi.squad.approver`; unset or unknown values leave every decision to the user. */
 export function approval(): Pick<SquadOptions, 'planApproval' | 'approver'> {
   const config = vscode.workspace.getConfiguration('xdevAi.squad');
@@ -88,7 +103,8 @@ export function squadOptions(): SquadOptions {
     maxParallel: Number(squadSetting<number>('maxParallelRuns', 3)),
     taskBudgetMaxUsd: taskBudgetMaxUsd(),
     maxContinues: maxContinues(),
-    ...stepCheckOptions()
+    ...stepCheckOptions(),
+    ...escalationOptions()
   };
 }
 

@@ -1475,6 +1475,71 @@ test('one run spans repositories: a worktree per repository, steps in their own,
   assert.equal(worktrees.removed.length, 2);
 });
 
+// A2 of docs/specs/2026-12-13-squad-ai-efficiency-design.md: the step Request changes adds is a retry too.
+async function feedbackRounds(t, options, settings, count = 3) {
+  const { workerArguments } = require('../dist/squad-worker.js');
+  const { open, runs } = await setup(t, request => {
+    if (request.mode === 'plan') return report({ reply: 'One step', tasks: [{ role: 'Implement', brief: 'Add the endpoint' }] });
+    return report({ status: 'done', summary: 'Built', files_changed: ['x.ts'], tests: '', memory: [] }, { session_id: `session-${runs.length}` });
+  }, {
+    settings: () => ({ budgetUsd: 1, allowedCommands: ['npm test'], timeoutMs: 60_000, ...settings }),
+    options: () => ({ resumeFeedback: true, ...options })
+  });
+  const chat = open();
+  await chat.send('Add it');
+  await settle(chat);
+  await (await chat.approve(chat.snapshot().plan.id)).finished;
+  const runId = chat.snapshot().runs[0].id;
+  await (await chat.runStep(runId)).finished;
+  const optionOf = (request, name) => {
+    const args = workerArguments(request, { system: '/tmp/system.md' });
+    const at = args.indexOf(name);
+    return at < 0 ? undefined : args[at + 1];
+  };
+  const feedback = [];
+  for (let n = 1; n <= count; n++) {
+    await chat.requestChanges(runId, `Change ${n}`);
+    const step = chat.snapshot().runs[0].steps.at(-1);
+    await (await chat.runStep(runId)).finished;
+    feedback.push({ step, request: runs.at(-1), effort: optionOf(runs.at(-1), '--effort'), model: optionOf(runs.at(-1), '--model') });
+  }
+  return { chat, runs, feedback, entries: () => chat.snapshot().entries };
+}
+
+test('A2 check 7: with escalateOnRetry off the feedback steps are as today', async t => {
+  const { feedback, entries } = await feedbackRounds(t, { escalateOnRetry: 'off' }, { effort: 'low' });
+  assert.deepEqual(feedback.map(item => item.step.effort), [undefined, undefined, undefined]);
+  assert.deepEqual(feedback.map(item => item.step.model), [undefined, undefined, undefined]);
+  assert.deepEqual(feedback.map(item => item.step.escalated), [undefined, undefined, undefined]);
+  assert.deepEqual(feedback.map(item => item.effort), ['low', 'low', 'low']);
+  assert.ok(feedback.every(item => item.request.resume), 'each feedback step resumes the session as before');
+  assert.equal(entries().some(entry => /escalateOnRetry/.test(entry.text)), false);
+});
+
+test('A2 check 7: with effort the first feedback step keeps the base and each later one is a level up, to the cap', async t => {
+  const { feedback, entries } = await feedbackRounds(t, { escalateOnRetry: 'effort', escalationMaxEffort: 'high' }, { effort: 'low' }, 4);
+  assert.deepEqual(feedback.map(item => item.step.effort), [undefined, 'medium', 'high', 'high']);
+  assert.deepEqual(feedback.map(item => item.effort), ['low', 'medium', 'high', 'high']);
+  assert.deepEqual(feedback.map(item => item.step.escalated?.length), [undefined, 1, 1, undefined], 'only a raise is recorded');
+  assert.ok(feedback.every(item => item.request.resume), 'an effort raise keeps the session');
+  const lines = entries().filter(entry => /escalateOnRetry/.test(entry.text));
+  assert.equal(lines.length, 2, 'one line per raise');
+  assert.match(lines[0].text, /effort medium \(was low\)/);
+});
+
+test('A2 check 7 and (d): a feedback step at the cap moves to the next model and starts a new session', async t => {
+  const { feedback, entries } = await feedbackRounds(
+    t, { escalateOnRetry: 'effort+model', escalationMaxEffort: 'high', escalationModels: ['haiku', 'sonnet'] }, { effort: 'high', model: 'haiku' }
+  );
+  assert.deepEqual(feedback.map(item => item.model), ['haiku', 'sonnet', 'sonnet']);
+  assert.ok(feedback[0].request.resume, 'the first feedback step keeps the base and resumes');
+  assert.equal(feedback[1].request.resume, undefined, 'a new model does not resume');
+  assert.equal(feedback[1].step.resume, undefined);
+  assert.equal(feedback[1].step.model, 'sonnet');
+  assert.match(JSON.parse(feedback[1].request.prompt).task, /Change 2/);
+  assert.ok(entries().some(entry => /model sonnet \(was haiku\)/.test(entry.text) && /does not resume/.test(entry.text)));
+});
+
 test('windows sharing the state see a running step, block new work, and recover from a dead window', async t => {
   let release;
   const gate = new Promise(resolve => { release = resolve; });
