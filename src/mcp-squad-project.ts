@@ -10,6 +10,7 @@ import { artifactContentLimit, artifactDescriptionLimit, artifactKinds, artifact
 import { skillDescriptionLimit, skillInstructionsLimit, skillNameLimit } from './squad-customizations';
 import { memoryPathLimit, memoryTagLength, memoryTagLimit, memoryTextLimit } from './squad-memory';
 import { formatBytes } from './squad-storage';
+import { templateFromRun, templateLimit, templateNameLimit, templateWhenLimit } from './squad-templates';
 
 /**
  * Tools that look after the project at Squad control run, after those of squadRunTools in the list: storage and
@@ -184,6 +185,29 @@ export function squadProjectTools(ctx: SquadContext): McpTool[] {
       return afterYes('squad_mcp_server_remove', { name }, `Stop giving Squad workers the MCP server “${server.name}”?`,
         'The server stays in .mcp.json; only the Squad grant is removed from this project\'s settings.', 'Remove', signal, () => remove(server.name), squadStillRuns);
     }),
+    squadRunTool('squad_template_save', `Save a delivered run as a plan template: its tasks (role, brief, model, effort) become a shape that Lead can adapt to a similar request (xdevAi.squad.templates). Only a run that is done, merged or pushed, and checked can be saved; a run that is not is refused with the reason. A template is saved only on the user's yes, never by itself. Saving under an existing name replaces that template. At most ${templateLimit} are kept.`, {
+      runId: { type: 'string', maxLength: 64, description: 'A delivered run from xdev_squad_status.' },
+      name: { type: 'string', minLength: 1, maxLength: templateNameLimit, description: 'A short name.' },
+      when: { type: 'string', minLength: 1, maxLength: templateWhenLimit, description: 'One to three sentences on what kind of request this plan fits.' }
+    }, async ({ runId, name, when }, signal) => {
+      // Refused before anything is asked: a run that is not delivered or checked, or a name or sentence that does not fit.
+      const draft = templateFromRun(findRun(runId), { name, when });
+      const replaces = squad.templates.read().some(template => template.name.toLowerCase() === draft.name.toLowerCase());
+      return afterYes('squad_template_save', { runId, name: draft.name }, `Save the plan template “${clip(draft.name, 80)}”?`,
+        `${replaces ? 'This replaces the template of the same name. ' : ''}The ${draft.tasks.length} task${draft.tasks.length === 1 ? '' : 's'} of the run “${clip(draft.request, 120)}” are kept with their briefs, so that Lead can adapt them to a similar request. Fits: ${draft.when}`,
+        'Save Template', signal, async () => {
+          const saved = await squad.templates.save(draft);
+          return { template: { id: saved.id, name: saved.name, version: saved.version, tasks: saved.tasks.length } };
+        }, squadStillRuns);
+    }, ['runId', 'name', 'when']),
+    squadRunTool('squad_template_remove', 'Remove a plan template. Always asks the user first.', { id: { type: 'string', maxLength: 64 } }, async ({ id }, signal) => {
+      const template = squad.templates.find(id);
+      if (!template) throw new Error('Unknown template id. Call xdev_squad_templates.');
+      return afterYes('squad_template_remove', { id }, `Remove the plan template “${clip(template.name, 80)}”?`,
+        `Used ${template.stats.uses} time${template.stats.uses === 1 ? '' : 's'}, ${template.stats.delivered} delivered.`, 'Remove Template', signal, async () => {
+          await squad.templates.remove(template.id);
+        }, squadStillRuns);
+    }, ['id']),
     squadRunTool('artifact_remove', 'Remove a shared artifact for every account of this project. A page on claude.ai is not changed. Always asks the user first.', {
       name: { type: 'string', maxLength: artifactNameLimit, description: 'The artifact’s name or id.' }
     }, async ({ name }, signal) => {

@@ -1318,6 +1318,20 @@
           "scope": "application",
           "markdownDescription": "The most characters of memory notes one step, Lead turn or workflow stage receives (500 to 12,000). A note that does not fit is skipped, never cut. Raising it adds input tokens to every step, so it is set only in user settings, not by a workspace."
         },
+        "xdevAi.squad.templates": {
+          "type": "string",
+          "enum": [
+            "off",
+            "suggest"
+          ],
+          "enumDescriptions": [
+            "Lead's input and system text are as before.",
+            "When a saved plan template fits the request, Lead's input gets the best one (name, when it fits, and its tasks, at most 3,000 characters) and its system text one sentence that says to adapt it, not copy it. The plan that comes of it, and its runs, record the template. This adds input tokens to every Lead turn that has a match; it does not shorten Lead's output."
+          ],
+          "default": "off",
+          "scope": "window",
+          "markdownDescription": "Whether Lead is given a plan template that fits the request. A template is saved only by a person, from a run that was merged or pushed and whose checks passed: **Save as template** on the run, or `xdev_squad_template_save`, which asks first. It is found by words shared with the request (no model call). Whether this saves anything is not measured."
+        },
         "xdevAi.squad.stablePrompt": {
           "type": "string",
           "enum": [

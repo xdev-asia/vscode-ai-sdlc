@@ -13,6 +13,7 @@ import type { SquadChat } from './squad-chat';
 import { noRoomText } from './command-agreement';
 import { noRoomFrom } from './squad-plan';
 import { retryLine, retryRaise, retryRung } from './squad-worker';
+import { isDelivered } from './squad-templates';
 import {
   addGate, claudeAgent, disposableRun, gitAnswer, insertSteps, inVsCode, keptRuns, runLimit, runName, shorten, type CombinedRun, type GateOrigin, type RunRecord,
   type RunStep, type RunTree, type StartedRun, type Thread, type WorkerHost
@@ -354,6 +355,25 @@ export function repoFolder(chat: SquadChat, id: string, repo: string): string | 
   return chat.run(id)?.trees?.find(candidate => candidate.target === repo)?.repo;
 }
 
+/**
+ * A run made from a plan template (`RunRecord.template`) that is now delivered, merged or pushed in every repository, counts once
+ * in that template's stats. Best effort: the merge or push it follows is already recorded.
+ */
+async function countTemplate(chat: SquadChat, id: string): Promise<void> {
+  let counted: { template: string; costUsd: number } | undefined;
+  try {
+    // Checked and set inside the write, which is serialized, so two merges or pushes of one run count it once.
+    await chat.updateRun(id, saved => {
+      if (!saved.template || saved.templateCounted || !isDelivered(saved)) return;
+      saved.templateCounted = true;
+      counted = { template: saved.template, costUsd: saved.costUsd };
+    });
+    if (counted) await chat.templates.delivered(counted.template, counted.costUsd);
+  } catch {
+    // The delivery stays recorded; only the count of the template is missed.
+  }
+}
+
 /** Records a push of one repository's branch, with the merge request link the remote returned. */
 export async function recordPush(chat: SquadChat, id: string, repo: string, result: PushResult, origin: GateOrigin = inVsCode): Promise<void> {
   const who = await chat.gateBy(origin, chat.repoFolder(id, repo));
@@ -367,6 +387,7 @@ export async function recordPush(chat: SquadChat, id: string, repo: string, resu
       text: `Pushed ${tree.branch}${(saved.trees?.length ?? 0) > 1 ? ` (${repoName(repo)})` : ''} to ${result.remote}${result.mergeRequest ? `, merge request into ${result.target}` : ''}${result.url ? `: ${result.url}` : '.'}`
     });
   });
+  await countTemplate(chat, id);
   // The issue of a workflow that this run builds learns where its change is reviewed.
   const workflow = chat.read().workflow;
   if (result.url && workflow?.issue && workflow.runs?.includes(id)) {
@@ -430,13 +451,14 @@ export async function recordDeployProgress(chat: SquadChat, id: string, repo: st
 
 export async function recordMerge(chat: SquadChat, id: string, repo: string, into: string, origin: GateOrigin = inVsCode): Promise<void> {
   const who = await chat.gateBy(origin, chat.repoFolder(id, repo));
-  return chat.updateRun(id, (saved, state) => {
+  await chat.updateRun(id, (saved, state) => {
     const tree = saved.trees?.find(candidate => candidate.target === repo);
     if (!tree) return;
     tree.merged = Date.now();
     addGate(saved, 'merge', who, repo);
     state.entries.push({ author: 'Squad', run: id, text: `Merged ${tree.branch}${(saved.trees?.length ?? 0) > 1 ? ` (${repoName(repo)})` : ''} into ${into} locally.` });
   });
+  await countTemplate(chat, id);
 }
 
 /**

@@ -5,11 +5,12 @@ import { basename, join } from 'node:path';
 import * as vscode from 'vscode';
 import { terminalProfileId, type TerminalProfiles } from './terminal-profiles';
 import { isRole, noteLimit, readTask, roles, type Role, type SquadStore } from './squad';
-import { checksStopped, type RunRecord, type RunTree, type SquadChat, type TerminalKnowledge } from './squad-chat';
+import { checksStopped, runTitle, type RunRecord, type RunTree, type SquadChat, type TerminalKnowledge } from './squad-chat';
 import { mcpControl } from './mcp-control';
 import { artifactContentLimit, artifactKinds, artifactLink, type SquadArtifacts } from './squad-artifacts';
 import type { TeamSync } from './team-sync';
 import { memoryTextLimit } from './squad-memory';
+import { templateNameLimit, templateRefusal, templateWhenLimit } from './squad-templates';
 import { approval, workspaceFolder } from './squad-settings';
 import { repoName } from './run-check';
 import { cannotStopText, leaveRunningLabel } from './command-agreement';
@@ -171,6 +172,21 @@ export async function receiveViewMessage(view: MessageView, input: unknown): Pro
       case 'stepDone': return view.teamChat.completeStep(message.id, message.summary);
       case 'stepSkip': return view.teamChat.skipStep(message.id);
       case 'runFinish': return view.teamChat.finish(message.id);
+      case 'runSaveTemplate': {
+        // Only the person saves a template, and only from a delivered, checked run: the reason is shown before anything is asked.
+        const run = view.requireRun(message.id);
+        const refusal = templateRefusal(run);
+        if (refusal) throw new Error(refusal);
+        const name = await vscode.window.showInputBox({ title: 'Save as template', prompt: 'A short name for this plan template', value: runTitle(run.request).slice(0, templateNameLimit), ignoreFocusOut: true });
+        if (!name?.trim()) return;
+        const when = await vscode.window.showInputBox({
+          title: 'Save as template', prompt: `One to three sentences on what kind of request this plan fits (up to ${templateWhenLimit} characters)`, ignoreFocusOut: true
+        });
+        if (!when?.trim()) return;
+        const saved = await view.teamChat.saveTemplate(run.id, name, when);
+        void vscode.window.showInformationMessage(`Saved the plan template “${saved.name}”. Lead gets it when xdevAi.squad.templates is suggest.`);
+        return;
+      }
       case 'runRemove': {
         const run = view.requireRun(message.id);
         const trees = run.trees ?? [];

@@ -143,12 +143,20 @@ const stopWords = new Set(('about above after again also always before being bet
   + 'they this those through under until very want were what when where which while will with without would your yours').split(' '));
 
 /** The words of a text that can tell one task from another: lower case, at least 4 letters, not a stop word. */
-function wordsOf(text: string): Set<string> {
+export function wordsOf(text: string): Set<string> {
   const words = new Set<string>();
   for (const word of text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []) {
     if (word.length >= minWord && !stopWords.has(word)) words.add(word);
   }
   return words;
+}
+
+/** The points a text earns for the words it shares with a task: 2 for each, up to 6. The word part of `selectNotes`, also used to find a plan template. */
+export function wordScore(taskWords: ReadonlySet<string>, text: string): number {
+  if (!taskWords.size) return 0;
+  let shared = 0;
+  for (const word of wordsOf(text)) if (taskWords.has(word)) shared++;
+  return Math.min(wordPointsMax, shared * wordPoints);
 }
 
 /** Whether `path` is matched by `glob`: `*` and `?` inside a name, `**` across folders; a name with no wildcard also holds what is below it. */
@@ -258,11 +266,7 @@ export function selectNotes(notes: readonly MemoryNote[], query: MemoryQuery | u
       let score = 0;
       if (note.paths?.some(glob => files.some(file => matchGlob(glob, file)))) score += 4;
       if (note.repo && (note.repo === repo || query!.repositories?.includes(note.repo))) score += 3;
-      if (taskWords.size) {
-        let shared = 0;
-        for (const word of wordsOf(`${note.tags?.join(' ') ?? ''} ${note.text}`)) if (taskWords.has(word)) shared++;
-        score += Math.min(wordPointsMax, shared * wordPoints);
-      }
+      score += wordScore(taskWords, `${note.tags?.join(' ') ?? ''} ${note.text}`);
       if (query!.role && note.roles?.includes(query!.role)) score += 1;
       if (score > 0) scored.push({ note, score: score - (now - note.time > oldAfterMs ? 1 : 0) });
       else (hasScope(note) ? unmatched : general).push(note);

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **A delivered run can be saved as a plan template, and Lead can be given the one that fits.** **Save as template** on a run that is done, merged or pushed in every repository and whose checks passed (or `xdev_squad_template_save`, which asks first; any member may save, nothing is saved by itself) keeps its tasks (role, brief, model, effort; the brief the plan gave a step, not one edited at start, which Squad now keeps as `plannedBrief`) with a name and a `when` of up to 300 characters, at most 50 per project; the same name replaces the template. With the new window setting `xdevAi.squad.templates` (`off` by default), `suggest` scores the request against each template's name, `when` and tasks with the word scoring of `memorySelection` (no model call; below 4 points nothing) and gives Lead the best one (`template`, at most 3,000 characters) with one sentence to adapt it, not copy it; the plan and its runs record `template`, and its `uses` and `delivered` counts (and the median cost of its delivered runs) are kept, shown by `xdev_squad_templates` (`xdev_squad_submit_plan` takes `template: id`; `xdev_squad_template_remove` asks first). **`suggest` adds input tokens to a Lead turn that has a match and does not shorten Lead's output; whether it saves anything is not measured.** Templates stay in this window's workspace state and are not synced.
+
 ### Fixed
 
 - **The knowledge repository's checks and Update no longer run git together.** The check every 15 minutes, the status and **Update Knowledge Repository** now take turns on the clone, so a fetch and an update cannot move its refs at the same time.

@@ -11,6 +11,7 @@ import type { SquadArtifacts } from './squad-artifacts';
 import type { DeployProgress } from './deploy-link';
 import { repoName, shownCheck, type RunCheck } from './run-check';
 import { memoryCharsOf, SquadMemory, type MemoryQuery } from './squad-memory';
+import { scoreTemplates, SquadTemplates, templateContext, templateFromRun, templateRule, type PlanTemplate } from './squad-templates';
 import type { ServiceRead } from './squad-services';
 import { cannotStopText, mayRun, type AgreementState, type SquadCommandAgreement } from './command-agreement';
 import type { PreflightFinding } from './squad-preflight';
@@ -25,7 +26,7 @@ import type { SpecSource } from './spec-kit';
 import { stagesOf, type EvidenceFile, type GateFrom, type RunGate, type StageRecord, type TraceRun, type VerifyCheck, type Workflow, type WorkflowStage } from './workflow';
 import {
   approvers, archiveChat, canContinue, chatPromptLimit, claudeAgent, continueLimit, defaultSquadOptions, disposableRun, fixRoundLimit, formatCost, formatTokens, heartbeatMs, liveItems, normalizeRun, parallelLimit,
-  handoffModes, memorySelectionModes, poolModes, responseLimit, runName, runTitle, settledAt, shorten, sinceLead, squadMetrics, stablePromptModes, staleMs, stepCheckModes, stepLogLimit, storageKey, tokensUsed, workerCli, workerProviders,
+  handoffModes, memorySelectionModes, poolModes, responseLimit, runName, runTitle, settledAt, shorten, sinceLead, squadMetrics, stablePromptModes, staleMs, stepCheckModes, stepLogLimit, storageKey, templateModes, tokensUsed, workerCli, workerProviders,
   type StepChecks, type StepFix, type StepRaise,
   workerRoles, type ActiveRun, type Agent, type AgentKind, type CliAgent, type GateOrigin, type GateVerdict, type InFlight, type Job, type LeadSession, type LegacyRun,
   type Plan, type ResumedSession, type RunRecord, type RunService, type RunSession, type RunStep, type RunTree, type SquadChatEntry, type SquadDelivery, type SquadNotion,
@@ -96,6 +97,8 @@ export class SquadChat {
   readonly resumed: ResumedSession[] = [];
   readonly customizations: SquadCustomizations;
   readonly memory: SquadMemory;
+  /** The plan templates saved from delivered runs (xdevAi.squad.templates decides whether Lead is given one). */
+  readonly templates: SquadTemplates;
   /** Set by the Squad view in a window that can merge, push, and deploy. */
   delivery?: SquadDelivery;
   /** Set by the Squad view while the team board is shared. */
@@ -123,6 +126,7 @@ export class SquadChat {
   ) {
     this.customizations = new SquadCustomizations(storage);
     this.memory = new SquadMemory(storage);
+    this.templates = new SquadTemplates(storage);
   }
 
   snapshot() {
@@ -184,6 +188,7 @@ export class SquadChat {
       id: plan.id,
       repos: plan.repos,
       ...(plan.parallel ? { parallel: true } : {}),
+      ...(plan.template ? { template: plan.template } : {}),
       jobs: plan.jobs.map(({ role, brief, profile, kind, repo, model, effort, budgetUsd, accountId }) => {
         const commands = this.workerCommands({ role, kind, accountId, repo });
         return {
@@ -259,6 +264,10 @@ export class SquadChat {
         run.signal.throwIfAborted();
       }
       const memory = this.memoryFor({ role, task: message, repositories });
+      // xdevAi.squad.templates 'suggest': the one plan template that fits this request best, if any fits at all. It varies by
+      // request, so it is not part of `standing`.
+      const suggested = role === 'Lead' && options.templates === 'suggest' ? scoreTemplates(this.templates.read(), prompt)[0]?.template : undefined;
+      const template = suggested && templateContext(suggested);
       const code = async () => {
         if (role !== 'Lead' || !this.host?.codeContext) return undefined;
         run.status = 'Lead is reading the code map…';
@@ -284,7 +293,7 @@ export class SquadChat {
           : `${worker} (Claude Code worker: reads the repository, ${worker === 'Review' ? 'reviews the diff' : 'edits files and runs allowed commands'} in a git worktree)`
         : `${worker} (text API: proposes text only)`);
       const leadSystem = `${roleInstructions.Lead} ${agent.kind === 'api' ? textOnly : 'You may read the repository (read-only) to answer or to make briefs concrete; do not change files. Start from "code" when given, and keep reading short.'} Available worker roles: ${capabilities.join(', ') || 'none'}.${mixedPool ? ' The account pool may give a task to a Codex worker instead: it runs its commands in a sandbox without network access, not against the allowed list, and keeps its own model.' : ''}
-Return only a JSON object with a "reply" string and a "tasks" array. Each task has a "role" from the available worker roles and a "brief" string${multiple ? ' and a "repo"' : ''}. Use each role at most once${multiple ? ' per repository' : ''}.${claudeWorkers ? ' To save cost, a task for a Claude Code worker may set "model": "haiku" for simple mechanical work such as renames, small edits, or running tests; "sonnet" for most coding; "opus" only for the hardest tasks. Omit "model" to use the configured default. A task may also set "effort", how much its worker thinks: "low" for simple mechanical work, "medium" for most coding, "high" only for hard problems; omit it to use the configured default. Choose the cheapest model and the lowest effort that can do each task, and write one focused task instead of several that repeat each other\'s reading. When the request is several independent pieces of work that do not need each other\'s changes, set "parallel": true at the top level: each task then gets its own worktree and branch and they work at the same time, so a role may take several tasks; never use it for tasks that build on one another, such as a review of another task.' : ''}${dataNote} Use an empty tasks array for questions, summaries, or when no workers are available. Write briefs that a worker can act on without the chat history. Reply in the user's language. ${options.planApproval === 'auto' ? 'Proposed tasks start as soon as you return them, so propose tasks only when the request asks for a change; keep the reply to a short summary of the plan (at most 80 words).' : 'The user reviews proposed tasks in the xDev Squad panel and approves them with a button, then starts each step there, so keep the reply to a short summary of the plan (at most 80 words) and do not ask the user to reply to start it.'}${multiple ? ' Each Claude Code task runs in one git repository from "repositories": set its "repo" to that entry exactly. A change that spans repositories, such as a backend API and the frontend screen that calls it, gets one Implement task per repository, listed so that dependencies come first. Write file paths relative to the task\'s repository root.' : ''}${allowedCommands?.includes('*') ? ' Claude Code workers may run any shell command.' : allowedCommands ? ` Claude Code workers may only run "allowed_commands"${perRepository ? ' plus, in a repository listed in "repository_commands", the commands listed for it' : ''} and read-only git; do not ask them to run anything else, and do not tell them a command is not allowed.` : ''} When given, "code" is a CodeGraph excerpt of the relevant symbols and call paths: name concrete files and symbols in each brief so workers do not have to search.${keepLead ? ' Later turns of this chat continue this session: they send only the new request, "history" since your last reply, and "memory", "allowed_commands", "repository_commands", or "repositories" when they changed.' : ''}${planning.length ? taskSkillRule : ''}`;
+Return only a JSON object with a "reply" string and a "tasks" array. Each task has a "role" from the available worker roles and a "brief" string${multiple ? ' and a "repo"' : ''}. Use each role at most once${multiple ? ' per repository' : ''}.${claudeWorkers ? ' To save cost, a task for a Claude Code worker may set "model": "haiku" for simple mechanical work such as renames, small edits, or running tests; "sonnet" for most coding; "opus" only for the hardest tasks. Omit "model" to use the configured default. A task may also set "effort", how much its worker thinks: "low" for simple mechanical work, "medium" for most coding, "high" only for hard problems; omit it to use the configured default. Choose the cheapest model and the lowest effort that can do each task, and write one focused task instead of several that repeat each other\'s reading. When the request is several independent pieces of work that do not need each other\'s changes, set "parallel": true at the top level: each task then gets its own worktree and branch and they work at the same time, so a role may take several tasks; never use it for tasks that build on one another, such as a review of another task.' : ''}${dataNote} Use an empty tasks array for questions, summaries, or when no workers are available. Write briefs that a worker can act on without the chat history. Reply in the user's language. ${options.planApproval === 'auto' ? 'Proposed tasks start as soon as you return them, so propose tasks only when the request asks for a change; keep the reply to a short summary of the plan (at most 80 words).' : 'The user reviews proposed tasks in the xDev Squad panel and approves them with a button, then starts each step there, so keep the reply to a short summary of the plan (at most 80 words) and do not ask the user to reply to start it.'}${multiple ? ' Each Claude Code task runs in one git repository from "repositories": set its "repo" to that entry exactly. A change that spans repositories, such as a backend API and the frontend screen that calls it, gets one Implement task per repository, listed so that dependencies come first. Write file paths relative to the task\'s repository root.' : ''}${allowedCommands?.includes('*') ? ' Claude Code workers may run any shell command.' : allowedCommands ? ` Claude Code workers may only run "allowed_commands"${perRepository ? ' plus, in a repository listed in "repository_commands", the commands listed for it' : ''} and read-only git; do not ask them to run anything else, and do not tell them a command is not allowed.` : ''} When given, "code" is a CodeGraph excerpt of the relevant symbols and call paths: name concrete files and symbols in each brief so workers do not have to search.${keepLead ? ' Later turns of this chat continue this session: they send only the new request, "history" since your last reply, and "memory", "allowed_commands", "repository_commands", or "repositories" when they changed.' : ''}${planning.length ? taskSkillRule : ''}${template ? templateRule : ''}`;
       const standing = {
         memory: memory.length ? memory : undefined, task_skills: planning.length ? planning : undefined, allowed_commands: allowedCommands,
         repository_commands: perRepository ? repositoryCommands : undefined,
@@ -293,10 +302,10 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
       const contextKey = createHash('sha256').update(JSON.stringify(standing)).digest('hex').slice(0, 16);
       const freshContent = async () => {
         const excerpt = await code();
-        return { content: JSON.stringify({ history: recent, request: prompt, ...standing, code: excerpt }), code: excerpt };
+        return { content: JSON.stringify({ history: recent, request: prompt, template, ...standing, code: excerpt }), code: excerpt };
       };
       const resumedContent = (saved: LeadSession) => JSON.stringify({
-        history: history.length ? history : undefined, request: prompt, ...(saved.context === contextKey ? {} : standing)
+        history: history.length ? history : undefined, request: prompt, template, ...(saved.context === contextKey ? {} : standing)
       });
 
       if (agent.kind === 'claude') {
@@ -341,7 +350,7 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
           const assigned = plan?.jobs.length && pool.length ? await this.assignPool(plan.jobs, pool, options) : undefined;
           if (plan && assigned) plan.jobs = assigned.jobs;
           await this.recordPlan(role, agent, prompt, plan, report.reply, run, report.costUsd,
-            { repos: multiple ? repositories : undefined, code: excerpt, lead: next, keepLead, cursor: assigned?.cursor, tokens: leadTokens, usage: report.usage });
+            { repos: multiple ? repositories : undefined, code: excerpt, lead: next, keepLead, cursor: assigned?.cursor, tokens: leadTokens, usage: report.usage, template: suggested?.id });
         } else {
           const result = parseWorkerOutput(stdout);
           await this.memory.add(result.memory, role);
@@ -360,7 +369,7 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
         const plan = parsePlan(answer, workers, repositories);
         const assigned = plan?.jobs.length && pool.length ? await this.assignPool(plan.jobs, pool, options) : undefined;
         if (plan && assigned) plan.jobs = assigned.jobs;
-        await this.recordPlan(role, agent, prompt, plan, answer, run, 0, { repos: multiple ? repositories : undefined, code: fresh.code, cursor: assigned?.cursor });
+        await this.recordPlan(role, agent, prompt, plan, answer, run, 0, { repos: multiple ? repositories : undefined, code: fresh.code, cursor: assigned?.cursor, template: suggested?.id });
       } else await this.write(state => state.entries.push(this.reply(role, agent, answer)), run);
     });
     if (role !== 'Lead' || options.planApproval !== 'auto') return started;
@@ -753,13 +762,24 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
       stablePrompt: stablePromptModes.find(mode => mode === options.stablePrompt) ?? 'off',
       takeoverHandoff: handoffModes.find(mode => mode === options.takeoverHandoff) ?? 'summary',
       memorySelection: memorySelectionModes.find(mode => mode === options.memorySelection) ?? 'recent',
-      memoryChars: memoryCharsOf(options.memoryChars)
+      memoryChars: memoryCharsOf(options.memoryChars),
+      templates: templateModes.find(mode => mode === options.templates) ?? 'off'
     };
   }
 
   /** Whether a failed step stopped with its session kept and may continue it (xdevAi.squad.maxContinues). */
   canContinue(step: RunStep): boolean {
     return canContinue(step, this.options().maxContinues);
+  }
+
+  /**
+   * Saves a delivered run as a plan template, under the name and the `when` the person gave (Save as template).
+   * Refused, with the reason, for a run that is not delivered and checked.
+   */
+  async saveTemplate(runId: unknown, name: unknown, when: unknown): Promise<PlanTemplate> {
+    const record = this.run(runId);
+    if (!record) throw new Error('This run is no longer available.');
+    return this.templates.save(templateFromRun(record, { name, when }));
   }
 
   /** Starts an empty chat session; the current one is kept in the session list. */
@@ -938,7 +958,7 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
   /** @internal */ poolCandidates(directory: { terminals: TerminalProfile[] }, options: SquadOptions, provider?: TerminalProvider): TerminalProfile[] { return poolCandidates(this, directory, options, provider); }
   /** @internal */ poolProfiles(directory: { terminals: TerminalProfile[] }, options: SquadOptions): TerminalProfile[] { return poolProfiles(this, directory, options); }
   /** @internal */ assignPool(jobs: Job[], pool: TerminalProfile[], options: SquadOptions): Promise<{ jobs: Job[]; cursor?: number }> { return assignPool(this, jobs, pool, options); }
-  /** @internal */ recordPlan(role: Role, agent: Agent, prompt: string, plan: ReturnType<typeof parsePlan>, fallback: string, run: ActiveRun, cost?: number, planned?: { repos?: string[]; code?: string; lead?: LeadSession; keepLead?: boolean; cursor?: number; tokens?: number; usage?: TokenCounts }): Promise<void> { return recordPlan(this, role, agent, prompt, plan, fallback, run, cost, planned); }
+  /** @internal */ recordPlan(role: Role, agent: Agent, prompt: string, plan: ReturnType<typeof parsePlan>, fallback: string, run: ActiveRun, cost?: number, planned?: { repos?: string[]; code?: string; lead?: LeadSession; keepLead?: boolean; cursor?: number; tokens?: number; usage?: TokenCounts; template?: string }): Promise<void> { return recordPlan(this, role, agent, prompt, plan, fallback, run, cost, planned); }
   submitPlan(input: unknown, lead?: string): Promise<NonNullable<ReturnType<SquadChat['pendingPlan']>>> { return submitPlan(this, input, lead); }
   approve(id: unknown, signal?: AbortSignal, approverInput?: unknown, repoInput?: unknown, origin?: GateOrigin): Promise<StartedRun> { return approve(this, id, signal, approverInput, repoInput, origin); }
   discard(id: unknown): Promise<void> { return discard(this, id); }

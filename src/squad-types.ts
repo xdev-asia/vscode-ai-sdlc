@@ -71,6 +71,8 @@ export interface Plan {
   repos?: string[];
   /** Every task is independent: approving makes one run per task, each with its own worktree and branch. */
   parallel?: boolean;
+  /** The plan template Lead was given for this request (xdevAi.squad.templates 'suggest'), or an MCP lead named; each run of the plan records it. */
+  template?: string;
 }
 
 export interface RunSession {
@@ -174,8 +176,12 @@ export interface SquadOptions {
   memorySelection: MemorySelection;
   /** The most characters of memory notes one task gets, 500 to 12,000 (xdevAi.squad.memoryChars). */
   memoryChars: number;
+  /** Whether Lead is given the plan template that fits the request (xdevAi.squad.templates); 'suggest' adds input tokens to Lead's turn. */
+  templates: TemplateMode;
 }
 
+export const templateModes = ['off', 'suggest'] as const;
+export type TemplateMode = typeof templateModes[number];
 export const stepCheckModes = ['off', 'report', 'fix'] as const;
 export type StepCheckMode = typeof stepCheckModes[number];
 export const stablePromptModes = ['off', 'prompt', 'prompt+flag'] as const;
@@ -189,7 +195,7 @@ export const defaultSquadOptions: SquadOptions = {
   leadSessionTurns: 0, planApproval: 'manual', approver: 'human', accountPool: 'role', poolAccounts: [], onLimit: 'stop', resumeFeedback: false, maxParallel: 3,
   taskBudgetMaxUsd: 5, maxContinues: 0, stepChecks: 'off', maxFixRounds: 2, stepMaxUsd: 0,
   escalateOnRetry: 'off', escalationMaxEffort: 'high', escalationModels: [], stablePrompt: 'off', takeoverHandoff: 'summary',
-  memorySelection: 'recent', memoryChars: 3_000
+  memorySelection: 'recent', memoryChars: 3_000, templates: 'off'
 };
 
 /** The most continues a step may have, whatever the setting says. */
@@ -285,6 +291,8 @@ export interface StepGate {
 
 export interface RunStep extends Job {
   status: StepStatus;
+  /** The brief the plan gave this step, kept when the brief was edited at start; a plan template takes it, not the edit. */
+  plannedBrief?: string;
   summary?: string;
   files?: string[];
   gate?: StepGate;
@@ -407,6 +415,10 @@ export interface RunRecord {
   title?: string;
   /** The parallel plan this run is one task of; its runs can be combined when they are finished. */
   batch?: string;
+  /** The plan template the plan of this run came from (`Plan.template`). */
+  template?: string;
+  /** The delivery of this run was counted in the template's stats; it is counted once. */
+  templateCounted?: boolean;
   /** The plan this run was made from, and the specs two or more of its tasks name: Squad gives their digests to the steps (spec-digest.ts). */
   planId?: string;
   specs?: { repo: string; path: string }[];
