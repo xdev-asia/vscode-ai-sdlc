@@ -1,7 +1,7 @@
 // Stray files: a worker that edits files is told to remove its temporary files, and a step that ends done with untracked
 // files nobody reported says so in the chat and in the AI review's evidence (`unreported_files`).
 const assert = require('node:assert/strict');
-const { mkdtemp, rm } = require('node:fs/promises');
+const { mkdir, mkdtemp, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { setImmediate: tick } = require('node:timers/promises');
@@ -21,7 +21,7 @@ function memento() {
 const report = (output, extra = {}) => JSON.stringify({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.1, num_turns: 2, structured_output: output, ...extra });
 
 /** `untracked` is the list the stand-in worktree shows; the worker may change it while it runs. */
-async function strayRun(t, { untracked = [], worker, tasks = [{ role: 'Implement', brief: 'Build it' }, { role: 'Review', brief: 'Review it' }] } = {}) {
+async function strayRun(t, { untracked = [], worker, results, options = {}, tasks = [{ role: 'Implement', brief: 'Build it' }, { role: 'Review', brief: 'Review it' }] } = {}) {
   const folder = await mkdtemp(join(tmpdir(), 'xdev-stray-'));
   t.after(() => rm(folder, { recursive: true, force: true }));
   const storage = memento();
@@ -54,7 +54,8 @@ async function strayRun(t, { untracked = [], worker, tasks = [{ role: 'Implement
       async untracked() { return [...files.untracked]; }
     },
     prepare: async () => undefined,
-    options: () => ({})
+    options: () => options,
+    ...(results ? { verifyCommands: () => ['npm test'], check: async () => ({ code: results(), output: 'failure', ms: 1 }) } : {})
   };
   const chat = new SquadChat(storage, accounts, squad, () => {}, host);
   await chat.send('Build a feature');
@@ -65,7 +66,7 @@ async function strayRun(t, { untracked = [], worker, tasks = [{ role: 'Implement
   }
   await (await chat.approve(chat.snapshot().plan.id, undefined, 'ai+human')).finished;
   const runId = chat.snapshot().runs[0].id;
-  return { chat, runId, runs, files, runOnce: async () => (await chat.runStep(runId)).finished, step: (index = 0) => chat.run(runId).steps[index] };
+  return { chat, runId, runs, files, folder, runOnce: async () => (await chat.runStep(runId)).finished, step: (index = 0) => chat.run(runId).steps[index] };
 }
 
 const done = (reported = ['src/x.ts']) => report({ status: 'done', summary: 'Built it', files_changed: reported, tests: '', memory: [] }, { session_id: 's1' });
@@ -104,6 +105,48 @@ test('at most 10 files are named in the chat line', async t => {
   assert.equal((line.text.match(/tmp\d\d\.log/g) ?? []).length, 10);
   assert.match(line.text, /2 more/);
   assert.equal(step().unreported.length, 12);
+});
+
+test('files inside a reported directory count as reported, with or without the slash', async t => {
+  const { folder, runOnce, step } = await strayRun(t, {
+    worker: (request, files) => {
+      files.untracked.push('logs/a.log', 'logs/deep/b.log', 'out/c.txt', 'outer/d.txt');
+      return done(['src/x.ts', 'logs/', 'out']);
+    }
+  });
+  await mkdir(join(folder, 'out'));
+  const entries = await runOnce();
+  assert.deepEqual(step().unreported, ['outer/d.txt'], 'a name that only starts like the folder is not inside it');
+  assert.match(lines(entries)[0].text, /outer\/d\.txt/);
+  assert.doesNotMatch(lines(entries)[0].text, /a\.log|c\.txt/);
+});
+
+test('a file named by an earlier run of the step stays named after a fix round that does not report it', async t => {
+  let checks = 0;
+  const { runOnce, step } = await strayRun(t, {
+    options: { stepChecks: 'fix', maxFixRounds: 2 }, results: () => ++checks === 1 ? 1 : 0,
+    worker: (request, files) => {
+      if (!files.untracked.includes('a.log')) files.untracked.push('a.log');
+      return done();
+    }
+  });
+  const entries = await runOnce();
+  assert.equal(step().fixes, 1, 'a fix round ran');
+  assert.deepEqual(step().unreported, ['a.log'], 'named by round 1, still there and still unreported');
+  assert.equal(lines(entries).length, 2);
+});
+
+test('Worktrees.untracked reads git without the optional lock, keeps untracked files only, and skips linked folders', async () => {
+  const { Worktrees } = require('../dist/squad-worktree.js');
+  const calls = [];
+  const worktrees = new Worktrees('/trees', async (args, cwd) => {
+    calls.push({ args, cwd });
+    return ' M src/x.ts\0?? a.log\0?? node_modules/pkg/i.js\0?? dir/b.log\0A  added.ts\0';
+  });
+  const found = await worktrees.untracked({ path: '/trees/w', linked: ['node_modules'] });
+  assert.deepEqual(found, ['a.log', 'dir/b.log']);
+  assert.deepEqual(calls[0].args, ['--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=all']);
+  assert.equal(calls[0].cwd, '/trees/w');
 });
 
 test('a step that leaves no untracked file says nothing', async t => {

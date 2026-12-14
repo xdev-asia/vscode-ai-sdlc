@@ -178,13 +178,15 @@ export interface StepChecks {
   failed: { command: string; code: number | null }[];
   /** The fix rounds before these checks, since the step was last run from the person's start. */
   rounds: number;
-  /** The checks with their whole output, masked; a fix round gets only the end of it. */
+  /** The checks with the end of their output (up to 4,000 characters), masked; a fix round gets the last 2,000. */
   results: VerifyCheck[];
 }
 
 /** A fix round: the session to resume and the failed checks it gets, clipped. */
 export interface StepFix {
   session: string;
+  /** Which fix round of the step this is, from 1. */
+  round: number;
   failed: { command: string; exit_code: number | null; output_tail: string }[];
 }
 
@@ -267,6 +269,8 @@ export interface RunStep extends Job {
   resumedCostUsd?: number;
   /** The verify commands after the step's last run (xdevAi.squad.stepChecks); cleared when the step runs again. */
   checks?: StepChecks;
+  /** The failures a fix round that stopped (timeout, budget, crash) was working on, and its round: a continue of the step gets them again. */
+  fixPending?: { failed: StepFix['failed']; round: number };
   /** Untracked files the step left in its worktree that its worker did not report and that were not there before it (at most 50). */
   unreported?: string[];
   /** Fix rounds the step had: runs that resumed its session with only the failed checks. They count in `attempts` too. */
@@ -731,6 +735,8 @@ export interface WorkerHost {
   verifyList?(repo?: string): CommandList | Promise<CommandList>;
   /** Runs one quality-gate command through the shell in a folder. */
   check?(cwd: string, command: string, signal: AbortSignal, env?: Readonly<Record<string, string>>): Promise<{ code: number | null; output: string; ms: number }>;
+  /** The project's .env values `check` runs a command in `cwd` with, so the output of a check can be masked before anyone reads it. */
+  checkEnv?(cwd: string): Readonly<Record<string, string>> | undefined;
   /** Adds an approved changelog entry to CHANGELOG.md in a folder. */
   writeChangelog?(folder: string, entry: string): Promise<void>;
   /** Reads a GitHub or GitLab issue from a URL, "owner/repo#12", or "#12" for the workspace's origin. */

@@ -342,7 +342,7 @@ export class Worktrees {
   /** The untracked files git does not ignore, without staging them; the folders linked from the main checkout are left out. */
   async untracked(worktree: Pick<RunWorktree, 'path' | 'linked'>): Promise<string[]> {
     const linked = (worktree.linked ?? []).map(path => path.replace(/\\/g, '/').replace(/\/+$/, ''));
-    return (await this.run(['status', '--porcelain', '-z', '--untracked-files=all'], worktree.path)).split('\0')
+    return (await this.run(['--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=all'], worktree.path)).split('\0')
       .filter(field => field.startsWith('?? ')).map(field => field.slice(3))
       .filter(file => !linked.some(path => file === path || file.startsWith(`${path}/`)));
   }
