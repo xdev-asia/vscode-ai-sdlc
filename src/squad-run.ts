@@ -3,7 +3,8 @@
  * Each function is the body of the SquadChat method of the same name and takes the chat first; the method calls it.
  * Code here reaches other methods through `chat`, so that a method replaced on an instance is the one that runs.
  */
-import { existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { chat as chatApi } from './core';
 import type { Role } from './squad';
@@ -13,7 +14,7 @@ import { checksSetting, leftRunningText, mayRun, notAgreedText, type AgreementSt
 import { sessionFolder } from './squad-storage';
 import { readCodexTranscript, readTranscript, type TranscriptItem } from './squad-transcript';
 import {
-  cannotClose, cmdRefuses, editsFiles, limitReached, parseGateOutput, parseWorkerOutput, sameFolder, shellProblem, shellStuck, summaryLimit, validCommand, withTrailers,
+  cannotClose, cmdRefuses, editsFiles, limitReached, newestSession, parseGateOutput, parseWorkerOutput, sameFolder, shellProblem, shellStuck, summaryLimitFor, validCommand, withTrailers,
   WorkerError, type DroppedCommand, type WorkerCause, type WorkerRequest, type WorkerResult
 } from './squad-worker';
 import { commandTable, testRunnerPrompt } from './xdev-run';
@@ -24,11 +25,11 @@ import type { SquadChat } from './squad-chat';
 import {
   checksStopped, claudeAgent, continuableCauses, formatCost, formatTokens, gateChanges, historyLimit, limitMemoryMs, runName, ServiceFailure, shorten, stepLogLimit, stoppedWork, tokensUsed,
   workerCli, type ActiveRun, type Agent, type AgentKind, type CliAgent, type GateVerdict, type Job, type ResumedSession, type RunRecord, type RunService,
-  type RunSession, type RunStep, type RunTree, type StartedRun, type StepActivity, type StepGate, type StepStatus, type TerminalKnowledge, type Thread,
+  type RunSession, type RunStep, type RunTree, type StartedRun, type StepActivity, type StepChecks, type StepFix, type StepGate, type StepStatus, type TerminalKnowledge, type Thread,
   type WorkerHost, type ServicesConfig
 } from './squad-types';
 import {
-  artifactNote, dataNote, gateEvidence, headlessFor, knowledgeChanged, knowledgeUnchecked, knowledgeWithheld, readOnlyGitNote, roleInstructions, specDigestNote, testRunnerNote, textOnly, withNotices,
+  artifactNote, dataNote, gateEvidenceFor, headlessFor, knowledgeChanged, knowledgeUnchecked, knowledgeWithheld, readOnlyGitNote, roleInstructions, specDigestNote, testRunnerNote, textOnly, withNotices,
   workerInstructions, workerText
 } from './squad-prompts';
 import { releaseDigests, stepDigests } from './squad-digest';
@@ -136,7 +137,10 @@ export function verifyRun(chat: SquadChat, id: unknown): Promise<VerifyCheck[]> 
   const record = chat.run(id);
   if (!record) return Promise.reject(new Error('Unknown run id.'));
   const running = chat.verifying.get(record.id);
-  if (running) return running.work ?? Promise.reject(new Error('The Verify stage of the workflow is running the checks of this run. Wait for it to end.'));
+  if (running) {
+    return running.work ?? Promise.reject(new Error(running.step ? 'A step of this run is working. Run the checks when it ends.'
+      : 'The Verify stage of the workflow is running the checks of this run. Wait for it to end.'));
+  }
   const host = chat.host;
   if (!host?.check) return Promise.reject(new Error('Checks run only in a VS Code window with a workspace folder.'));
   // A run is busy also while no step is marked as working: Lead reviews a step in the worktree, or the next step is being started.
@@ -163,26 +167,7 @@ export function verifyRun(chat: SquadChat, id: unknown): Promise<VerifyCheck[]> 
     const checks: VerifyCheck[] = [];
     try {
       await save(checks, true);
-      for (const target of plan) {
-        if (controller.signal.aborted) break;
-        // One read for the checks of this repository: what runs is the list whose agreement was looked at.
-        const list = target.commands.length ? await chat.checksFor(target.repo, target.commands, record.id) : { commands: [] };
-        if (list.failed) {
-          checks.push(list.failed);
-          continue;
-        }
-        const service = list.commands.length ? await chat.serviceForChecks(record.id, target.repo, target.cwd, controller.signal) : undefined;
-        try {
-          if (service?.failed) checks.push(service.failed);
-          for (const command of service?.failed ? [] : list.commands) {
-            if (controller.signal.aborted) break;
-            const result = await host.check!(target.cwd, command, controller.signal, service?.env);
-            checks.push({ repo: target.repo, command, ok: result.code === 0, code: result.code, ms: result.ms, output: maskValues(result.output, service?.env) });
-          }
-        } finally {
-          await service?.release();
-        }
-      }
+      await runChecks(chat, record.id, plan, controller.signal, checks);
     } finally {
       // Steps of the run wait for this, so it ends also when the result cannot be saved.
       await save(checks, false).finally(() => {
@@ -197,6 +182,190 @@ export function verifyRun(chat: SquadChat, id: unknown): Promise<VerifyCheck[]> 
   work.catch(() => undefined);
   chat.verifying.set(record.id, { controller, work });
   return work;
+}
+
+/**
+ * Runs the verify commands of `plan` (one entry per worktree) and pushes each result to `checks` as it ends, so a caller
+ * keeps what ran when a later command throws. One code path for Run Checks and a step's checks: the agreement to the
+ * list (`checksFor`), the service for the checks, the masked output, and the stop on `signal`. `quiet` says nothing in
+ * the chat about a list that is not agreed to: the caller says it.
+ */
+export async function runChecks(
+  chat: SquadChat, id: string, plan: readonly { repo: string; cwd: string; commands: readonly string[] }[], signal: AbortSignal, checks: VerifyCheck[] = [], quiet = false
+): Promise<VerifyCheck[]> {
+  const host = chat.host!;
+  for (const target of plan) {
+    if (signal.aborted) break;
+    // One read for the checks of this repository: what runs is the list whose agreement was looked at.
+    const list = target.commands.length ? await chat.checksFor(target.repo, target.commands, quiet ? undefined : id) : { commands: [] };
+    if (list.failed) {
+      checks.push(list.failed);
+      continue;
+    }
+    const service = list.commands.length ? await chat.serviceForChecks(id, target.repo, target.cwd, signal) : undefined;
+    try {
+      if (service?.failed) checks.push(service.failed);
+      // The command ran with the project's .env values and the service's variables: neither may reach the output shown.
+      const masked = { ...host.checkEnv?.(target.cwd), ...service?.env };
+      for (const command of service?.failed ? [] : list.commands) {
+        if (signal.aborted) break;
+        const result = await host.check!(target.cwd, command, signal, service?.env);
+        checks.push({ repo: target.repo, command, ok: result.code === 0, code: result.code, ms: result.ms, output: maskValues(result.output, masked) });
+      }
+    } finally {
+      await service?.release();
+    }
+  }
+  return checks;
+}
+
+const isFolder = (path: string): boolean => {
+  try { return statSync(path).isDirectory(); } catch { return false; }
+};
+
+/** What the step keeps of each check's output. */
+export const checkTailLimit = 4_000;
+/** What a fix round gets of each failed check: the end of its output, where a test runner prints the failures. */
+export const fixTailLimit = 2_000;
+/** The most failed checks one fix round gets. */
+export const fixChecksLimit = 4;
+const fixNote = 'These checks failed after your change. Fix the cause in this worktree. Do not weaken or delete a test to make it pass unless the task says so. Report as before.';
+const noVerifyLine = 'No verify command is set, so the step is not checked before review.';
+
+/**
+ * Runs the verify commands in the worktree of a step that ended done (xdevAi.squad.stepChecks), keeps the result on the
+ * step and not on the run (`record.verify` keeps its meaning), and returns it. Undefined when nothing ran: the setting
+ * is off, the step is not an Implement or Tests step of Claude Code, the host has no `check`, or no command is set (said
+ * once per run). The run is held as checking meanwhile, so no step of it starts. A check that could not run (not agreed,
+ * a service that did not start, stopped) is said once and is not a failure the worker could fix. A stop ends with the
+ * stop's error and keeps nothing.
+ */
+export async function checkStep(chat: SquadChat, id: string, index: number, run: ActiveRun, rounds = 0): Promise<StepChecks | undefined> {
+  if (chat.options().stepChecks === 'off') return undefined;
+  const record = chat.run(id);
+  const step = record?.steps[index];
+  const host = chat.host;
+  if (!record || !step || step.status !== 'done' || !editsFiles(step.role, 'work') || workerCli(step) !== 'claude' || !host?.check) return undefined;
+  const tree = chat.treeFor(record, step);
+  if (!tree || !existsSync(tree.path)) return undefined;
+  const commands = [...(host.verifyCommands?.(tree.target === '.' ? undefined : tree.target) ?? [])];
+  if (!commands.length) {
+    await chat.updateRun(id, (_saved, state) => {
+      if (!state.entries.some(entry => entry.run === id && entry.text === noVerifyLine)) state.entries.push({ author: 'Squad', run: id, text: noVerifyLine });
+    }, run);
+    return undefined;
+  }
+  if (chat.verifying.has(id)) throw new Error('The checks of this run are running. Run the step\'s checks when they end.');
+  const status = run.status;
+  run.status = `Checking ${step.role}…`;
+  chat.verifying.set(id, { controller: run.controller, step: true });
+  chat.changed();
+  let results: VerifyCheck[];
+  try {
+    results = await runChecks(chat, id, [{ repo: tree.target, cwd: tree.path, commands }], run.signal, [], true);
+  } finally {
+    chat.verifying.delete(id);
+    run.status = status;
+    chat.changed();
+  }
+  // Stopped checks decided nothing, so nothing of them is kept.
+  run.signal.throwIfAborted();
+  const checks: StepChecks = {
+    time: Date.now(), ok: results.length > 0 && results.every(check => check.ok),
+    commands: results.map(({ command, code, ms }) => ({ command, code, ms })),
+    failed: results.filter(check => !check.ok).map(({ command, code }) => ({ command, code })),
+    rounds,
+    // The run state is posted to the webview: only the end of each output stays on the step.
+    results: results.map(check => ({ ...check, output: outputTail(check.output, checkTailLimit) }))
+  };
+  const notRun = results.filter(check => !check.ok && check.code === null);
+  await chat.updateRun(id, (saved, state) => {
+    saved.steps[index].checks = checks;
+    if (notRun.length) {
+      state.entries.push({
+        author: 'Squad', run: id,
+        text: `The checks did not run: ${notRun.map(check => `${check.command}: ${shorten(check.output, 300)}`).join(' ')} They are not sent to ${step.role}, which could not fix them.`
+      });
+    }
+  }, run);
+  return checks;
+}
+
+/** The failed checks a worker could fix: they ran and did not pass. */
+function fixable(checks: StepChecks): VerifyCheck[] {
+  return checks.results.filter(check => !check.ok && check.code !== null);
+}
+
+/** An output without what changes from run to run: durations such as `123ms`, `1.2s`, `duration_ms 41.5`. */
+export function withoutTimings(output: string): string {
+  return output
+    .replace(/\b(duration_ms|time|elapsed)(\s*[:=]?\s*)\d+(?:\.\d+)?/gi, '$1$2#')
+    .replace(/\d+(?:\.\d+)?\s?(?:ms|milliseconds?|secs?|seconds?|s|min|minutes?)\b/gi, '#');
+}
+
+/** What one round of failures is, to tell a round that changed nothing: the commands, their exit codes, and their output without timings. */
+function failureHash(failed: readonly VerifyCheck[]): string {
+  return createHash('sha256').update(JSON.stringify(failed.map(check => [check.repo, check.command, check.code, withoutTimings(check.output)]))).digest('hex');
+}
+
+/** The budget of one run of a step: its task's own, else the role's setting; 0 is no cap. */
+function stepBudget(chat: SquadChat, record: RunRecord, step: RunStep): number {
+  if (step.budgetUsd !== undefined) return step.budgetUsd;
+  return chat.host?.settings(step.role, chat.treeFor(record, step)?.target ?? '.').budgetUsd ?? 0;
+}
+
+/** Why another run of a step would pass xdevAi.squad.stepMaxUsd, or undefined when it would not or there is no cap. */
+function overStepCap(chat: SquadChat, record: RunRecord, step: RunStep): string | undefined {
+  const cap = chat.options().stepMaxUsd;
+  if (!(cap > 0)) return undefined;
+  const spent = step.costUsd ?? 0;
+  const budget = stepBudget(chat, record, step);
+  // A run with no budget has no known most, so it could pass any cap.
+  if (budget > 0 && spent + budget <= cap) return undefined;
+  const usd = (value: number) => `$${value.toFixed(2)}`;
+  const run = budget > 0 ? `one more run with its budget of ${usd(budget)} could pass` : 'a run with no budget (xdevAi.squad.workerBudgetUsd is 0) could pass';
+  return `${step.role} has cost ${usd(spent)} so far, and ${run} xdevAi.squad.stepMaxUsd (${usd(cap)}).`;
+}
+
+/**
+ * After checks that failed: the fix round to run, or undefined when the step waits for the person with a 'changes' gate
+ * by "Checks" and one chat line that says why. A fix round needs 'fix' mode, an approver other than "human", a step that
+ * merges nothing, a round left of xdevAi.squad.maxFixRounds, failures other than the last round's, the session the run
+ * just recorded (`since`: how many sessions the run had before it), and room under xdevAi.squad.stepMaxUsd.
+ */
+async function nextFix(chat: SquadChat, id: string, index: number, run: ActiveRun, checks: StepChecks, state: { rounds: number; hash?: string; since: number }): Promise<{ fix: StepFix; hash: string } | undefined> {
+  const record = chat.run(id)!;
+  const step = record.steps[index];
+  const options = chat.options();
+  const failed = fixable(checks);
+  const hash = failureHash(failed);
+  const named = failed.map(check => `${check.command}, exit ${check.code}`).join('; ');
+  const session = record.sessions.slice(state.since).reverse().find(item => item.step === index && item.profileId === step.accountId)?.sessionId;
+  const budget = stepBudget(chat, record, step);
+  // With the approver "human" the person waits after every step, so 'fix' reports as 'report' does.
+  const why = options.stepChecks !== 'fix' || (record.approver ?? 'human') === 'human' || step.resolves ? ''
+    : state.rounds >= options.maxFixRounds ? ` ${step.role} had ${state.rounds} fix round${state.rounds === 1 ? '' : 's'}, the most xdevAi.squad.maxFixRounds (${options.maxFixRounds}) allows.`
+      : state.hash === hash ? ` The last fix round left the same failures, so no other round runs.`
+        : !session ? ` ${step.role}'s run left no session to resume, so its failures are reported instead of sent back to it.`
+          : overStepCap(chat, record, step) ? ` ${overStepCap(chat, record, step)} No fix round runs.` : undefined;
+  if (why === undefined) {
+    const round = state.rounds + 1;
+    const spend = budget > 0 ? ` With fix rounds the step may spend up to ${1 + options.maxFixRounds} × $${budget.toFixed(2)} (1 + xdevAi.squad.maxFixRounds runs).` : '';
+    await chat.updateRun(id, (_saved, entries) => {
+      entries.entries.push({ author: 'Squad', run: id, text: `${step.role}: checks failed (${named}). It fixes them in its session, fix round ${round} of ${options.maxFixRounds}; the AI review waits.${spend}` });
+    }, run);
+    return {
+      hash,
+      fix: { session: session!, round, failed: failed.slice(0, fixChecksLimit).map(check => ({ command: check.command, exit_code: check.code, output_tail: outputTail(check.output, fixTailLimit) })) }
+    };
+  }
+  const after = state.rounds ? ` after ${state.rounds} fix round${state.rounds === 1 ? '' : 's'}` : '';
+  const gate: StepGate = { verdict: 'changes', reason: `Checks failed: ${named}${after}.`, by: 'Checks' };
+  await chat.updateRun(id, (saved, entries) => {
+    saved.steps[index].gate = gate;
+    entries.entries.push({ author: 'Squad', run: id, text: `${step.role}: checks failed (${named})${after}. The AI review was skipped.${why}` });
+  }, run);
+  return undefined;
 }
 
 /**
@@ -241,7 +410,7 @@ export function stepContext(chat: SquadChat, record: RunRecord, index: number) {
   const memory = chat.memory.context();
   return {
     previous: done.map(step => ({
-      role: step.role, status: 'done', summary: shorten(step.summary ?? '', 1_000), files: step.files?.length ? step.files : undefined,
+      role: step.role, status: 'done', summary: shorten(step.summary ?? '', 2_000), files: step.files?.length ? step.files : undefined,
       ...((record.trees?.length ?? 0) > 1 && step.repo ? { repository: step.repo } : {})
     })),
     implementation: done.find(step => step.role === 'Implement' && step.kind !== 'claude')?.summary,
@@ -588,14 +757,30 @@ export async function runStep(chat: SquadChat, id: unknown, briefInput?: unknown
       // Start over: no session, no stop, and the continues count from 0 again.
       delete saved.steps[index].stoppedBy;
       delete saved.steps[index].continued;
+      delete saved.steps[index].fixPending;
       if (saved.steps[index].resume) saved.steps[index].resume = undefined;
     }
     state.entries.push({ author: 'You', to: step.role, run: record.id, text: answer ?? brief });
   }, async run => {
-    let current = { index, brief, agent };
+    let current: { index: number; brief: string; agent: Agent; fix?: StepFix } = { index, brief, agent };
+    /** The fix rounds of the current step in this loop, and what the last round's failures were. */
+    // A step that stopped in a fix round and is continued goes on with the rounds it had.
+    let fixing: { rounds: number; hash?: string } = { rounds: !fresh && step.stoppedBy && step.resume && step.fixPending ? step.fixPending.round : 0 };
     for (;;) {
-      const status = await chat.executeStep(record.id, current.index, current.brief, current.agent, run);
+      const since = chat.run(record.id)?.sessions.length ?? 0;
+      const status = await chat.executeStep(record.id, current.index, current.brief, current.agent, run, current.fix);
       if (status !== 'done') break;
+      // The verify commands before any review (xdevAi.squad.stepChecks); failures skip the paid review.
+      const checks = await chat.checkStep(record.id, current.index, run, fixing.rounds);
+      if (checks && checks.failed.some(item => item.code !== null)) {
+        const next = await nextFix(chat, record.id, current.index, run, checks, { ...fixing, since });
+        if (!next) break;
+        fixing = { rounds: fixing.rounds + 1, hash: next.hash };
+        // The account may have changed in the round (a usage limit): the next round runs under the one that has the session.
+        const moved = chat.run(record.id)?.steps[current.index];
+        current = { ...current, fix: next.fix, agent: moved ? chat.verify(moved, await chat.directory()) : current.agent };
+        continue;
+      }
       const approver = chat.run(record.id)?.approver ?? 'human';
       if (approver === 'human') break;
       const verdict = await chat.gateStep(record.id, current.index, run);
@@ -609,25 +794,44 @@ export async function runStep(chat: SquadChat, id: unknown, briefInput?: unknown
       run.status = `${nextStep.role} is ${nextAgent.kind === 'claude' ? 'working' : 'responding'} (approved by AI)…`;
       chat.changed();
       current = { index: next, brief: nextStep.brief, agent: nextAgent };
+      fixing = { rounds: 0 };
     }
     await chat.afterStep(record.id, run);
   }, record.id);
 }
 
-export async function executeStep(chat: SquadChat, id: string, index: number, brief: string, agent: Agent, run: ActiveRun): Promise<StepStatus> {
+/**
+ * `fix`: a fix round after failed checks (xdevAi.squad.stepChecks 'fix'). The run resumes `fix.session` with only the
+ * failures; the brief stays, and the round counts in `attempts` and `fixes`.
+ */
+export async function executeStep(chat: SquadChat, id: string, index: number, brief: string, agent: Agent, run: ActiveRun, fix?: StepFix): Promise<StepStatus> {
   run.claims.add(id);
   const record = chat.run(id)!;
   const step = record.steps[index];
   const started = Date.now();
-  const { maxContinues } = chat.options();
+  const { maxContinues, stepChecks } = chat.options();
   /** Why the step's last run stopped, when this run continues its session; undefined for a run with the full task. */
-  const stop = agent.kind === 'claude' && step.stoppedBy && step.resume && !step.resolves ? step.stoppedBy : undefined;
+  const stop = !fix && agent.kind === 'claude' && step.stoppedBy && step.resume && !step.resolves ? step.stoppedBy : undefined;
   const continuing = stop && (step.continued ?? 0) < maxContinues ? stop.cause : undefined;
   /** The session this run resumes, when it resumes one. */
-  const resumeId = stop && !continuing ? undefined : step.resume;
+  const resumeId = fix ? fix.session : stop && !continuing ? undefined : step.resume;
+  const capped = continuing ? overStepCap(chat, record, step) : undefined;
+  if (capped) {
+    // xdevAi.squad.stepMaxUsd: no continue starts that could pass it; the step stays as it stopped.
+    await chat.updateRun(id, (_saved, state) => {
+      state.entries.push({ author: 'Squad', run: id, text: `${capped} So it does not continue. Raise the setting to continue it, or use Start over.` });
+    }, run);
+    return step.status;
+  }
   await chat.updateRun(id, (saved, state) => {
     const current = saved.steps[index];
-    Object.assign(current, { brief, status: 'running', gate: undefined, attempts: (current.attempts ?? 0) + 1 });
+    // A fix round keeps the brief: the failures are what it gets.
+    Object.assign(current, { ...(fix ? {} : { brief }), status: 'running', gate: undefined, checks: undefined, attempts: (current.attempts ?? 0) + 1 });
+    if (fix) {
+      current.fixes = (current.fixes ?? 0) + 1;
+      // Kept until the step ends done: a stop in this round is continued with these failures.
+      current.fixPending = { failed: fix.failed, round: fix.round };
+    } else if (!continuing) delete current.fixPending;
     if (continuing) current.continued = (current.continued ?? 0) + 1;
     else if (stop) {
       // The bound is reached: the run starts over, and the person reads why.
@@ -703,9 +907,12 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
       const graph = await chat.host!.codegraphRoot?.(tree.target).catch(() => undefined);
       const shared = await chat.artifacts?.context().catch(() => []) ?? [];
       // A digest of each long spec that two tasks of the plan name, from this worktree as it is now; none for a step that continues its session.
-      const digests = await stepDigests(chat, record, tree, brief, !!step.resume).catch(() => []);
+      const digests = await stepDigests(chat, record, tree, brief, !!step.resume || !!fix).catch(() => []);
       /** The account doing the step; another one takes over when this one has no usage left. */
       let worker = agent;
+      // The untracked files before the worker runs: only what it adds is its own. Files already named by an earlier run of this step stay named.
+      const untrackedBefore = editsFiles(step.role, 'work') && chat.host!.worktrees.untracked
+        ? await chat.host!.worktrees.untracked(tree).catch(() => undefined) : undefined;
       let model = step.model;
       /** The account the step was taken over from. */
       let stopped: string | undefined;
@@ -738,6 +945,7 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
           ? { note: 'Already set for your commands from the project\'s .env files. Do not look for, read, or print .env files.', names: Object.keys(own.env).slice(0, 100) }
           : undefined;
         const takenOver = !stopped ? undefined
+          : fix ? 'Another worker was fixing the failed checks of this task ("checks_failed") under an account that then had no usage left, and stopped. What it changed so far may be in your working directory: look at the uncommitted changes first, keep what is right, and fix the failures.'
           : step.role === 'Review' ? 'Another worker started this review under an account that then had no usage left, and stopped without a report. Do the review from the start.'
             : 'Another worker started this task under an account that then had no usage left, and stopped. What it changed so far may be in your working directory: look at the uncommitted changes first, keep what is right, and finish the task.';
         const request: WorkerRequest = {
@@ -745,6 +953,8 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
           prompt: JSON.stringify({
             request: record.request, task: brief, repository: target, other_repositories: others.length ? others : undefined,
             taken_over: takenOver,
+            // A takeover has no session to resume, so it gets the failures, with the brief as its context.
+            checks_failed: fix && stopped ? fix.failed : undefined, note: fix && stopped ? fixNote : undefined,
             // The step was blocked on a question; this is the answer.
             your_question: step.answer ? step.question : undefined, answer: step.answer, merge: mergeNote || undefined,
             allowed_commands: commands, test_runner: testRunner,
@@ -770,12 +980,15 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
             try {
               stdout = await chat.work({
                 ...request, resume: resumeId,
-                prompt: JSON.stringify({
+                // A fix round gets only the failed checks, the note, and the commands it may run.
+                prompt: JSON.stringify(fix ? { checks_failed: fix.failed, note: fixNote, allowed_commands: commands } : {
                   ...(continuing
                     ? { task: brief, note: `Your previous run stopped (${continuing}). Continue your earlier session in this worktree and finish the task.` }
                     : step.answer
                       ? { answer: step.answer, note: 'This answers the question you reported as "blocked". Continue your earlier session in this worktree and finish the task.' }
                       : { task: brief, note: 'Continue your earlier session in this worktree.' }),
+                  // A fix round that stopped: its failures are still what the step has to fix.
+                  checks_failed: continuing ? step.fixPending?.failed : undefined,
                   merge: mergeNote || undefined,
                   allowed_commands: commands, test_runner: testRunner, environment_variables: environment,
                   changed_files: changed.length ? changed : undefined
@@ -787,8 +1000,9 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
               // The shell was probed until the step was refused; a start without the session would only probe again.
               if (shellStuck(error)) throw error;
               // A run that stopped (time, budget, turns, a usage limit) is reported as such. Only a session that is gone,
-              // an exit or an error with no session of its own, starts again without it.
-              if (!sessionGone(error)) throw error;
+              // an exit or an error with no session of its own, starts again without it. A fix round never does: without
+              // the session the failures mean nothing to a new worker.
+              if (fix || !sessionGone(error)) throw error;
               resumed = false;
               resumeFailure = undefined;
               request.onActivity = chat.track(run, step.role, worker.name);
@@ -799,7 +1013,7 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
           problems += run.live?.denied ?? 0;
           ranCommands += run.live?.commands ?? 0;
           crashed += run.live?.shellCrashed ?? 0;
-          result = parseWorkerOutput(stdout);
+          result = parseWorkerOutput(stdout, step.role);
           // A worker finished: a failure from here on is not a worker's, and an earlier one is not this step's end.
           attempt = undefined;
           break;
@@ -841,6 +1055,23 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
         }
       }
       run.live = undefined;
+      // Read before anything stages the worktree: untracked files that nobody reported and that were not there before the step.
+      let unreported: string[] | undefined;
+      if (untrackedBefore && result.status === 'done') {
+        const now = await chat.host!.worktrees.untracked!(tree).catch(() => undefined);
+        if (now) {
+          const plain = (file: string) => file.replace(/\\/g, '/').replace(/^\.\//, '');
+          const reportedNames = result.filesChanged.map(plain);
+          // A reported folder (a trailing slash, or one that exists as a folder) holds the files inside it.
+          const folders = reportedNames.map(name => name.replace(/\/+$/, '')).filter(name => name && (reportedNames.includes(`${name}/`) || isFolder(join(tree.path, name))));
+          const inReported = (file: string) => reportedNames.includes(file) || folders.some(folder => file.startsWith(`${folder}/`));
+          const before = new Set(untrackedBefore.map(plain));
+          // Named by an earlier run of this step, and still there: named again.
+          const earlier = new Set((step.unreported ?? []).map(plain));
+          const stray = now.map(plain).filter(file => !inReported(file) && (!before.has(file) || earlier.has(file)));
+          if (stray.length) unreported = stray.slice(0, 50);
+        }
+      }
       let resolved: string[] | undefined;
       let whole = false;
       if (merging) {
@@ -855,17 +1086,21 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
           const trouble = await undoMerge();
           result = remaining ? {
             ...result, status: 'blocked', question: undefined,
-            summary: shorten(`Conflict markers remain in ${remaining.slice(0, 10).join(', ')}${trouble ? '.' : ', so the merge was undone.'}${trouble} ${result.summary}`, summaryLimit)
-          } : { ...result, summary: shorten(`${result.summary}${trouble || ' The merge was undone until the step continues.'}`, summaryLimit) };
+            summary: shorten(`Conflict markers remain in ${remaining.slice(0, 10).join(', ')}${trouble ? '.' : ', so the merge was undone.'}${trouble} ${result.summary}`, summaryLimitFor(step.role))
+          } : { ...result, summary: shorten(`${result.summary}${trouble || ' The merge was undone until the step continues.'}`, summaryLimitFor(step.role)) };
         }
       }
-      if (notices.length) result = { ...result, summary: withNotices(result.summary, notices) };
+      if (notices.length) result = { ...result, summary: withNotices(result.summary, notices, summaryLimitFor(step.role)) };
       await chat.memory.add(result.memory, step.role);
       // Saved under the account that wrote them, so every other account can read them later.
       const documents = result.artifacts.length ? await chat.artifacts?.saveAll(result.artifacts, worker.name, id).catch(() => []) ?? [] : [];
       // The worker's own status stays; the line says what its report could not rest on.
       const told = [workerText(result), shellProblem(crashed, ranCommands)].filter(Boolean).join('\n');
       const reported = documents.length ? `${told}\nArtifacts: ${documents.map(item => item.name).join(', ')}` : told;
+      // The session a fix round resumes: the one the run named, else, as for a stopped run, the newest transcript of this
+      // worktree under the account since the step started. Looked for only when a fix round could follow.
+      const sessionId = result.sessionId ?? (stepChecks === 'fix' && result.status === 'done' && editsFiles(step.role, 'work') && worker.profile.provider === 'claude'
+        ? await newestSession(worker.profile.configDir, tree.path, started).catch(() => undefined) : undefined);
       await chat.updateRun(id, (saved, state) => {
         saved.costUsd += result.costUsd;
         // A resumed session reports its total again; only what this run added counts.
@@ -874,9 +1109,9 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
         if (tokens) saved.tokens = (saved.tokens ?? 0) + tokens;
         // Only the attempt that finished the step reaches here, so the counts are its own and the account is the one that finished it.
         addRunUsage(saved, worker.id, result.usage);
-        if (result.sessionId) {
+        if (sessionId) {
           saved.sessions.push({
-            role: step.role, profileId: worker.id, profile: worker.name, sessionId: result.sessionId, repo: tree.target, step: index,
+            role: step.role, profileId: worker.id, profile: worker.name, sessionId, repo: tree.target, step: index,
             ...(result.tokens ? { tokens: result.tokens } : {}), ...(given.folder ? { knowledge: given.folder } : {})
           });
         }
@@ -884,6 +1119,7 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
         if (current.resume && result.sessionId) current.resume = result.sessionId;
         // The stopped run is finished now; the session stays for an answer or a later continue.
         delete current.stoppedBy;
+        if (result.status === 'done') delete current.fixPending;
         Object.assign(current, {
           question: result.question, answer: undefined,
           status: result.status, summary: result.summary, files: result.filesChanged, ms: elapsed(current),
@@ -895,6 +1131,14 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
           ...(result.usage ? { usage: addCounts(current.usage, result.usage) } : {})
         });
         state.entries.push({ ...chat.reply(step.role, worker, reported, result.costUsd, tokens), run: id });
+        current.unreported = unreported;
+        if (unreported) {
+          const more = unreported.length > 10 ? ` and ${unreported.length - 10} more` : '';
+          state.entries.push({
+            author: 'Squad', run: id,
+            text: `${step.role} left ${unreported.length} untracked ${unreported.length === 1 ? 'file' : 'files'} in the worktree that are not in the worker's report: ${unreported.slice(0, 10).join(', ')}${more}. They are committed with the step unless removed.`
+          });
+        }
         if (resolved) {
           chat.recordResolved(saved, state, index, resolved, whole);
           state.entries.push({ author: 'Squad', run: id, text: `Merged “${saved.combined?.find(part => part.run === step.resolves)?.title ?? 'the run'}”: ${step.role} resolved the conflicts in ${resolved.slice(0, 5).join(', ')}. Review the result with Changes.` });
@@ -1068,7 +1312,10 @@ export async function gateStep(chat: SquadChat, id: string, index: number, run: 
   try {
     // The reviewer judges what the extension measured in the worktree, not only what the worker says it did.
     const changes = tree ? gateChanges(await chat.host!.worktrees.changes(tree)) : undefined;
-    const evidence = { request: record.request, step: { role: step.role, brief: step.brief, summary: step.summary, files: step.files }, changes };
+    // The verify commands the extension ran after the step (xdevAi.squad.stepChecks), when they ran: their exit codes only.
+    const checks = step.checks && { ok: step.checks.ok, commands: step.checks.commands.map(({ command, code }) => ({ command, code })) };
+    const evidence = { request: record.request, step: { role: step.role, brief: step.brief, summary: step.summary, files: step.files }, changes, ...(checks ? { checks } : {}), ...(step.unreported?.length ? { unreported_files: step.unreported } : {}) };
+    const evidenceText = gateEvidenceFor({ checks: !!checks, unreported: !!step.unreported?.length });
     if (reviewer.kind === 'claude') {
       // Lead's settings, with the model and effort set for the review (xdevAi.squad.gateModel, gateEffort).
       const lead = chat.host!.settings('Lead');
@@ -1076,7 +1323,7 @@ export async function gateStep(chat: SquadChat, id: string, index: number, run: 
       const stdout = await chat.work({
         executable: await chat.host!.executable(reviewer.profile.provider), profile: reviewer.profile, cwd: tree?.path ?? chat.host!.folder()!, role: 'Lead', mode: 'gate',
         prompt: JSON.stringify(evidence),
-        system: `You review one step of an xDev Squad run. ${gateEvidence} ${!tree ? '' : readOnlyGitNote(reviewer.profile)
+        system: `You review one step of an xDev Squad run. ${evidenceText} ${!tree ? '' : readOnlyGitNote(reviewer.profile)
           ? `When "changes" is marked truncated, read the changed files themselves as well.${readOnlyGitNote(reviewer.profile)} `
           : 'Inspect the uncommitted changes yourself with git diff as well, always when "changes" is marked truncated. '}Do not edit files. ${criteria}`,
         settings: leadSettings,
@@ -1098,7 +1345,7 @@ export async function gateStep(chat: SquadChat, id: string, index: number, run: 
       gate = { verdict: 'changes', reason: 'The changes are too large for a text-only reviewer to see in full. Review the step yourself.', by: reviewer.name };
     } else {
       const answer = await chatApi(reviewer.account, [
-        { role: 'system', content: `You review one step of an xDev Squad run. ${textOnly} ${gateEvidence} ${criteria} Return only a JSON object {"verdict": "pass" | "changes", "reason": string}.` },
+        { role: 'system', content: `You review one step of an xDev Squad run. ${textOnly} ${evidenceText} ${criteria} Return only a JSON object {"verdict": "pass" | "changes", "reason": string}.` },
         { role: 'user', content: JSON.stringify(evidence) }
       ], { signal: run.signal });
       gate = { ...readGate(answer), by: reviewer.name };
@@ -1522,7 +1769,7 @@ function readGate(answer: string): { verdict: GateVerdict; reason: string } {
   try {
     const value = JSON.parse(/^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(text)?.[1] ?? text) as { verdict?: unknown; reason?: unknown };
     if ((value.verdict === 'pass' || value.verdict === 'changes') && typeof value.reason === 'string') {
-      return { verdict: value.verdict, reason: value.reason.trim().slice(0, 1_000) };
+      return { verdict: value.verdict, reason: value.reason.trim().slice(0, 4_000) };
     }
   } catch {
     // Treated as a request for changes below.

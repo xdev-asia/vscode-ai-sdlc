@@ -12,6 +12,7 @@ import { runCheckState } from './run-check';
 import { artifactNameLimit, type SquadArtifact } from './squad-artifacts';
 import { sumCounts, withRate } from './squad-tokens';
 import { workerCli, type LiveActivity, type DeliveryPlan, type RunRecord, type RunStep, type SquadChatEntry, type SquadLeftover, type SquadStorage } from './squad-chat';
+import { checksLine } from './squad-types';
 import type { DroppedCommand } from './squad-worker';
 
 /** The context of the Squad tools: the MCP context with the views and helpers that every Squad group uses. */
@@ -34,6 +35,14 @@ ${item.entry}`, item);
     // A failed step that stopped with its session kept: xdev_squad_run_step continues it, or starts over with fresh true.
     ...(step.status === 'failed' ? { canContinue: squad.canContinue(step), ...(step.stoppedBy ? { cause: step.stoppedBy.cause } : {}) } : {}),
     ...(step.continued ? { continued: step.continued } : {}),
+    // The verify commands the extension ran after the step (xdevAi.squad.stepChecks), and the fix rounds it had.
+    ...(step.checks ? {
+      checks: {
+        line: checksLine(step.checks), ok: step.checks.ok, rounds: step.checks.rounds, time: step.checks.time,
+        commands: step.checks.commands.map(({ command, code }) => ({ command, code }))
+      }
+    } : {}),
+    ...(step.fixes ? { fixes: step.fixes } : {}),
     ...(brief ? {} : {
       brief: clip(step.brief, 1_000), summary: step.summary === undefined ? undefined : clip(step.summary, 4_000),
       question: step.status === 'blocked' ? step.question : undefined,

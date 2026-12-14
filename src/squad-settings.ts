@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import * as vscode from 'vscode';
 import type { Role } from './squad';
 import { approvalSettings, continueLimit, limitActions, poolModes, type SquadOptions } from './squad-chat';
+import { fixRoundLimit, stepCheckModes } from './squad-types';
 import { allEnvFiles, envFilesFor, loadEnv } from './squad-env';
 import { readMcpGrants, readProjectMcp, workerMcp, type McpGrant } from './squad-mcp';
 import { labelRoots, resolveRepository, type LabeledRoot } from './squad-codegraph';
@@ -52,6 +53,22 @@ export function maxContinues(): number {
   return Number.isFinite(count) ? Math.min(Math.max(count, 0), continueLimit) : 2;
 }
 
+/**
+ * xdevAi.squad.stepChecks, maxFixRounds and stepMaxUsd: the checks after a step, its fix rounds (1 to 5, 2 unless set),
+ * and the most a step may spend before a fix round or a continue starts (0, no cap, unless set). Application settings:
+ * they spend money, so a project's settings cannot turn them on.
+ */
+export function stepCheckOptions(): Pick<SquadOptions, 'stepChecks' | 'maxFixRounds' | 'stepMaxUsd'> {
+  const mode = squadSetting<string>('stepChecks', 'off');
+  const rounds = Math.floor(Number(squadSetting<number>('maxFixRounds', 2)));
+  const cap = Number(squadSetting<number>('stepMaxUsd', 0));
+  return {
+    stepChecks: stepCheckModes.find(candidate => candidate === mode) ?? 'off',
+    maxFixRounds: Number.isFinite(rounds) ? Math.min(Math.max(rounds, 1), fixRoundLimit) : 2,
+    stepMaxUsd: Number.isFinite(cap) ? Math.max(cap, 0) : 0
+  };
+}
+
 /** `xdevAi.squad.planApproval` and `xdevAi.squad.approver`; unset or unknown values leave every decision to the user. */
 export function approval(): Pick<SquadOptions, 'planApproval' | 'approver'> {
   const config = vscode.workspace.getConfiguration('xdevAi.squad');
@@ -70,7 +87,8 @@ export function squadOptions(): SquadOptions {
     resumeFeedback: squadSetting('resumeFeedback', true),
     maxParallel: Number(squadSetting<number>('maxParallelRuns', 3)),
     taskBudgetMaxUsd: taskBudgetMaxUsd(),
-    maxContinues: maxContinues()
+    maxContinues: maxContinues(),
+    ...stepCheckOptions()
   };
 }
 

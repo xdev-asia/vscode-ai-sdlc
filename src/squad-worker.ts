@@ -219,6 +219,8 @@ export interface WorkerRequest {
 export type Spawn = (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
 
 export const summaryLimit = 2_000;
+/** A Review step's findings are the point of the step, so its summary keeps more than the others'. */
+export const summaryLimitFor = (role?: Role): number => role === 'Review' ? 6_000 : summaryLimit;
 export const memoryNoteLimit = 300;
 const outputLimit = 4_000_000;
 /** How long a stopped CLI gets to end before its run is reported as stopped anyway. */
@@ -868,13 +870,13 @@ export function withTrailers(message: string, trailers: readonly string[]): stri
   return `${text}${endsInTrailers ? '\n' : '\n\n'}${added.join('\n')}`;
 }
 
-export function parseWorkerOutput(stdout: string): WorkerResult {
+export function parseWorkerOutput(stdout: string, role?: Role): WorkerResult {
   const message = readResult(stdout);
   const error = failure(message);
   if (error) throw error;
   const report = (message.structured_output ?? {}) as Record<string, unknown>;
   const status = workerStatuses.find(candidate => candidate === report.status);
-  const summary = typeof report.summary === 'string' ? report.summary.trim().slice(0, summaryLimit) : '';
+  const summary = typeof report.summary === 'string' ? report.summary.trim().slice(0, summaryLimitFor(role)) : '';
   if (!status || !summary) throw new WorkerError('error', 'The worker did not return a structured report.', attemptFacts(message));
   const question = status === 'blocked' && typeof report.question === 'string' ? report.question.trim().slice(0, 1_000) : '';
   const commitMessage = cleanCommitMessage(report.commit_message);
@@ -929,7 +931,7 @@ export function parseGateOutput(stdout: string): { verdict: 'pass' | 'changes'; 
     throw new Error('The reviewer did not return a verdict.');
   }
   return {
-    verdict: gate.verdict, reason: gate.reason.trim().slice(0, 1_000),
+    verdict: gate.verdict, reason: gate.reason.trim().slice(0, 4_000),
     costUsd: typeof message.total_cost_usd === 'number' ? message.total_cost_usd : 0, tokens: tokenCount(message), ...tokenUsage(message)
   };
 }

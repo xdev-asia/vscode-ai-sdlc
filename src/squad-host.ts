@@ -97,6 +97,10 @@ export function squadHost(view: HostView, { profiles, worktrees, worktreeRoot, u
     gitBashHolder: () => view.gitBash?.state() ?? 'none',
     // With the agreement to each entry from a workspace file, from one read (command-agreement-command.ts).
     services: serviceCommands,
+    checkEnv: cwd => {
+      const repo = relative(workspaceFolder() ?? cwd, cwd);
+      return workerEnv('Tests', repo && !repo.startsWith('..') ? repo : undefined).env;
+    },
     check: (cwd, command, signal, extra) => {
       if (!vscode.workspace.isTrusted) return Promise.reject(new Error('Trust this workspace to run checks.'));
       const repo = relative(workspaceFolder() ?? cwd, cwd);
