@@ -307,6 +307,18 @@ test('a Git Bash holder that is stuck is a note with the advice of the shell fin
   assert.deepEqual(codes(preflight({ workspace: true, tasks: [], repos: { '.': repo() }, holder: 'stuck' })), ['git-bash-holder']);
 });
 
+test('D2: a folder without a CodeGraph index is one note, once per folder, never a stop', () => {
+  const findings = preflight({ workspace: true, tasks: [], repos: { '.': repo({ codegraphMissing: '/w/app' }), api: repo({ codegraphMissing: '/w/app' }), web: repo({ codegraphMissing: '/w/web' }), db: repo() } });
+  assert.deepEqual(findings.map(finding => [finding.level, finding.code]), [['note', 'codegraph'], ['note', 'codegraph']]);
+  assert.equal(findings[0].text, 'No CodeGraph index in app: Lead and workers search with grep. Build it with "xDev AI: Build CodeGraph Index".');
+  assert.match(findings[1].text, /No CodeGraph index in web:/);
+  assert.equal(findingName('codegraph'), 'CodeGraph index');
+  assert.deepEqual(preflight({ tasks: [{ role: 'Implement', repo: 'db' }], repos: { db: repo(), '.': repo({ codegraphMissing: '/w/app' }) } }), [], 'only the repositories of the tasks');
+  // Two folders with one name are two notes, each with its path.
+  const same = preflight({ workspace: true, tasks: [], repos: { a: repo({ codegraphMissing: '/one/web' }), b: repo({ codegraphMissing: '/two/web' }) } });
+  assert.deepEqual(same.map(finding => finding.text.match(/in (.*?):/)[1]), ['/one/web', '/two/web']);
+});
+
 test('the facts of a repository come from the settings: dropped entries, verify commands, refused verify entries, allowed commands, service', () => {
   const { repoFacts } = require('../dist/squad-preflight.js');
   const settings = {

@@ -24,7 +24,7 @@ export function settingTarget(schema: SettingSchema | undefined, folderOpen: boo
  * choice, or send the project's data somewhere and take instructions from there.
  */
 export function lockedSetting(key: string): boolean {
-  return /^xdevAi\.(mcp|observe|knowledge)\./.test(key) || /(Executable|Cli)$/.test(key);
+  return /^xdevAi\.(mcp|observe|knowledge)\./.test(key) || /(Executable|Cli)$/.test(key) || key === 'xdevAi.squad.codegraphIndex';
 }
 
 /** Checks a setting change from a client and returns the value to store; undefined puts the default back. */

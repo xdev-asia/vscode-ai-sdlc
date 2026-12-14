@@ -9,7 +9,7 @@ import { memoryCharsOf } from './squad-memory';
 import { fixRoundLimit, handoffModes, memorySelectionModes, stablePromptModes, stepCheckModes } from './squad-types';
 import { allEnvFiles, envFilesFor, loadEnv } from './squad-env';
 import { readMcpGrants, readProjectMcp, workerMcp, type McpGrant } from './squad-mcp';
-import { labelRoots, resolveRepository, type LabeledRoot } from './squad-codegraph';
+import { labelRoots, missingIndex, resolveRepository, type IndexMode, type LabeledRoot } from './squad-codegraph';
 import { codexWindowsSandboxes } from './squad-codex';
 import { allowedFor, listFor, repositoryLists, verifyPlanFor } from './squad-verify';
 import { escalationModes, readCommands, shellStuckNow, type DroppedCommand, type WorkerSettings, workerEffort, workerModel } from './squad-worker';
@@ -409,8 +409,19 @@ export async function preflightFacts(repos: readonly string[]): Promise<Prefligh
   // The services, the set-up and check commands and the agreement to each from one read; one not agreed to here is a finding.
   const now = await commandStates();
   const state = (kind: 'services' | 'setup' | 'checks', repo: string) => now.trusted ? now.state(kind, repo) : undefined;
+  // A missing CodeGraph index, one look per folder: the program is asked once for each, only where there is no index.
+  const roots = workspaceRoots();
+  const look = { enabled: squadSetting<boolean>('codegraph', true), trusted: vscode.workspace.isTrusted, mode: codegraphIndexMode() };
+  const missing = new Map<string, Promise<string | undefined>>();
+  const noIndex = (repo: string) => {
+    const folder = resolveRepository(roots, repo) ?? repo;
+    if (!missing.has(folder)) missing.set(folder, missingIndex(roots, repo, look));
+    return missing.get(folder)!;
+  };
+  const found = await Promise.all(repos.map(async repo => [repo, await noIndex(repo)] as const));
+  const codegraphMissing = new Map(found);
   return {
-    repos: Object.fromEntries(repos.map(repo => [repo, { ...repoFacts({
+    repos: Object.fromEntries(repos.map(repo => [repo, { ...(codegraphMissing.get(repo) ? { codegraphMissing: codegraphMissing.get(repo) } : {}), ...repoFacts({
       trusted: vscode.workspace.isTrusted, otherLabels, repo,
       verifyCommands: sdlc.get<unknown>('verifyCommands', []), repositoryVerifyCommands: sdlc.get<unknown>('repositoryVerifyCommands', {}),
       workerAllowedCommands: squadSetting<unknown>('workerAllowedCommands', []), repositoryAllowedCommands: squadSetting<unknown>('repositoryAllowedCommands', {}),
@@ -464,6 +475,18 @@ export async function glabApi(folder: string, host: string, endpoint: string): P
 export function checkTimeoutMs(): number {
   const minutes = Number(vscode.workspace.getConfiguration('xdevAi.sdlc').get<number>('checkTimeoutMinutes', 15));
   return (Number.isFinite(minutes) ? Math.min(Math.max(minutes, 1), 120) : 15) * 60_000;
+}
+
+/** xdevAi.squad.codegraphIndex (application scope, so a workspace cannot turn it on); an unknown value is `ask`. */
+export function codegraphIndexMode(): IndexMode {
+  const mode = squadSetting<unknown>('codegraphIndex', 'ask');
+  return mode === 'off' || mode === 'auto' ? mode : 'ask';
+}
+
+/** xdevAi.squad.codegraphRefreshMinutes, 5 to 1,440. */
+export function codegraphRefreshMinutes(): number {
+  const minutes = Number(squadSetting<number>('codegraphRefreshMinutes', 30));
+  return Number.isFinite(minutes) ? Math.min(Math.max(Math.round(minutes), 5), 1440) : 30;
 }
 
 export function codegraphTimeoutMs(): number {

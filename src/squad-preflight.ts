@@ -11,7 +11,7 @@ import { commandTable } from './xdev-run';
  * says what will go wrong; a `note` says what cannot be done, such as checking a run.
  */
 export type PreflightLevel = 'stop' | 'warn' | 'note';
-export type PreflightCode = 'shell' | 'dropped-command' | 'no-verify' | 'same-account' | 'command-not-allowed' | 'service' | 'setup-commands' | 'check-commands' | 'git-bash-holder' | 'account' | 'budget';
+export type PreflightCode = 'shell' | 'dropped-command' | 'no-verify' | 'same-account' | 'command-not-allowed' | 'service' | 'setup-commands' | 'check-commands' | 'git-bash-holder' | 'account' | 'budget' | 'codegraph';
 
 export interface PreflightFinding {
   level: PreflightLevel;
@@ -74,6 +74,8 @@ export interface PreflightRepo {
   /** The same for its checks, whichever setting supplies them. */
   checksAgreement?: 'needed' | 'changed';
   checksChanged?: readonly AgreementPart[];
+  /** The path of the folder that serves the repository when it has no CodeGraph index and the `codegraph` program runs. */
+  codegraphMissing?: string;
 }
 
 export interface PreflightInput {
@@ -109,7 +111,8 @@ export const holderFindingText = 'The Git Bash process that xDev AI keeps runnin
 const names: Record<PreflightCode, string> = {
   shell: 'Shell cannot start', 'dropped-command': 'Dropped command', 'no-verify': 'No checks',
   'same-account': 'Same account', 'command-not-allowed': 'Command not allowed', service: 'Service', 'setup-commands': 'Worktree set-up',
-  'check-commands': 'Check commands', 'git-bash-holder': 'Git Bash holder', account: 'Account cannot start', budget: 'Budget'
+  'check-commands': 'Check commands', 'git-bash-holder': 'Git Bash holder', account: 'Account cannot start', budget: 'Budget',
+  codegraph: 'CodeGraph index'
 };
 
 /** The short plain name of a finding's code. */
@@ -276,6 +279,16 @@ export function preflight(input: PreflightInput): PreflightFinding[] {
               : facts.verifyListedElsewhere ? 'xdevAi.sdlc.repositoryVerifyCommands has lists for other repositories, but no verify command is set for it.'
                 : 'no verify command is set in xdevAi.sdlc.verifyCommands or xdevAi.sdlc.repositoryVerifyCommands.'}`
       });
+    }
+    // Never a stop: Lead and workers search with grep without it. One note per folder.
+    const noIndex = `codegraph\n${facts.codegraphMissing}`;
+    if (facts.codegraphMissing && !seen.has(noIndex)) {
+      seen.add(noIndex);
+      // One note per folder path; the folder's name, or its path when another folder in the list has the same name.
+      const name = (path: string) => path.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) || path;
+      const same = used.filter(other => input.repos[other].codegraphMissing && name(input.repos[other].codegraphMissing!) === name(facts.codegraphMissing!)).map(other => input.repos[other].codegraphMissing);
+      const where = new Set(same).size > 1 ? facts.codegraphMissing : name(facts.codegraphMissing);
+      found.push({ level: 'note', code: 'codegraph', text: `No CodeGraph index in ${where}: Lead and workers search with grep. Build it with "xDev AI: Build CodeGraph Index".` });
     }
     if (facts.service) found.push({ level: 'warn', code: 'service', repo, text: facts.service });
     // A step there fails before its worker starts, so the plan is not approved: the dialog is where the commands are read.

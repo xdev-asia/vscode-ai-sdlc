@@ -136,6 +136,11 @@
         "category": "xDev AI"
       },
       {
+        "command": "xdevAi.buildCodegraphIndex",
+        "title": "Build CodeGraph Index",
+        "category": "xDev AI"
+      },
+      {
         "command": "xdevAi.squad.cleanWorktrees",
         "title": "Clean Up Squad Worktrees",
         "category": "xDev AI",
@@ -1402,6 +1407,29 @@
           "type": "boolean",
           "default": true,
           "markdownDescription": "When the workspace folder has a CodeGraph index (`.codegraph/`), give Lead an excerpt of the relevant code before planning and let workers query it with `codegraph explore`. The lookup stops after `xdevAi.squad.codegraphTimeoutSeconds`."
+        },
+        "xdevAi.squad.codegraphIndex": {
+          "type": "string",
+          "enum": [
+            "off",
+            "ask",
+            "auto"
+          ],
+          "enumDescriptions": [
+            "No note about a missing index and nothing runs by itself.",
+            "The setup check notes a folder with no index; **xDev AI: Build CodeGraph Index** builds it. Nothing runs by itself.",
+            "In a trusted workspace xDev builds a missing index and refreshes the others in the background, in each folder of the project's repositories, one at a time. A plan never waits for it."
+          ],
+          "default": "ask",
+          "scope": "application",
+          "markdownDescription": "Who builds the CodeGraph index (`.codegraph/`). With `auto`, `codegraph init -y` builds a missing index and `codegraph sync -q` refreshes it (only when HEAD changed and `xdevAi.squad.codegraphRefreshMinutes` have passed), in the main checkout and never in a worktree; this is your own `codegraph` program, run in the background. A build can take minutes and tens of megabytes (CodeGraph 1.6.2: 33 seconds and 34 MB for 249 files) and stops after 20 minutes. `.codegraph/` is added to `.git/info/exclude`, never to `.gitignore`. Set only in user settings, not by a workspace."
+        },
+        "xdevAi.squad.codegraphRefreshMinutes": {
+          "type": "integer",
+          "default": 30,
+          "minimum": 5,
+          "maximum": 1440,
+          "markdownDescription": "With `xdevAi.squad.codegraphIndex` set to `auto`: the fewest minutes between two refreshes of a folder's index (5 to 1,440). A refresh also needs a new commit in the checkout."
         },
         "xdevAi.squad.codegraphTimeoutSeconds": {
           "type": "number",
