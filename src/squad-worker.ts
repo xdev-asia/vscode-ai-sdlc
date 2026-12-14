@@ -1495,6 +1495,9 @@ async function failedAttempt(error: unknown, seen: string | undefined, aborted: 
   return failed;
 }
 
+/** How far a file's time may lag behind `Date.now()`; `newestSession` allows it when it is given a time. */
+const fileTimeLagMs = 100;
+
 /** Each transcript Claude Code keeps for `cwd` under the account in `configDir`, by file name, with when it was last written. */
 async function transcripts(configDir: string, cwd: string): Promise<Map<string, number>> {
   const folder = sessionFolder(configDir, cwd);
@@ -1521,7 +1524,9 @@ export function transcriptMarks(configDir: string, cwd: string): Promise<Readonl
 export async function newestSession(configDir: string, cwd: string, since: number | ReadonlyMap<string, number>): Promise<string | undefined> {
   let newest: { id: string; time: number } | undefined;
   for (const [name, time] of await transcripts(configDir, cwd)) {
-    const written = typeof since === 'number' ? time >= since : since.get(name) !== time;
+    // A file's time comes from the system's coarse clock (up to about 16 ms behind Date.now() on Windows): a file written right after
+    // `since` can carry a time just before it. The price: a transcript written up to `fileTimeLagMs` (100 ms) BEFORE `since` is taken too.
+    const written = typeof since === 'number' ? time >= since - fileTimeLagMs : since.get(name) !== time;
     if (written && (!newest || time > newest.time)) newest = { id: name.slice(0, -6), time };
   }
   return newest?.id;

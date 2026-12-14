@@ -67,7 +67,8 @@ async function setup(t, options, respond, extra = {}) {
   };
   const chat = new SquadChat(storage, accounts, seats, () => {}, host);
   const settle = async () => {
-    const end = Date.now() + 2_000;
+    // Only an upper bound for a loaded machine: the loop ends as soon as Chat is not busy.
+    const end = Date.now() + 60_000;
     while (chat.snapshot().busy) {
       assert.ok(Date.now() < end, 'Chat did not settle');
       await tick();

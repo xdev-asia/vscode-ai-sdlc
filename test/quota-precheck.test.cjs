@@ -37,7 +37,11 @@ function sandbox(t) {
   return { dir, config, env, started };
 }
 
-const seconds = () => Math.floor(Date.now() / 1000);
+// The commands read the clock when their shell has started, which a loaded machine can delay by seconds (a stamp of now - 27 s then
+// falls outside the 30 s window). They take the time from XDEV_AI_QUOTA_NOW when it is set, and the cases give it, so the stamps and
+// the clock of the command are one fixed moment whatever the speed of the machine.
+const frozen = Math.floor(Date.now() / 1000);
+const seconds = () => frozen;
 const text = '5h 10%\n';
 // [name, stamp file content (null = no file), text file content (null = no file), does the command skip node?]
 const cases = [
@@ -75,7 +79,7 @@ for (const [name, stamp, body, skips] of cases) {
   test(`Git Bash pre-check: ${name} ${skips ? 'prints the text and does not start node' : 'starts node'}`, { skip: bash ? false : 'no bash' }, t => {
     const box = sandbox(t);
     prepare(box, stamp(), body);
-    const result = spawnSync(bash, ['-c', gitBashCommand], { input: '{"rate_limits":{}}', env: box.env, encoding: 'utf8' });
+    const result = spawnSync(bash, ['-c', gitBashCommand], { input: '{"rate_limits":{}}', env: { ...box.env, XDEV_AI_QUOTA_NOW: String(frozen) }, encoding: 'utf8' });
     assert.equal(result.status, 0);
     assert.equal(result.stderr, '', 'nothing on standard error');
     if (skips && bashSkips) {
@@ -105,7 +109,7 @@ for (const [name, stamp, body, skips] of cases.filter(([name]) => !/CRLF|without
     const box = sandbox(t);
     prepare(box, stamp(), body);
     const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(powershellCommand, 'utf16le').toString('base64')],
-      { input: '{"rate_limits":{}}', env: box.env, encoding: 'utf8' });
+      { input: '{"rate_limits":{}}', env: { ...box.env, XDEV_AI_QUOTA_NOW: String(frozen) }, encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
     if (skips) {
       assert.equal(result.stdout, '5h 10%', 'no line end, like printf %s');
@@ -113,6 +117,25 @@ for (const [name, stamp, body, skips] of cases.filter(([name]) => !/CRLF|without
     } else {
       assert.equal(result.stdout.trim(), 'HOOK');
       assert.equal(box.started(), 1);
+    }
+  });
+}
+
+// Without the override the command reads the real clock (25 s of room for a fresh stamp), and a bad override is ignored.
+for (const [shell, run] of [
+  ['Git Bash', (box, extra) => spawnSync(bash, ['-c', gitBashCommand], { input: '{}', env: { ...box.env, ...extra }, encoding: 'utf8' })],
+  ['PowerShell', (box, extra) => spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(powershellCommand, 'utf16le').toString('base64')], { input: '{}', env: { ...box.env, ...extra }, encoding: 'utf8' })]
+]) {
+  const skip = shell === 'Git Bash' ? (bash && bashSkips ? false : 'no bash 4.2') : (powershell && existsSync(powershell) ? false : 'Windows PowerShell only');
+  test(`${shell} pre-check: with no override, or one that is not a time, the real clock decides`, { skip }, t => {
+    for (const extra of [{}, { XDEV_AI_QUOTA_NOW: 'abc' }, { XDEV_AI_QUOTA_NOW: 'a[$(echo x)]' }]) {
+      const fresh = sandbox(t);
+      prepare(fresh, `${Math.floor(Date.now() / 1000) - 5}\n`, text);
+      assert.equal(run(fresh, extra).stdout.trim(), '5h 10%', JSON.stringify(extra));
+      assert.equal(fresh.started(), 0);
+      const old = sandbox(t);
+      prepare(old, `${Math.floor(Date.now() / 1000) - 100}\n`, text);
+      assert.equal(run(old, extra).stdout.trim(), 'HOOK', JSON.stringify(extra));
     }
   });
 }

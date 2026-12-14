@@ -62,6 +62,10 @@ const notUsed = {
   'no-folder': 'The knowledge repository is not used: the folder its setting names is not in this workspace.',
   unset: 'The knowledge repository is not used: its setting was removed after a folder was chosen in this workspace.'
 };
+/** Waits until `done()` is true. The bound is only an upper limit for a machine under load (each step starts git); a wait does not end sooner for it. */
+async function until(done, limitMs = 60_000) {
+  for (const end = Date.now() + limitMs; !done() && Date.now() < end;) await wait(20);
+}
 const sentence = /paths and titles of its documents are sent there, not their content/;
 
 /** A bare origin and a clone of it named `kb`, with the files committed and pushed. */
@@ -395,7 +399,7 @@ test('MCP clients update the clone as Update does: asked first with nothing move
   const knowledge = window.squad.knowledge;
   await assert.rejects(knowledge.update(), /No knowledge repository is chosen/);
   await window.choose();
-  for (let round = 0; !window.knowledgeBehind() && round < 500; round++) await wait(20);
+  await until(() => window.knowledgeBehind());
   let state = await knowledge.update(false);
   assert.deepEqual([state.folder, state.behind, state.canUpdate, state.askedRemote, state.message], [repo.kb, 0, false, true, 'The knowledge repository is up to date.']);
 
@@ -447,13 +451,39 @@ test('MCP clients update the clone as Update does: asked first with nothing move
   assert.equal(window.said.length, said, 'the client says it; VS Code shows nothing');
 });
 
+test('git works one operation at a time on the clone: a check, a status and an update that start together do not overlap and all answer', async t => {
+  const repo = repository(t, { 'README.md': '# Knowledge\n' });
+  const window = open(t, [['kb', repo.kb]]);
+  await window.choose();
+  // The tasks themselves: each starts only after the one before it ended, also when that one failed.
+  const events = [];
+  const task = (name, ms, fail) => () => new Promise((resolve, reject) => {
+    events.push(`start ${name}`);
+    setTimeout(() => { events.push(`end ${name}`); fail ? reject(new Error(name)) : resolve(name); }, ms);
+  });
+  const results = await Promise.allSettled([window.exclusively(task('a', 30, true)), window.exclusively(task('b', 5)), window.exclusively(task('c', 1))]);
+  assert.deepEqual(events, ['start a', 'end a', 'start b', 'end b', 'start c', 'end c']);
+  assert.deepEqual(results.map(item => item.status), ['rejected', 'fulfilled', 'fulfilled']);
+
+  const other = join(repo.base, 'other');
+  sh(repo.base, 'clone', '--quiet', repo.origin, other);
+  identify(other, 'Khoa');
+  const newest = repo.commit(other, { 'b.md': '# B\n' }, 'Add B');
+  sh(other, 'push', '--quiet', 'origin', 'HEAD:main');
+  const [status, again, state] = await Promise.all([window.knowledgeStatus(true), window.knowledgeStatus(true), window.squad.knowledge.update(true)]);
+  assert.equal(status.chosen, true);
+  assert.equal(again.chosen, true);
+  assert.equal(state.head, newest);
+  assert.equal(sh(repo.kb, 'rev-parse', 'HEAD').trim(), newest);
+});
+
 test('the line of the Squad view: Update for a clone that is only behind, Choose for a choice that is not used any more, and nothing when all is well', async t => {
   const repo = repository(t, { 'README.md': '# Knowledge\n' });
   const window = open(t, [['kb', repo.kb]]);
   assert.equal(window.knowledgeLine(), undefined, 'nothing is chosen');
   await window.choose();
   // Choosing asks the remote once in the background.
-  for (let round = 0; !window.knowledgeBehind() && round < 500; round++) await wait(20);
+  await until(() => window.knowledgeBehind());
   assert.ok(window.knowledgeBehind(), 'the remote was asked');
   assert.equal(window.knowledgeLine(), undefined, 'up to date');
 
@@ -516,7 +546,7 @@ test('the line of the Squad view is drawn again when what it says changes: local
   const repo = repository(t, { 'README.md': '# Knowledge\n' });
   const window = open(t, [['kb', repo.kb]]);
   await window.choose();
-  for (let round = 0; !window.knowledgeBehind() && round < 500; round++) await wait(20);
+  await until(() => window.knowledgeBehind());
   const other = join(repo.base, 'other');
   sh(repo.base, 'clone', '--quiet', repo.origin, other);
   identify(other, 'Khoa');
@@ -528,7 +558,7 @@ test('the line of the Squad view is drawn again when what it says changes: local
   const check = async () => {
     const before = window.changes;
     t.mock.timers.tick(15 * 60_000);
-    for (let round = 0; window.changes === before && round < 500; round++) await wait(20);
+    await until(() => window.changes !== before);
     return window.changes > before;
   };
   assert.ok(await check(), 'the clone fell behind');
@@ -555,7 +585,7 @@ test('the line of the Squad view is drawn again when what it says changes: local
   sh(repo.kb, 'checkout', '--', 'README.md');
   window.set(setting, { ...window.config[setting] });
   assert.equal(window.knowledgeLine(), undefined, 'not known for a moment');
-  for (let round = 0; !window.knowledgeBehind() && round < 500; round++) await wait(20);
+  await until(() => window.knowledgeBehind());
   assert.deepEqual(window.knowledgeLine(), behind);
 });
 

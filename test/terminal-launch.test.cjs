@@ -183,7 +183,13 @@ async function run(spec, dir, workdir, mcpEnv) {
     const accounts = registerAiTerminals.length >= 4
       ? registerAiTerminals(context, profiles, undefined, require('../dist/host-vscode.js').createVscodeHost(context))
       : registerAiTerminals(context, profiles, undefined);
-    const settle = () => new Promise(done => setTimeout(done, 400));
+    // A restore starts on its own (`void reopenTerminals()`), so wait for the terminal itself, up to a generous bound; then a short
+    // quiet moment shows that no second terminal follows.
+    const settle = async () => {
+      const limit = Date.now() + 60_000;
+      while (created.length === 0 && Date.now() < limit) await new Promise(done => setTimeout(done, 10));
+      await new Promise(done => setTimeout(done, 50));
+    };
     const command = { open: 'xdevAi.openTerminal', bypass: 'xdevAi.openTerminalBypass', signIn: 'xdevAi.signInTerminal' }[spec.action];
     if (command) await handlers.get(command)(profileId);
     else if (spec.action === 'extra') {

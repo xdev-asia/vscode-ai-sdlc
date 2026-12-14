@@ -480,6 +480,28 @@ test('B2 fallback: without a named session the newest transcript of this worktre
   assert.equal((await runClaude(request, resumed.spawn).then(() => assert.fail('resolved'), failure => failure)).sessionId, 'older');
 });
 
+test('newestSession with a time: a file up to 100 ms before it counts (file times lag the clock), one 200 ms before does not', async t => {
+  const { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } = require('node:fs');
+  const { tmpdir } = require('node:os');
+  const { join } = require('node:path');
+  const { sessionFolder } = require('../dist/squad-storage.js');
+  const configDir = mkdtempSync(join(tmpdir(), 'xdev-lag-'));
+  t.after(() => rmSync(configDir, { recursive: true, force: true }));
+  const since = 1_800_000_000_000;
+  const put = (cwd, name, ms) => {
+    mkdirSync(sessionFolder(configDir, cwd), { recursive: true });
+    const file = join(sessionFolder(configDir, cwd), `${name}.jsonl`);
+    writeFileSync(file, '{}\n');
+    utimesSync(file, new Date(ms), new Date(ms));
+  };
+  put('/trees/near', 'near', since - 50);
+  put('/trees/far', 'far', since - 200);
+  put('/trees/edge', 'edge', since);
+  assert.equal(await newestSession(configDir, '/trees/near', since), 'near');
+  assert.equal(await newestSession(configDir, '/trees/far', since), undefined);
+  assert.equal(await newestSession(configDir, '/trees/edge', since), 'edge');
+});
+
 test('the budget of a step reaches --max-budget-usd unchanged, and 0 leaves the flag out', () => {
   const budget = budgetUsd => {
     const args = workerArguments({ role: 'Implement', mode: 'work', prompt: 'p', system: 's', settings: { ...settings, budgetUsd } }, { system: '/tmp/x/system.md' });

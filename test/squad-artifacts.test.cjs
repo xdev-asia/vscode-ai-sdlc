@@ -240,7 +240,8 @@ test('two windows that save at the same time both keep their artifact', async t 
   const { dir } = await store(t);
   const { SquadArtifacts } = require('../dist/squad-artifacts.js');
   // Each window has its own store object on the same folder.
-  const windows = Array.from({ length: 4 }, () => new SquadArtifacts(join(dir, 'shared')));
+  // The wait for the lock is 10 s on a person's computer; this test lets a loaded machine take longer, since the wait is only an upper bound.
+  const windows = Array.from({ length: 4 }, () => new SquadArtifacts(join(dir, 'shared'), 25_000));
   await Promise.all(windows.flatMap((window, index) => [0, 1, 2].map(round =>
     window.save({ name: `Doc ${index}-${round}`, content: `from window ${index}` }, `dev-${index}`))));
   const names = (await windows[0].list()).map(item => item.name).sort();

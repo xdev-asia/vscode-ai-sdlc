@@ -17,7 +17,9 @@ function io(extra = {}) {
   const record = { stdout: '', stderr: '', opened: [], spawned: 0 };
   return Object.assign(record, {
     out(text) { record.stdout += text; }, err(text) { record.stderr += text; }, openUrl(url) { record.opened.push(url); },
-    environment: { platform: process.platform, env: {}, home: tmpdir(), exists: () => false }, timeoutMs: 3000,
+    environment: { platform: process.platform, env: {}, home: tmpdir(), exists: () => false },
+    // How long a request to the daemon, or the start of a daemon and its pty host, may take: only an upper bound for a loaded machine.
+    timeoutMs: 30_000,
   }, extra);
 }
 
@@ -62,12 +64,17 @@ describe('xdev-ai commands', () => {
       assert.equal(await trade(port, code), 200);
       assert.equal(await trade(port, code), 401);
 
-      const ptyHost = findPtyHost(data);
+      // The daemon writes daemon.json first and starts the pty host after it, so the host may come a moment after `start` returns.
+      let ptyHost = findPtyHost(data);
+      for (const end = Date.now() + 30_000; !ptyHost && Date.now() < end;) {
+        await new Promise(r => setTimeout(r, 50));
+        ptyHost = findPtyHost(data);
+      }
       assert.ok(ptyHost, 'the daemon started the pty host');
 
       const stopped = io();
       assert.equal(await runCli(['stop', '--data', data], stopped), 0, stopped.stderr);
-      for (let i = 0; i < 50 && existsSync(join(data, 'daemon.json')); i++) await new Promise(r => setTimeout(r, 100));
+      for (const end = Date.now() + 30_000; (existsSync(join(data, 'daemon.json')) || existsSync(join(data, 'daemon.lock'))) && Date.now() < end;) await new Promise(r => setTimeout(r, 50));
       assert.ok(!existsSync(join(data, 'daemon.json')), 'daemon.json is removed when the daemon stops');
       assert.ok(!existsSync(join(data, 'daemon.lock')));
       assert.ok(processAlive(ptyHost.pid), 'stop leaves the pty host and its terminals running');

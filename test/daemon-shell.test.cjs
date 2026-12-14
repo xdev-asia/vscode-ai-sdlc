@@ -65,7 +65,7 @@ describe('placeholder shell', () => {
   after(async () => { await daemon.stop(); rmSync(data, { recursive: true, force: true }); });
 
   async function code() {
-    return (await provenRequest(daemon.port, key, 'code')).code;
+    return (await provenRequest(daemon.port, key, 'code', 30_000)).code;
   }
 
   test('drops #code= from the address before the trade, keeps the secret in sessionStorage, and opens /ws with it', async () => {

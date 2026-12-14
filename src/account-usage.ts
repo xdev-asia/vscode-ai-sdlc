@@ -248,14 +248,18 @@ const probeCallArguments = ['-p', '--output-format', 'json', '--model', 'haiku',
  * temporary folder. The answer is a state and nothing else; the CLI's own text is classified and dropped. A failure that is
  * not recognised, a timeout or an abort is `unknown`, which never stops a plan.
  */
-export async function probeAccount(profile: TerminalProfile, preferred: string, signal: AbortSignal, options: { call?: boolean } = {}): Promise<AccountFact> {
+export async function probeAccount(
+  profile: TerminalProfile, preferred: string, signal: AbortSignal,
+  // `statusMs` and `callMs` are how long each CLI run may take; tests give a loaded machine more time than a person's computer needs.
+  options: { call?: boolean; statusMs?: number; callMs?: number } = {}
+): Promise<AccountFact> {
   let folder: string | undefined;
   try {
     const executable = await findTerminalExecutable(profile.provider, preferred);
     if (!executable) return { state: 'unknown' };
     const env = probeEnvironment(profile);
     signal.throwIfAborted();
-    const status = await runCli(executable, ['auth', 'status'], env, profile.configDir, signal, 8_000);
+    const status = await runCli(executable, ['auth', 'status'], env, profile.configDir, signal, options.statusMs ?? 8_000);
     let auth: Record<string, unknown> | undefined;
     try { auth = object(JSON.parse(status.stdout)); } catch { /* not JSON: classified below */ }
     if (auth?.loggedIn === false) return { state: 'signed-out' };
@@ -266,7 +270,7 @@ export async function probeAccount(profile: TerminalProfile, preferred: string, 
     } else if (!options.call) return { state: 'ok' };
     folder = await mkdtemp(join(tmpdir(), 'xdev-probe-'));
     signal.throwIfAborted();
-    const call = await runCli(executable, probeCallArguments, env, folder, signal, 20_000);
+    const call = await runCli(executable, probeCallArguments, env, folder, signal, options.callMs ?? 20_000);
     let result: Record<string, unknown> = {};
     try { result = object(JSON.parse(call.stdout)); } catch { /* the text is classified as it is */ }
     if (!call.failed && result.is_error !== true) return { state: 'ok' };
