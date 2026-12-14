@@ -2,10 +2,12 @@ import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline/promises';
 import { keyFile, proof, redact, sameProof, token } from './auth';
 import { chooseDataFolder, daemonFile, defaultPort, type DaemonInfo, type PathEnvironment } from './paths';
 import { writePrivateFile } from './private-file';
 import { findPtyHost, processAlive, PtyHostClient } from './pty-client';
+import { DaemonSettings, importSettings, userSettingsFile } from './settings';
 
 /**
  * `xdev-ai`: start, stop, open, status (spec parts 3.10, 3.11). Every command proves the daemon with daemon.key
@@ -18,6 +20,8 @@ export interface CliIo {
   /** Opens the page in the browser; `data` is the data folder, for the launch file of `openInBrowser`. */
   openUrl(url: string, data: string): Promise<void> | void;
   environment?: PathEnvironment;
+  /** Asks a yes/no question (default no); without it, `import-settings` copies no key that needs a confirmation. */
+  confirm?(question: string): Promise<boolean> | boolean;
   /** Starts the daemon process; by default `node dist/daemon/main.js` detached. */
   spawnDaemon?(data: string, port: number | undefined): void;
   timeoutMs?: number;
@@ -31,6 +35,10 @@ Commands:
                                      --terminals also the pty host and every terminal
   open                               Open the page with a one-time code
   status                             Show whether the daemon runs, and where
+  import-settings <file>             Copy the xdevAi.* keys of a VS Code user settings.json into
+                                     the daemon's settings; asks y/N for each key that names a
+                                     program (*Executable, *Cli) or that MCP, observe, or
+                                     knowledge use
 `;
 
 class Refused extends Error {}
@@ -141,7 +149,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   const command = argv[0];
   const timeoutMs = io.timeoutMs ?? 5000;
   if (!command || command === '--help' || command === 'help') { io.out(usage); return command ? 0 : 2; }
-  if (!['start', 'stop', 'open', 'status'].includes(command)) { io.err(`Unknown command ${command}.\n${usage}`); return 2; }
+  if (!['start', 'stop', 'open', 'status', 'import-settings'].includes(command)) { io.err(`Unknown command ${command}.\n${usage}`); return 2; }
   const choice = chooseDataFolder(option(argv, '--data'), io.environment);
   if ('candidates' in choice) {
     io.err(`xDev AI is installed in several editors. Choose the data folder to share with --data:\n${choice.candidates.map(c => `  ${c}`).join('\n')}\n`);
@@ -168,6 +176,18 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   }
 
   try {
+    if (command === 'import-settings') {
+      const file = argv[1];
+      if (!file || file.startsWith('--')) { io.err(`import-settings needs the VS Code settings.json to copy from.\n${usage}`); return 2; }
+      const { copied, declined, invalid } =await importSettings(file, new DaemonSettings({ dataFolder: data }), async (key, value) => {
+        if (!io.confirm) return false;
+        return io.confirm(`${key} = ${JSON.stringify(value)}\nThis setting names a program to run or decides what MCP clients may do. Copy it? [y/N] `);
+      });
+      io.out(`Copied ${copied.length} setting(s) into ${join(data, userSettingsFile)}.\n`);
+      if (declined.length) io.out(`Not copied (needs a yes${io.confirm ? '' : ', and nothing here can ask'}): ${declined.join(', ')}\n`);
+      if (invalid.length) io.out(`Skipped (the value does not fit the setting): ${invalid.join(', ')}\n`);
+      return 0;
+    }
     if (command === 'stop') {
       const found = await running();
       if (!found) io.out('The xDev AI daemon is not running.\n');
@@ -212,10 +232,22 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   }
 }
 
+/** A y/N question on the terminal; no is the answer when nobody can type one (no TTY). */
+async function askYesNo(question: string): Promise<boolean> {
+  if (!process.stdin.isTTY) return false;
+  const lines = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return /^y(es)?$/i.test((await lines.question(question)).trim());
+  } finally {
+    lines.close();
+  }
+}
+
 if (require.main === module) {
   runCli(process.argv.slice(2), {
     out: text => process.stdout.write(text),
     err: text => process.stderr.write(text),
     openUrl: openInBrowser,
+    confirm: askYesNo,
   }).then(code => { process.exitCode = code; });
 }

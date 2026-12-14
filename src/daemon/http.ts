@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
+import { AccountsError, type DaemonAccounts } from './accounts';
 import { Challenges, FailureLimit, isToken, OneTimeCodes, proof, redact, sameProof, type Sessions } from './auth';
 import { shellHtml, shellScript, viewHtml } from './placeholder';
 import { TerminalsError, type DaemonTerminals } from './terminals';
@@ -32,6 +33,8 @@ export interface DaemonContext {
   ptyPort?: number;
   /** The terminals of the pty host (terminals.ts); without it the terminals API answers 503. */
   terminals?: DaemonTerminals;
+  /** The accounts API (accounts.ts); without it the accounts routes answer 503. */
+  accounts?: DaemonAccounts;
   /** Called by `/local/stop`. */
   stop(): void;
   now?: () => number;
@@ -140,6 +143,17 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
       return await action(context.terminals);
     } catch (error) {
       throw error instanceof TerminalsError ? new HttpError(error.status, error.message) : error;
+    }
+  }
+
+  /** Runs an accounts action, turning its refusals (and those of the terminals it uses) into HTTP errors. */
+  async function accounts<T>(action: (accounts: DaemonAccounts) => Promise<T>): Promise<T> {
+    if (!context.accounts) throw new HttpError(503, 'This daemon runs without accounts.');
+    try {
+      return await action(context.accounts);
+    } catch (error) {
+      if (error instanceof AccountsError || error instanceof TerminalsError) throw new HttpError(error.status, error.message);
+      throw error;
     }
   }
 
@@ -260,6 +274,24 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
     {
       method: 'POST', path: '/api/terminals/resize', access: 'session',
       async handle(q, r) { const body = await readJson(q, 4096); await terminals(t => t.resize(body.terminal, body.cols, body.rows)); json(r, 200, {}); },
+    },
+    // Accounts and quota (parts 3.5 to 3.8): the terminal accounts of the data folder, a Claude account's quota, and the CLI of an account in a terminal.
+    { method: 'GET', path: '/api/accounts', access: 'session', handle: async (_q, r) => json(r, 200, await accounts(a => a.list())) },
+    {
+      method: 'POST', path: '/api/accounts/add', access: 'session',
+      async handle(q, r) { const body = await readJson(q, 4096); json(r, 200, await accounts(a => a.add(body))); },
+    },
+    {
+      method: 'POST', path: '/api/accounts/rename', access: 'session',
+      async handle(q, r) { const body = await readJson(q, 4096); json(r, 200, await accounts(a => a.rename(body))); },
+    },
+    {
+      method: 'POST', path: '/api/accounts/remove', access: 'session',
+      async handle(q, r) { const body = await readJson(q, 4096); json(r, 200, await accounts(a => a.remove(body))); },
+    },
+    {
+      method: 'POST', path: '/api/accounts/open', access: 'session',
+      async handle(q, r) { const body = await readJson(q, 4096); json(r, 200, await accounts(a => a.open(body))); },
     },
   ];
 

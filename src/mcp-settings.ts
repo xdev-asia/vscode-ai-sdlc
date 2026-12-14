@@ -27,11 +27,14 @@ export function lockedSetting(key: string): boolean {
   return /^xdevAi\.(mcp|observe|knowledge)\./.test(key) || /(Executable|Cli)$/.test(key) || key === 'xdevAi.squad.codegraphIndex';
 }
 
-/** Checks a setting change from a client and returns the value to store; undefined puts the default back. */
-export function checkSettingValue(schemas: Record<string, SettingSchema>, key: string, value: unknown): unknown {
+/**
+ * Checks a setting change from a client and returns the value to store; undefined puts the default back. `allowLocked` is for the
+ * user's own import (the daemon's `import-settings`), which asks the user about each locked key itself.
+ */
+export function checkSettingValue(schemas: Record<string, SettingSchema>, key: string, value: unknown, allowLocked = false): unknown {
   const schema = Object.hasOwn(schemas, key) ? schemas[key] : undefined;
   if (!schema) throw new Error('Unknown setting. Call xdev_settings_get.');
-  if (lockedSetting(key)) throw new Error('This setting decides what MCP clients may do, which program runs, or what leaves this machine. Only the user changes it, in VS Code.');
+  if (!allowLocked && lockedSetting(key)) throw new Error('This setting decides what MCP clients may do, which program runs, or what leaves this machine. Only the user changes it, in VS Code.');
   if (value === null || value === undefined) return undefined;
   const kind = Array.isArray(value) ? 'array' : typeof value;
   const allowed = [schema.type ?? []].flat();
