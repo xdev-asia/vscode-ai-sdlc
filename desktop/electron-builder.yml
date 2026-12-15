@@ -11,6 +11,9 @@ files:
 extraResources:
   - from: ../build/desktop/daemon
     to: daemon
+  # electron-builder leaves node_modules out of a folder copied as a resource, so the pty library of the daemon is copied on its own.
+  - from: ../build/desktop/daemon/node_modules
+    to: daemon/node_modules
   - from: ../build/desktop/node
     to: node
 npmRebuild: false

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- **The desktop app (preview) is packed with its terminal library.** The installer build left `node_modules` out of the daemon folder, so its terminals could not start; the build of 0.42.0 stopped on that check and published no installer. The library is now copied, and the build checks that the bundled Node loads it on Windows and macOS.
+
 ## 0.42.0 - 2026-12-15
 
 ### Added

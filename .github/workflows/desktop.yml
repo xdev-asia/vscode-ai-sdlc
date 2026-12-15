@@ -120,6 +120,12 @@ jobs:
       - name: Pack the app folder
         working-directory: desktop
         run: npx --no-install electron-builder --dir --publish never
+      # electron-builder leaves node_modules out of an extraResources folder, so the daemon's pty library has its own entry; this proves it is there.
+      - name: Load the pty library from the packed app
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then resources="desktop/out/mac-arm64/xDev AI.app/Contents/Resources"; node="$resources/node/node"; else resources=desktop/out/win-unpacked/resources; node="$resources/node/node.exe"; fi
+          "$node" -e "const paths = [process.argv[1]]; require(require.resolve('@lydell/node-pty', { paths })); require(require.resolve('@lydell/node-pty-' + process.platform + '-' + process.arch, { paths })); console.log('The pty library loads from', process.argv[1])" "$resources/daemon"
       - name: Run the packed app with --smoke
         timeout-minutes: 5
         env:

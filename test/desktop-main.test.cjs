@@ -52,7 +52,9 @@ describe('desktop/electron-builder.yml', () => {
     for (const line of [
       'appId: asia.xdev.ai', 'productName: xDev AI', 'npmRebuild: false', 'publish: null', 'icon: ../server/public/icon-512.png',
       'artifactName: xDev-AI-Setup-${version}-x64.${ext}', 'artifactName: xDev-AI-${version}-arm64.${ext}',
-      '- from: ../build/desktop/daemon', '- from: ../build/desktop/node', '- app/main.js', '- package.json'
+      '- from: ../build/desktop/daemon', '- from: ../build/desktop/node', '- app/main.js', '- package.json',
+      // electron-builder leaves node_modules out of an extraResources folder: the daemon's pty library needs its own entry.
+      '- from: ../build/desktop/daemon/node_modules\n    to: daemon/node_modules'
     ]) assert.ok(text.includes(line), line);
     assert.match(text, /target: nsis\s+arch: x64/);
     assert.match(text, /target: dmg\s+arch: arm64/);
