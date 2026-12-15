@@ -8,7 +8,7 @@
  * `machine` one.
  * VS Code's own user `settings.json` is not read; `importSettings` copies its `xdevAi.*` keys once.
  */
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { applyEdits, modify, parse, type ParseError } from 'jsonc-parser';
 import { checkSettingValue, lockedSetting, type SettingSchema } from '../mcp-settings';
@@ -18,8 +18,32 @@ export const userSettingsFile = 'settings.json';
 export interface SettingInfo {
   scope: string;
   default?: unknown;
-  /** The schema of package.json: type, enum, minimum, maximum. */
-  schema: SettingSchema;
+  /** The schema of package.json: type, enum, minimum, maximum, description. */
+  schema: SettingSchema & { description?: string; markdownDescription?: string };
+}
+
+/** A refusal with the HTTP status the API answers with. */
+export class SettingsError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+export type SettingLevel = 'user' | 'workspace';
+
+/** A setting as the page sees it: its schema, and its value at each level (absent when that level does not set it). */
+export interface SettingView {
+  key: string;
+  scope: string;
+  type?: string | string[];
+  enum?: unknown[];
+  minimum?: number;
+  maximum?: number;
+  default?: unknown;
+  /** The `description` of package.json, or its `markdownDescription` (Markdown source). */
+  description?: string;
+  /** Names a program to run, MCP, observe, or knowledge: the page should say what changing it means. */
+  locked: boolean;
+  user?: unknown;
+  workspace?: unknown;
 }
 
 /** The scope and default of every setting in `contributes.configuration` of package.json (an object or a list of objects). */
@@ -28,7 +52,7 @@ export function readScopes(packageJson = join(__dirname, '..', '..', 'package.js
   try {
     const configuration = (JSON.parse(readFileSync(packageJson, 'utf8')) as { contributes?: { configuration?: unknown } }).contributes?.configuration;
     for (const section of Array.isArray(configuration) ? configuration : [configuration]) {
-      const properties = (section as { properties?: Record<string, SettingSchema & { default?: unknown }> } | undefined)?.properties ?? {};
+      const properties = (section as { properties?: Record<string, SettingSchema & { default?: unknown; description?: string; markdownDescription?: string }> } | undefined)?.properties ?? {};
       for (const [key, schema] of Object.entries(properties)) {
         scopes.set(key, { scope: typeof schema.scope === 'string' ? schema.scope : 'window', schema, ...(schema.default === undefined ? {} : { default: schema.default }) });
       }
@@ -51,6 +75,18 @@ function parseLevel(text: string): { value: Level; valid: boolean; object: boole
   if (errors.length) return { value: {}, valid: false, object: false };
   const object = !!value && typeof value === 'object' && !Array.isArray(value);
   return { value: object ? value as Level : {}, valid: true, object };
+}
+
+/** Refuses a path that is a symbolic link or a junction (`lstat` reports both); a path that does not exist is fine. */
+function refuseLink(path: string): void {
+  let link = false;
+  try { link = lstatSync(path).isSymbolicLink(); } catch { /* it does not exist yet */ }
+  if (link) throw new SettingsError(400, `${path} is a link (symlink or junction); settings are not written through a link.`);
+}
+
+/** The permission bits of an existing file, or undefined when it does not exist. */
+function fileMode(file: string): number | undefined {
+  try { return statSync(file).mode & 0o777; } catch { return undefined; }
 }
 
 function readText(file: string): string | undefined {
@@ -95,18 +131,93 @@ export class DaemonSettings {
     return checkSettingValue(info ? { [key]: info.schema } : {}, key, value, true);
   }
 
-  /** Writes a user value, keeping the comments and the other keys of the file; `undefined` removes the key. */
-  async set(key: string, value: unknown): Promise<void> {
-    if (!validSettingKey(key)) throw new Error('Only xdevAi.* settings can be written.');
-    const text = readText(this.file) ?? '';
-    if (text.trim() && !parseLevel(text).valid) throw new Error(`${this.file} is not valid JSON with comments; fix it before a setting is written.`);
-    const edits = modify(text.trim() ? text : '{}', [key], value, { formattingOptions: { insertSpaces: true, tabSize: 2, eol: '\n' } });
+  /**
+   * Every `xdevAi.*` setting of package.json with its schema and its value at the user level and, for `project` (a folder or a
+   * `.code-workspace` file), at the workspace level. A `machine` or `application` setting has no workspace value.
+   */
+  list(project?: string): SettingView[] {
+    const user = this.userLevel().value;
+    const workspace = project ? this.workspaceLevel(project) : {};
+    const views: SettingView[] = [];
+    for (const [key, info] of this.scopes) {
+      if (!validSettingKey(key)) continue;
+      const { type, enum: values, minimum, maximum } = info.schema;
+      // package.json gives the text as `description`, or as `markdownDescription` (Markdown source, as the settings editor shows it).
+      const description = info.schema.description ?? info.schema.markdownDescription;
+      views.push({
+        key, scope: info.scope,
+        ...(type === undefined ? {} : { type }), ...(values === undefined ? {} : { enum: values }),
+        ...(minimum === undefined ? {} : { minimum }), ...(maximum === undefined ? {} : { maximum }),
+        ...(info.default === undefined ? {} : { default: info.default }), ...(description === undefined ? {} : { description }),
+        locked: lockedSetting(key),
+        ...(user[key] === undefined ? {} : { user: user[key] }),
+        ...(this.workspaceAllowed(key) && workspace[key] !== undefined ? { workspace: workspace[key] } : {}),
+      });
+    }
+    return views;
+  }
+
+  /**
+   * One change from the page: `{ key, value, level: 'user' | 'workspace' }`, `project` already checked by the caller (an existing
+   * folder or `.code-workspace` file; the workspace level needs it). The value is checked as `check` does (a locked key too: the
+   * page is the user); `null` puts the default back. Returns the setting as `list` gives it.
+   */
+  async apply(body: Record<string, unknown>, project?: string): Promise<{ setting: SettingView }> {
+    const { key, level } = body;
+    if (!validSettingKey(key) || !this.scopes.has(key)) throw new SettingsError(400, 'key must be an xdevAi.* setting of package.json.');
+    if (level !== 'user' && level !== 'workspace') throw new SettingsError(400, 'level must be user or workspace.');
+    if (!('value' in body)) throw new SettingsError(400, 'value is required; null puts the default back.');
+    if (level === 'workspace') {
+      if (!project) throw new SettingsError(400, 'The workspace level needs a project.');
+      if (!this.workspaceAllowed(key)) throw new SettingsError(400, `${key} is read from the user level only (scope ${this.scopes.get(key)!.scope}).`);
+    }
+    let value: unknown;
+    try { value = this.check(key, body.value); } catch (error) { throw new SettingsError(400, error instanceof Error ? error.message : String(error)); }
+    await this.set(key, value, level, project);
+    return { setting: this.list(project).find(setting => setting.key === key)! };
+  }
+
+  /**
+   * Writes a value at the user level, or at the workspace level of `project`, keeping the comments and the other keys of the
+   * file; `undefined` removes the key. A `machine` or `application` setting has no workspace level.
+   */
+  async set(key: string, value: unknown, level: SettingLevel = 'user', project?: string): Promise<void> {
+    if (!validSettingKey(key)) throw new SettingsError(400, 'Only xdevAi.* settings can be written.');
+    if (level === 'user') return this.write(this.file, [key], value);
+    if (!project) throw new SettingsError(400, 'The workspace level needs a project.');
+    if (!this.workspaceAllowed(key)) throw new SettingsError(400, `${key} is read from the user level only.`);
+    if (isWorkspaceFile(project)) return this.write(project, ['settings', key], value, true);
+    return this.write(join(project, '.vscode', 'settings.json'), [key], value, true);
+  }
+
+  /** Whether the setting may be set in a workspace: package.json lists it and its scope is not `machine` or `application`. */
+  private workspaceAllowed(key: string): boolean {
+    const info = this.scopes.get(key);
+    return !!info && info.scope !== 'machine' && info.scope !== 'application';
+  }
+
+  private write(file: string, path: string[], value: unknown, workspace = false): void {
+    const text = readText(file) ?? '';
+    const parsed = text.trim() ? parseLevel(text) : undefined;
+    if (parsed && !parsed.valid) throw new SettingsError(409, `${file} is not valid JSON with comments; fix it before a setting is written.`);
+    if (path[0] === 'settings' && parsed) {
+      const settings = parsed.value.settings;
+      if (settings !== undefined && (!settings || typeof settings !== 'object' || Array.isArray(settings))) throw new SettingsError(409, `The settings of ${file} are not an object.`);
+    }
+    // A project is a folder someone else may have committed: a link there could point a write at any file of this user.
+    if (workspace) for (const path of file.endsWith('settings.json') ? [dirname(file), file] : [file]) refuseLink(path);
+    // A workspace file that does not exist has nothing to remove, and removing must not make one.
+    if (workspace && value === undefined && !parsed) return;
+    const edits = modify(text.trim() ? text : '{}', path, value, { formattingOptions: { insertSpaces: true, tabSize: 2, eol: '\n' } });
     const next = applyEdits(text.trim() ? text : '{}', edits);
-    mkdirSync(dirname(this.file), { recursive: true });
-    const temporary = `${this.file}.${process.pid}.tmp`;
+    mkdirSync(dirname(file), { recursive: true });
+    const temporary = `${file}.${process.pid}.tmp`;
     try {
       writeFileSync(temporary, next.endsWith('\n') ? next : `${next}\n`);
-      renameSync(temporary, this.file);
+      // The rewrite keeps the mode of the file it replaces (Windows has no mode bits to keep).
+      const mode = process.platform === 'win32' ? undefined : fileMode(file);
+      if (mode !== undefined) chmodSync(temporary, mode);
+      renameSync(temporary, file);
     } catch (error) {
       rmSync(temporary, { force: true });
       throw error;
@@ -118,13 +229,15 @@ export class DaemonSettings {
   }
 
   private workspaceLevel(project: string): Level {
-    if (/\.code-workspace$/i.test(project)) {
+    if (isWorkspaceFile(project)) {
       const settings = parseLevel(readText(project) ?? '').value.settings;
       return settings && typeof settings === 'object' && !Array.isArray(settings) ? settings as Level : {};
     }
     return parseLevel(readText(join(project, '.vscode', 'settings.json')) ?? '').value;
   }
 }
+
+const isWorkspaceFile = (project: string) => /\.code-workspace$/i.test(project);
 
 export interface ImportResult {
   /** Keys written to the daemon's settings. */

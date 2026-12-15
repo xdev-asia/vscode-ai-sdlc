@@ -1,0 +1,30 @@
+/* The daemon's page. Tokens of @xdev-asia/ui only: no raw colours or font sizes. */
+.app-stack { display: flex; flex-direction: column; gap: var(--x-space-4); min-width: 0; }
+.app-pane { display: flex; justify-content: center; padding: var(--x-space-8) 0; }
+.app-center { min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--x-space-4); padding: var(--x-space-6); }
+.app-muted { margin: 0; font: var(--type-status); color: var(--text-2); }
+.app-small { font: var(--type-tag); }
+.app-mono { font-family: var(--font-mono); }
+.app-path { overflow-wrap: anywhere; }
+.app-strong { font: var(--type-label); color: var(--text-1); }
+.app-section { margin: var(--x-space-4) 0 0; font: var(--type-section); color: var(--text-1); }
+.app-cell { display: flex; flex-direction: column; gap: var(--x-space-1); min-width: 0; }
+.app-tags { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--x-space-2); }
+.app-error { font: var(--type-status); color: var(--danger); }
+.app-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--x-space-3); margin-bottom: var(--x-space-4); }
+.app-meters { display: flex; flex-direction: column; gap: var(--x-space-2); min-width: 12rem; }
+.app-meter { display: flex; flex-direction: column; gap: var(--x-space-1); }
+.app-setting-control { display: flex; flex-direction: column; align-items: flex-end; gap: var(--x-space-2); min-width: min(24rem, 100%); }
+.app-term { display: flex; flex-direction: column; gap: var(--x-space-3); min-width: 0; }
+.app-term-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--x-space-3); }
+.app-term-bar { display: flex; align-items: center; gap: var(--x-space-2); }
+.app-term-host {
+  height: calc(100dvh - 20rem);
+  min-height: 15rem;
+  overflow: auto;
+  padding: var(--x-space-2);
+  background: var(--bg-0);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+}
+.app-term-host .xterm { height: 100%; }

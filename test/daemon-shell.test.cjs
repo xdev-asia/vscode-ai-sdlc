@@ -8,11 +8,11 @@ const { test, describe, before, after } = require('node:test');
 const { JSDOM } = require('jsdom');
 const { startDaemon } = require('../dist/daemon/main.js');
 const { provenRequest } = require('../dist/daemon/cli.js');
-const { shellHtml, shellScript } = require('../dist/daemon/placeholder.js');
+const { connectEvents, createApi, DaemonLink, splitCode, startSession, storageKey, unprovenMessage } =require('../dist/daemon/web/session.js');
 const { token } = require('../dist/daemon/auth.js');
 
-// The placeholder shell (spec part 3.10, minors): `#code=` leaves the address before the trade, the secret is kept in
-// sessionStorage, and the shell proves the daemon before it sends the secret again on reconnect.
+// The shell's part of spec part 3.10 (src/daemon/web/session.ts, which the React page runs): `#code=` leaves the address before the
+// trade, the secret is kept in sessionStorage, and the shell proves the daemon before it sends the secret again on reconnect.
 
 function post(port, path, body) {
   return new Promise((resolve, reject) => {
@@ -27,23 +27,32 @@ function post(port, path, body) {
   });
 }
 
-/** Loads the shell in jsdom at `url`, with fetch going to the daemon as a browser on the page's origin would. */
+/** Starts the shell's session code in jsdom at `url`, with fetch going to the daemon as a browser on the page's origin would. */
 function loadShell(url, port, { impostor } = {}) {
-  const dom = new JSDOM(shellHtml, { url, runScripts: 'outside-only' });
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', { url, runScripts: 'outside-only' });
   const { window } = dom;
   const calls = [], sockets = [];
-  Object.defineProperty(window, 'crypto', { value: webcrypto });
-  window.TextEncoder = TextEncoder;
-  window.fetch = async (path, init) => {
-    calls.push({ path, hashAtCall: window.location.hash, body: init.body });
-    if (impostor?.active && path === '/api/session/verify') return { ok: true, status: 200, json: async () => ({ proof: token() }) };
-    return post(port, path, init.body);
+  let status = '', handle;
+  const env = {
+    location: window.location, history: window.history, storage: window.sessionStorage, crypto: webcrypto,
+    fetch: async (path, init) => {
+      calls.push({ path, hashAtCall: window.location.hash, body: init.body });
+      if (impostor?.active && path === '/api/session/verify') return { ok: true, status: 200, json: async () => ({ proof: token() }) };
+      return post(port, path, init.body);
+    },
+    WebSocket: class {
+      constructor(address, protocols) { this.address = address; this.protocols = protocols; sockets.push(this); }
+      close() {}
+    }
   };
-  window.WebSocket = class {
-    constructor(address, protocols) { this.address = address; this.protocols = protocols; sockets.push(this); }
-  };
-  window.eval(shellScript);
-  return { window, calls, sockets, status: () => window.document.getElementById('status').textContent };
+  startSession(env).then(start => {
+    if (start.status !== 'ready') { status = start.message; return; }
+    handle = connectEvents(env, start.session, {
+      onState(state) { if (state === 'unproven') status = unprovenMessage; if (state === 'open') status = 'Connected.'; },
+      onMessage() {}
+    });
+  });
+  return { window, calls, sockets, status: () => status, close() { handle?.close(); window.close(); } };
 }
 
 // 30 s: under the load of the whole suite, jsdom and the reconnect timers can take far longer than on an idle machine.
@@ -55,7 +64,7 @@ async function until(check, ms = 30_000) {
   }
 }
 
-describe('placeholder shell', () => {
+describe('shell session (part 3.10)', () => {
   let data, daemon, key;
   before(async () => {
     data = mkdtempSync(join(tmpdir(), 'xdev-shell-'));
@@ -74,12 +83,12 @@ describe('placeholder shell', () => {
     assert.equal(shell.window.location.href, `http://127.0.0.1:${daemon.port}/`);
     assert.equal(shell.calls[0].path, '/api/session');
     assert.equal(shell.calls[0].hashAtCall, '', 'the code left the address before it was sent');
-    const stored = JSON.parse(shell.window.sessionStorage.getItem('xdev.session'));
+    const stored = JSON.parse(shell.window.sessionStorage.getItem(storageKey));
     assert.ok(stored.secret && stored.id);
     assert.equal(shell.sockets[0].address, `ws://127.0.0.1:${daemon.port}/ws`);
     assert.deepEqual([...shell.sockets[0].protocols], ['xdev.v1', `xdev.auth.${stored.secret}`]);
     assert.ok(shell.calls.some(c => c.path === '/api/session/verify'), 'the daemon was proven before the first connect');
-    shell.window.close();
+    shell.close();
   });
 
   test('on reconnect, proves the daemon again and sends the secret only when the proof holds', async () => {
@@ -100,9 +109,92 @@ describe('placeholder shell', () => {
     await until(() => verifies() === before + 2);
     await until(() => /could not prove/.test(shell.status()));
     assert.equal(shell.sockets.length, 2, 'no WebSocket with the secret was opened');
-    const secret = JSON.parse(shell.window.sessionStorage.getItem('xdev.session')).secret;
+    const secret = JSON.parse(shell.window.sessionStorage.getItem(storageKey)).secret;
     assert.ok(!shell.calls.slice(-1)[0].body.includes(secret), 'the verify request does not carry the secret');
-    shell.window.close();
+    shell.close();
+  });
+
+  test('a close with 4401 forgets the secret and does not reconnect', async () => {
+    const shell = loadShell(`http://127.0.0.1:${daemon.port}/#code=${await code()}`, daemon.port);
+    await until(() => shell.sockets.length === 1);
+    shell.sockets[0].onclose({ code: 4401 });
+    assert.equal(shell.window.sessionStorage.getItem(storageKey), null);
+    await new Promise(resolve => setTimeout(resolve, 800));
+    assert.equal(shell.sockets.length, 1);
+    shell.close();
+  });
+
+  test('review 7: every code= leaves the hash, even with other parts, and the other parts stay', async () => {
+    const shell = loadShell(`http://127.0.0.1:${daemon.port}/?q=1#a=1&code=${await code()}&b=2`, daemon.port);
+    await until(() => shell.sockets.length === 1);
+    assert.equal(shell.calls[0].path, '/api/session');
+    assert.equal(shell.calls[0].hashAtCall, '#a=1&b=2');
+    assert.equal(shell.window.location.href, `http://127.0.0.1:${daemon.port}/?q=1#a=1&b=2`);
+    shell.close();
+
+    assert.deepEqual(splitCode('#code=abc'), { code: 'abc', rest: '' });
+    assert.deepEqual(splitCode('#x&code=abc&code=def'), { code: 'abc', rest: 'x' });
+    assert.deepEqual(splitCode('#a=1'), { code: undefined, rest: 'a=1' });
+    assert.deepEqual(splitCode(''), { code: undefined, rest: '' });
+    assert.deepEqual(splitCode('#code=bad code&k=v'), { code: '', rest: 'k=v' }, 'a malformed code is dropped and not traded');
+    // A hash with a code that is not well formed: it leaves the address, and nothing is sent.
+    const bad = loadShell(`http://127.0.0.1:${daemon.port}/#code=bad%20code&k=v`, daemon.port);
+    await until(() => /xdev-ai open/.test(bad.status()));
+    assert.equal(bad.window.location.hash, '#k=v');
+    assert.equal(bad.calls.length, 0);
+    bad.close();
+  });
+
+  test('review 4: after a failed call or a reconnect, the next call proves the daemon first and sends no secret when the proof fails', async () => {
+    const start = await startSession({
+      location: new JSDOM('', { url: `http://127.0.0.1:${daemon.port}/#code=${await code()}` }).window.location,
+      history: { replaceState() {} }, storage: new JSDOM('', { url: `http://127.0.0.1:${daemon.port}/` }).window.sessionStorage, crypto: webcrypto,
+      fetch: (path, init) => post(daemon.port, path, init.body), WebSocket: class {}
+    });
+    assert.equal(start.status, 'ready');
+    const { session } = start;
+    const sent = [];
+    const mode = { down: false, squatter: false };
+    const env = {
+      location: { port: String(daemon.port), host: `127.0.0.1:${daemon.port}`, hostname: '127.0.0.1', hash: '', pathname: '/', search: '' },
+      history: { replaceState() {} }, storage: { getItem: () => null, setItem() {}, removeItem() {} }, crypto: webcrypto, WebSocket: class {},
+      fetch: async (path, init) => {
+        sent.push({ path, secret: JSON.stringify(init) .includes(session.secret) });
+        if (mode.down) throw new Error('ECONNREFUSED');
+        if (mode.squatter && path === '/api/session/verify') return { ok: true, status: 200, json: async () => ({ proof: token() }) };
+        if (mode.squatter) return { ok: true, status: 200, json: async () => ({}) };
+        if (path === '/api/session/verify') return post(daemon.port, path, init.body);
+        return { ok: true, status: 200, json: async () => ({ fine: true }) };
+      }
+    };
+    const link = new DaemonLink();
+    const api = createApi(env, session, () => {}, link);
+    assert.deepEqual(await api.get('/api/status'), { fine: true });
+    assert.deepEqual(sent.map(s => s.path), ['/api/status'], 'a proven daemon is not asked again on every call');
+
+    // The daemon goes away: the call fails; the daemon comes back as something else, which cannot prove itself.
+    mode.down = true;
+    await assert.rejects(api.get('/api/status'));
+    mode.down = false;
+    mode.squatter = true;
+    sent.length = 0;
+    await assert.rejects(api.get('/api/status'), /could not prove/);
+    await assert.rejects(api.post('/api/terminals/close', { id: 'x' }), /could not prove/);
+    assert.deepEqual(sent.map(s => s.path), ['/api/session/verify', '/api/session/verify'], 'only proofs were asked, no call');
+    assert.ok(sent.every(s => !s.secret), 'no request carried the secret');
+
+    // The real daemon answers again: it proves itself, then the call goes with the secret.
+    mode.squatter = false;
+    sent.length = 0;
+    assert.deepEqual(await api.get('/api/status'), { fine: true });
+    assert.deepEqual(sent.map(s => [s.path, s.secret]), [['/api/session/verify', false], ['/api/status', true]]);
+
+    // While /ws reconnects the doubt is the same: the events socket and the API share one link.
+    link.unproven = true;
+    mode.squatter = true;
+    sent.length = 0;
+    await assert.rejects(api.get('/api/status'), /could not prove/);
+    assert.ok(sent.every(s => !s.secret));
   });
 
   test('a page without a code and without a session asks for xdev-ai open and connects nothing', async () => {
@@ -110,6 +202,6 @@ describe('placeholder shell', () => {
     await until(() => /xdev-ai open/.test(shell.status()));
     assert.equal(shell.sockets.length, 0);
     assert.equal(shell.calls.length, 0);
-    shell.window.close();
+    shell.close();
   });
 });

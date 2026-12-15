@@ -437,6 +437,55 @@ describe('check 14: the Accounts API', () => {
     } finally { await t.stop(); }
   });
 
+  test('step E: open takes an optional project; the settings are read from its root, and a cwd outside it is 400', { skip, timeout: 120_000 }, async () => {
+    const t = await start();
+    try {
+      const account = (await t.page.add('claude', 'Work')).json.id;
+      const project = join(t.work, 'project'), inner = join(project, 'packages', 'app'), other = join(t.work, 'other');
+      for (const path of [inner, other, `${project}-sibling`]) mkdirSync(path, { recursive: true });
+      // A project is one the user added: a real folder that was never added is 404, and nothing is opened for it.
+      const before404 = (await t.page.terminals()).json.terminals.length;
+      assert.equal((await t.page.open({ account, action: 'open', cwd: inner, project })).status, 404, 'never added');
+      assert.equal((await t.page.terminals()).json.terminals.length, before404);
+      await t.daemon.projects.add({ path: project });
+      await t.daemon.projects.add({ path: other });
+      const reads = [];
+      const get = t.daemon.settings.get.bind(t.daemon.settings);
+      t.daemon.settings.get = (key, where) => { reads.push(where); return get(key, where); };
+
+      const open = await t.page.open({ account, action: 'open', cwd: inner, project });
+      assert.equal(open.status, 200, open.text);
+      assert.ok(reads.length > 0);
+      assert.ok(reads.every(where => where === project), `the workspace settings come from the project root, not the cwd: ${reads.join(', ')}`);
+      reads.length = 0;
+      await t.page.open({ account, action: 'open', cwd: inner });
+      assert.ok(reads.every(where => where === inner), 'without a project the cwd is still the place to look');
+
+      // Outside the project: 400, also through `..`, and nothing was opened for it.
+      const before = (await t.page.terminals()).json.terminals.length;
+      for (const cwd of [other, `${project}${sep}..${sep}other`, `${project}-sibling`, t.work]) {
+        const refused = await t.page.open({ account, action: 'open', cwd, project });
+        assert.equal(refused.status, 400, `${cwd}: ${refused.text}`);
+        assert.match(refused.json.error, /outside the project/);
+      }
+      assert.equal((await t.page.terminals()).json.terminals.length, before);
+      // A project that is not a path is 400; a path the user did not add (missing, or an existing folder) is 404.
+      for (const bad of ['relative', 5, '']) assert.equal((await t.page.open({ account, action: 'open', cwd: inner, project: bad })).status, 400, String(bad));
+      for (const unknown of [join(t.work, 'missing'), `${project}-sibling`]) assert.equal((await t.page.open({ account, action: 'open', cwd: inner, project: unknown })).status, 404, unknown);
+
+      // A .code-workspace project: its folders are the project's.
+      const workspace = join(t.work, 'two.code-workspace');
+      writeFileSync(workspace, JSON.stringify({ folders: [{ path: 'project' }, { path: 'other' }] }));
+      await t.daemon.projects.add({ path: workspace });
+      assert.equal((await t.page.open({ account, action: 'open', cwd: other, project: workspace })).status, 200);
+      const outside = await t.page.open({ account, action: 'open', cwd: t.work, project: workspace });
+      assert.equal(outside.status, 400, 'the folder holding the workspace file is not one of its folders');
+      // A sign-in without a cwd starts in the home folder and is not held to the project.
+      const signIn = await t.page.open({ account, action: 'signIn', project });
+      assert.equal(signIn.status, 200, signIn.text);
+    } finally { await t.stop(); }
+  });
+
   test('review 6: a cwd that does not answer in time is 400, not a hung request', { skip, timeout: 60_000 }, async () => {
     const data = folder();
     const { DaemonAccounts } = require('../dist/daemon/accounts.js');

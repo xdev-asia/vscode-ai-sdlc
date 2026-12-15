@@ -156,7 +156,7 @@ describe('unauthenticated routes (follow-up S1)', () => {
     const open = server.daemon.routes.filter(r => r.access !== 'session').map(r => `${r.access} ${r.method} ${String(r.path)}`);
     assert.deepEqual(open, [
       'static GET /',
-      'static GET /shell.js',
+      'static GET /^\\/web\\/(app\\.js|app\\.css)$/',
       'static GET /^\\/media\\/([A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*(\\.js|\\.css|\\.png|\\.svg))$/',
       'static GET /^\\/view\\/([a-z]+)$/',
       'bootstrap POST /api/session',
@@ -185,7 +185,21 @@ describe('unauthenticated routes (follow-up S1)', () => {
       'POST /api/accounts/rename',
       'POST /api/accounts/remove',
       'POST /api/accounts/open',
+      'GET /api/projects',
+      'POST /api/projects/add',
+      'POST /api/projects/remove',
+      'POST /api/projects/trust',
+      'GET /api/settings',
+      'POST /api/settings/set',
     ]);
+  });
+
+  test('a daemon built without projects or settings answers their routes with 503 once signed in', async () => {
+    const auth = { Origin: server.origin, Authorization: `Bearer ${session.secret}` };
+    assert.equal((await call(server.port, '/api/projects', { headers: auth })).status, 503);
+    assert.equal((await call(server.port, '/api/projects/add', { method: 'POST', headers: auth, body: { path: '/x' } })).status, 503);
+    assert.equal((await call(server.port, '/api/settings', { headers: auth })).status, 503);
+    assert.equal((await call(server.port, '/api/settings/set', { method: 'POST', headers: auth, body: { key: 'xdevAi.x', value: 1, level: 'user' } })).status, 503);
   });
 
   test('a daemon built without accounts answers the accounts API with 503 once signed in', async () => {
@@ -204,7 +218,10 @@ describe('unauthenticated routes (follow-up S1)', () => {
     const page = await call(server.port, '/');
     assert.equal(page.status, 200);
     assert.ok(!page.text.includes(session.secret) && !page.text.includes('9.9.9'));
-    assert.equal((await call(server.port, '/shell.js')).status, 200);
+    assert.equal((await call(server.port, '/web/app.js')).status, 200);
+    assert.equal((await call(server.port, '/web/app.css')).status, 200);
+    assert.equal((await call(server.port, '/web/session.js')).status, 401, 'only the bundle and its stylesheet are served from the page folder');
+    assert.equal((await call(server.port, '/web/app.js.LICENSE.txt')).status, 401);
     assert.equal((await call(server.port, '/media/squad.js')).status, 200);
     assert.equal((await call(server.port, '/media/claude-quota-settings.json')).status, 401, 'only scripts, styles, and images under /media');
     assert.equal((await call(server.port, '/media/..%2Fpackage.json')).status, 401);
@@ -413,7 +430,10 @@ describe('CSP and headers (minor: CSP as the spec says)', () => {
     assert.match(csp, /script-src 'self';/);
     assert.match(csp, /frame-src 'self'/);
     assert.match(csp, /frame-ancestors 'none'/);
-    assert.doesNotMatch(csp, /unsafe-inline|unsafe-eval/);
+    assert.doesNotMatch(csp, /unsafe-eval/);
+    // Scripts stay 'self'. Styles also allow inline ones: xterm.js writes <style> elements of its own (see shellCsp).
+    assert.doesNotMatch(/script-src [^;]*/.exec(csp)[0], /unsafe/);
+    assert.match(csp, /style-src 'self' 'unsafe-inline';/);
     assert.doesNotMatch(page.text, /<script(?![^>]*\bsrc=)[^>]*>/, 'no inline script in the page');
     assert.equal(page.headers['x-content-type-options'], 'nosniff');
     assert.equal(page.headers['access-control-allow-origin'], undefined);
