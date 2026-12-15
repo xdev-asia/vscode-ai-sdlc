@@ -7,6 +7,8 @@ const { join } = require('node:path');
 const { setTimeout: wait } = require('node:timers/promises');
 const { test } = require('node:test');
 const { createOps } = require('../server/ops-server.cjs');
+const squadApproveAll = require('../dist/squad-approve-all.js');
+const { ApproveSnapshots, offerSourceOf, refOf } = squadApproveAll;
 const { defaultSkills } = require('../dist/default-skills.js');
 const { SquadArtifacts } = require('../dist/squad-artifacts.js');
 const { SquadCustomizations } = require('../dist/squad-customizations.js');
@@ -105,6 +107,11 @@ async function site(t) {
       customizations: new SquadCustomizations(storage), memory: new SquadMemory(storage), artifacts: new SquadArtifacts(join(root, name, 'artifacts'))
     };
     squad.delivery = { skillsChanged: async () => { squad.refreshed.push('skills'); }, refresh: async () => { squad.refreshed.push('view'); } };
+    // What approve-all asks of the window: its snapshots, the source its list is made from, and the call that closes confirmations.
+    squad.approveSnapshots = new ApproveSnapshots();
+    squad.batches = [];
+    squad.batchApplied = results => { squad.batches.push(results); };
+    squad.pendingSource = () => ({ ...offerSourceOf(squad), maxParallel: 3, working: squad.busyRuns.length });
     const self = {
       name, id: made.machine.id, token: made.token, folder, trusted: true, settings: {}, commands: new Map(), opened: [], asked, audited, squad, answers: {},
       ask(kind, options, items) {
@@ -615,9 +622,10 @@ test('a yes on the web is carried out once by the machine that offered it, as it
   const linh = await person('linh');
   const offers = async () => (await linh('/api/state')).data.offers;
   const shown = await offers();
-  assert.deepEqual(shown.map(offer => offer.kind), ['plan', 'step', 'merge'], 'no push: it was not added on this computer');
+  // The list of approve-all (plan and step by default) is one offer more, now that the site keeps it; the single offers are what this test is about.
+  assert.deepEqual(shown.map(offer => offer.kind), ['all', 'plan', 'step', 'merge'], 'no push: it was not added on this computer');
   assert.ok(!JSON.stringify(shown).includes('private'), 'a brief stays on the machine');
-  assert.deepEqual((await page('/api/state')).offers.map(offer => offer.kind), ['plan', 'step'], 'an admin approves a plan or a step of another person\'s machine, and merges nothing');
+  assert.deepEqual((await page('/api/state')).offers.map(offer => offer.kind), ['all', 'plan', 'step'], 'an admin approves a plan or a step of another person\'s machine, and merges nothing');
 
   /** Looks again, as the window does every second, until `check` holds. */
   const until = async (check, what) => {
@@ -914,4 +922,291 @@ test('the team library never carries a spec digest: it is not sent, a pulled one
   await post({ artifacts: { remove: [name] } });
   await sync(a);
   assert.deepEqual((await a.squad.artifacts.list()).map(item => item.name).sort(), ['Design', name], 'a removal on the server does not remove the local digest');
+});
+
+/**
+ * A machine that offers approve-all to the web. The site is a stand-in after the connection: it keeps every picture the
+ * machine sends and hands out the decisions a test gives it, so the offer of kind `all` (which the real site does not take yet) can be seen.
+ * `approved` is how many stages of the workflow were approved: 1 puts the Design draft up, 5 puts a Release draft up.
+ */
+async function batchWorld(t, { approveAll = ['plan', 'step', 'stage'], web = ['plan', 'step', 'stage'], approved = 1 } = {}) {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { machine, answerWith } = await site(t);
+  const a = await machine('linh');
+  const calls = approvable(a);
+  a.squad.workflow = { id: 'w1', brief: 'Readiness', approved: Array.from({ length: approved }, (_, at) => `stage ${at}`), version: 2, draft: 'Design: add a probe.' };
+  await a.connect(['approvals', ...web]);
+  a.settings['xdevAi.squad.approveAllKinds'] = approveAll;
+  const pictures = [];
+  let handOut;
+  answerWith((request, response) => {
+    const reply = body => { response.writeHead(200, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); };
+    if (request.method === 'POST' && request.url.startsWith('/api/ingest')) {
+      const chunks = [];
+      request.on('data', chunk => chunks.push(chunk));
+      request.on('end', () => {
+        try { pictures.push(JSON.parse(Buffer.concat(chunks).toString())); } catch { /* not a picture */ }
+        reply({ ok: true });
+      });
+      return true;
+    }
+    if (handOut && request.url.startsWith('/api/machine/decisions')) {
+      const decisions = handOut;
+      handOut = undefined;
+      reply({ ok: true, decisions, next: 3 });
+      return true;
+    }
+    return false;
+  });
+  const world = {
+    a, calls, pictures,
+    give: decisions => { handOut = decisions; },
+    /** The offers of a picture sent now. */
+    offers: async () => {
+      await a.as(() => a.squad.observe.push());
+      return pictures.at(-1).offers ?? [];
+    },
+    all: async () => (await world.offers()).find(offer => offer.kind === 'all'),
+    decision: (id, offer, extra = {}) => ({ id: id.repeat(16), offer: offer.id, kind: offer.kind, seal: offer.seal, unchecked: false, by: 'LINH', user: 'linh', age: 1000, ...extra }),
+    /** Looks again, as the window does every second, until `check` holds. */
+    until: async (check, what) => {
+      for (const end = Date.now() + 60_000; Date.now() < end;) {
+        current = a;
+        t.mock.timers.tick(1_000);
+        await wait(15);
+        const value = await check();
+        if (value) return value;
+      }
+      assert.fail(`Waited in vain for ${what}.`);
+    },
+    answer: id => pictures.flatMap(picture => picture.decided ?? []).findLast(item => item.id === id),
+    /** What this machine wrote to its audit log about one decision. */
+    entries: id => a.audited.filter(item => item[3]?.decision === id),
+    spy: () => t.mock.method(squadApproveAll, 'approveBatch')
+  };
+  return world;
+}
+
+test('check 28: the batch offer lists the kinds approve-all and this computer both allow, and there is none when they share no kind', { timeout: 120_000 }, async t => {
+  const w = await batchWorld(t, { approveAll: ['plan', 'step', 'stage'], web: ['step', 'merge'] });
+  const offer = await w.all();
+  assert.match(offer.id, /^[0-9a-f]{16}$/);
+  assert.match(offer.seal, /^[0-9a-f]{64}$/);
+  assert.equal((await w.offers())[0].kind, 'all', 'the batch offer goes first, so the site\'s limit on offers never drops it');
+  assert.deepEqual([offer.shown.kinds, offer.shown.items.map(item => item.kind)], [['step'], ['step']], 'only the kind both allow');
+  assert.match(offer.shown.items[0].does, /^Start step 2 of 2 \(Review, sonnet\)/);
+  assert.ok(offer.shown.left.some(item => item.kind === 'plan' && /plan is not enabled for approve-all/.test(item.why)), 'what is not in the batch is named');
+  assert.ok(offer.shown.left.some(item => item.kind === 'merge' && /merge is not enabled for approve-all/.test(item.why)), 'a merge this computer takes but approve-all does not');
+  assert.ok(!JSON.stringify(offer).includes('private'), 'a brief stays on the machine');
+  assert.deepEqual((await w.offers()).filter(item => item.kind !== 'all').map(item => item.kind), ['step', 'merge'], 'the single offers are as before');
+
+  w.a.settings['xdevAi.squad.approveAllKinds'] = ['plan'];
+  assert.equal(await w.all(), undefined, 'approve-all allows plans, this computer takes steps: nothing in common');
+  assert.deepEqual((await w.offers()).map(item => item.kind), ['step', 'merge']);
+  w.a.settings['xdevAi.squad.approveAllKinds'] = [];
+  assert.equal(await w.all(), undefined, 'approve-all is off');
+  w.a.settings['xdevAi.squad.approveAllKinds'] = ['step'];
+  assert.ok(await w.all(), 'and back on');
+  delete w.a.settings['xdevAi.squad.approveAllKinds'];
+  assert.deepEqual((await w.all()).shown.kinds, ['step'], 'the setting\'s default is plan, step and stage');
+});
+
+for (const [side, remove] of [
+  ['approve-all', machine => { machine.settings['xdevAi.squad.approveAllKinds'] = ['plan', 'stage']; }],
+  ['this computer', machine => { machine.settings['xdevAi.observe.approvalKinds'] = ['plan', 'stage']; }]
+]) {
+  test(`check 28: a kind taken away from ${side} between the offer and the decision is refused at apply, and the rest goes on`, { timeout: 120_000 }, async t => {
+    const w = await batchWorld(t);
+    const offer = await w.all();
+    assert.deepEqual(offer.shown.items.map(item => item.kind), ['plan', 'stage', 'step']);
+    remove(w.a);
+    const decision = w.decision('1', offer, { refs: offer.shown.items.map(item => item.ref) });
+    w.give([decision]);
+    await w.until(() => w.answer(decision.id), 'the answer');
+    assert.deepEqual(w.calls.map(call => call[0]), ['approve', 'approveStage'], 'no step started');
+    const entries = w.a.audited.filter(item => item[0] === 'web');
+    assert.deepEqual(entries.map(item => [item[1], item[2]]), [['approve_all', true], ['approve_all_plan', true], ['approve_all_stage', true], ['approve_all_step', false]]);
+    assert.match(entries[3][4], /step is not enabled for approve-all/);
+    assert.equal(entries[3][3].state, 'refused');
+    assert.match(w.answer(decision.id).message, /1 refused/);
+  });
+}
+
+test('check 29, machine part: a decision on the batch offer is carried out once, through the core, with the snapshot this window made', { timeout: 120_000 }, async t => {
+  const w = await batchWorld(t);
+  const spy = w.spy();
+  const offer = await w.all();
+  const refs = offer.shown.items.map(item => item.ref);
+  assert.deepEqual(offer.shown.items.map(item => item.kind), ['plan', 'stage', 'step'], 'plan, stage, step');
+  const decision = w.decision('2', offer, { refs });
+  w.give([decision]);
+  const answer = await w.until(() => w.answer(decision.id), 'the answer');
+
+  assert.equal(spy.mock.callCount(), 1, 'the core is called once');
+  const [deps, snapshot, named, origin, signal, expect] = spy.mock.calls[0].arguments;
+  assert.match(snapshot, /^[0-9a-f]{8}$/, 'the snapshot of that offer');
+  assert.equal(deps.store, w.a.squad.approveSnapshots);
+  assert.equal(deps.decision, decision.id);
+  assert.deepEqual([named, origin, signal], [refs, { from: 'web', by: 'web: LINH', via: 'approve-all' }, undefined]);
+  assert.deepEqual([expect.count, [...expect.kinds].sort()], [3, ['plan', 'stage', 'step']]);
+  assert.match(w.a.squad.approveSnapshots.take(snapshot).refused, /used already/, 'the snapshot was used');
+
+  assert.deepEqual(w.calls.map(call => call[0]), ['approve', 'approveStage', 'runStep'], 'each through the method its own button calls, plan, stage, step');
+  assert.deepEqual(w.calls[0], ['approve', 'plan-1', 'human', { from: 'web', by: 'web: LINH', via: 'approve-all' }]);
+  assert.deepEqual(w.calls[1].slice(1, 3), ['w1', 1]);
+  assert.deepEqual(w.calls[1][5], { by: 'web: LINH', from: 'web', via: 'approve-all' });
+  assert.deepEqual(w.calls[2], ['runStep', 'run-1']);
+
+  // 1 + N entries, source web, and none of the single path's `web_all`.
+  const entries = w.a.audited.filter(item => item[0] === 'web');
+  assert.deepEqual(entries.map(item => [item[1], item[2]]), [['approve_all', true], ['approve_all_plan', true], ['approve_all_stage', true], ['approve_all_step', true]]);
+  assert.deepEqual([entries[0][3].surface, entries[0][3].count, entries[0][3].kinds, entries[0][3].decision], ['web', 3, ['plan', 'stage', 'step'], decision.id]);
+  assert.deepEqual(entries.slice(1).map(item => [item[3].via, item[3].surface, item[3].by, item[3].state]), Array(3).fill(['approve-all', 'web', 'web: LINH', 'done']));
+  assert.ok(!w.a.audited.some(item => item[1] === 'web_all'));
+
+  assert.equal(answer.ok, true);
+  assert.match(answer.message, /^Approved 1 plan and 1 stage\. Started 1 step; it is still running\./);
+  assert.equal(w.a.squad.batches.length, 1, 'confirmations of what was approved are closed');
+  assert.deepEqual(w.a.squad.batches[0].map(item => [item.kind, item.state]), [['plan', 'done'], ['stage', 'done'], ['step', 'done']]);
+  assert.ok(w.a.asked.some(item => item.kind === 'information' && /Approved on the operations web by LINH: .*Approved 1 plan and 1 stage/.test(item.message)));
+});
+
+test('check 30, machine part: a batch that was not offered, names what is not in its snapshot, or is carried out twice is refused', { timeout: 180_000 }, async t => {
+  // A Release draft waits, so the batch holds the plan and the step and leaves the stage out.
+  const w = await batchWorld(t, { approved: 5 });
+  const spy = w.spy();
+  const offer = await w.all();
+  assert.deepEqual(offer.shown.items.map(item => item.kind), ['plan', 'step']);
+  assert.ok(offer.shown.left.some(item => item.kind === 'stage' && /Release stage/.test(item.why)));
+  const [plan, step] = offer.shown.items.map(item => item.ref);
+  const stepOffer = (await w.offers()).find(item => item.kind === 'step');
+
+  const refused = async (id, decision, message) => {
+    w.give([{ ...decision, id: id.repeat(16) }]);
+    await w.until(() => w.answer(id.repeat(16)), 'the answer');
+    assert.equal(w.answer(id.repeat(16)).ok, false);
+    assert.match(w.answer(id.repeat(16)).message, message);
+    assert.deepEqual(w.calls, [], 'no method was called');
+  };
+  // An offer this window never made, of kind all.
+  await refused('a', { ...w.decision('a', { id: 'e'.repeat(16), kind: 'all', seal: 'e'.repeat(64) }), refs: [plan] }, /^This computer did not offer this\.$/);
+  assert.deepEqual(w.entries('a'.repeat(16)).map(item => item[1]), ['web_all']);
+  // A single offer of this window named as an `all`, and the batch offer named as a single kind.
+  await refused('b', { ...w.decision('b', offer), kind: 'step', refs: [plan] }, /^This computer did not offer this\.$/);
+  await refused('c', { ...w.decision('c', stepOffer), kind: 'all', refs: [plan] }, /^This computer did not offer this\.$/);
+  // Too old, and a seal that is not the offer's.
+  await refused('d', { ...w.decision('d', offer, { age: 600_001 }), refs: [plan] }, /older than ten minutes/);
+  await refused('e', { ...w.decision('e', offer), seal: '0'.repeat(64), refs: [plan] }, /changed on this computer after it was shown/);
+  // No refs, too many, and one that is not shaped like a ref.
+  await refused('f', w.decision('f', offer), /names no items/);
+  await refused('0', { ...w.decision('0', offer), refs: Array.from({ length: 21 }, (_, at) => `step:${at.toString(16).padStart(8, '0')}`) }, /names no items/);
+  await refused('9', { ...w.decision('9', offer), refs: [plan, 'step:zz'] }, /names no items/);
+  assert.equal(spy.mock.callCount(), 0, 'the core was not called for any of them');
+
+  // A ref that is not one of the offer's shown items refuses the whole decision before the core, also next to a ref that is: one `web_all` entry.
+  const foreign = [[refOf('step', 'run-9#0')], [plan, refOf('stage', 'w1#5')], [plan, refOf('merge', 'run-2')], [plan, step, 'step:00000000']];
+  for (const [at, refs] of foreign.entries()) {
+    const id = `${at + 1}`.repeat(16);
+    w.give([{ ...w.decision(`${at + 1}`, offer), refs }]);
+    await w.until(() => w.answer(id), 'the answer');
+    assert.equal(w.answer(id).ok, false);
+    assert.match(w.answer(id).message, /^This computer did not offer this\./);
+    assert.deepEqual(w.entries(id).map(item => [item[1], item[2]]), [['web_all', false]], 'one entry');
+    assert.deepEqual(w.calls, [], 'nothing was done');
+  }
+  assert.equal(spy.mock.callCount(), 0, 'the core was not called');
+  assert.deepEqual(w.a.squad.batches, [], 'a call refused as a whole closes nothing');
+
+  // A single step decision with `batch` and the refs of other offers is carried out as it is today, for its own offer.
+  const single = { ...w.decision('7', stepOffer), batch: true, refs: [plan, refOf('merge', 'run-2')] };
+  w.give([single]);
+  await w.until(() => w.answer(single.id), 'the answer');
+  assert.deepEqual(w.calls, [['runStep', 'run-1']]);
+  assert.equal(w.answer(single.id).ok, true);
+  assert.equal(spy.mock.callCount(), 0, 'not through the core');
+  assert.deepEqual(w.entries(single.id).map(item => item[1]), ['web_step']);
+
+  // The real decision runs once; handed over again, it is not carried out a second time.
+  const yes = { ...w.decision('8', offer), refs: [plan, step] };
+  w.give([yes]);
+  await w.until(() => w.answer(yes.id), 'the answer');
+  assert.deepEqual(w.calls.map(call => call[0]), ['runStep', 'approve', 'runStep']);
+  assert.equal(spy.mock.callCount(), 1);
+  await w.until(() => {
+    w.give([yes]);
+    return w.entries(yes.id).find(item => item[1] === 'web_all');
+  }, 'the refusal of a repeat');
+  assert.equal(w.entries(yes.id).find(item => item[1] === 'web_all')[3].refused, 'This yes was carried out before.');
+  assert.deepEqual(w.calls.map(call => call[0]), ['runStep', 'approve', 'runStep']);
+  assert.equal(spy.mock.callCount(), 1);
+});
+
+test('check 30: an item that went to left (too long for the batch) is not in what the offer carries out, and a yes that names it is refused as a whole', { timeout: 120_000 }, async t => {
+  const w = await batchWorld(t);
+  const spy = w.spy();
+  const first = await w.all();
+  const [plan, stage, step] = first.shown.items.map(item => item.ref);
+  assert.deepEqual(first.shown.items.map(item => item.kind), ['plan', 'stage', 'step']);
+  // The draft of the stage is now too long for a batch: the stage goes to `left` and is not in the list that is kept; the single offer still carries it.
+  w.a.squad.workflow.draft = `Design: ${'x'.repeat(9000)}`;
+  const offer = await w.all();
+  assert.deepEqual(offer.shown.items.map(item => item.ref), [plan, step]);
+  assert.ok(offer.shown.left.some(item => item.kind === 'stage' && /approve it alone/.test(item.why)), 'the stage is named in left');
+  const refused = w.decision('3', offer, { refs: [plan, stage, step] });
+  w.give([refused]);
+  await w.until(() => w.answer(refused.id), 'the answer');
+  assert.equal(w.answer(refused.id).ok, false);
+  assert.match(w.answer(refused.id).message, /^This computer did not offer this\./);
+  assert.deepEqual(w.entries(refused.id).map(item => [item[1], item[2]]), [['web_all', false]], 'one entry');
+  assert.deepEqual(w.calls, [], 'no Squad method was called');
+  assert.equal(spy.mock.callCount(), 0);
+  // The items it showed go through, and the stage is not approved.
+  const yes = w.decision('4', offer, { refs: [plan, step] });
+  w.give([yes]);
+  await w.until(() => w.answer(yes.id), 'the answer');
+  assert.deepEqual(w.calls.map(call => call[0]), ['approve', 'runStep']);
+  assert.equal(spy.mock.calls[0].arguments[5].count, 2);
+});
+
+test('a listener of batchApplied that throws adds no entry on top of the core\'s 1 + N', { timeout: 120_000 }, async t => {
+  const w = await batchWorld(t);
+  w.a.squad.batchApplied = () => { throw new Error('listener failed'); };
+  const offer = await w.all();
+  const refs = offer.shown.items.map(item => item.ref);
+  const decision = w.decision('5', offer, { refs });
+  w.give([decision]);
+  await w.until(() => w.answer(decision.id), 'the answer');
+  assert.equal(w.answer(decision.id).ok, true);
+  assert.deepEqual(w.a.audited.filter(item => item[0] === 'web').map(item => item[1]), ['approve_all', 'approve_all_plan', 'approve_all_stage', 'approve_all_step'], 'exactly 1 + N entries');
+  assert.ok(!w.a.audited.some(item => item[1] === 'web_all'));
+});
+
+test('check 30: with approve-all off, or nothing in common with this computer, a decision on the batch offer is refused before the core', { timeout: 120_000 }, async t => {
+  const w = await batchWorld(t);
+  const spy = w.spy();
+  const offer = await w.all();
+  const [ref] = offer.shown.items.map(item => item.ref);
+  w.a.settings['xdevAi.squad.approveAllKinds'] = [];
+  const decision = w.decision('5', offer, { refs: [ref] });
+  w.give([decision]);
+  await w.until(() => w.answer(decision.id), 'the answer');
+  assert.equal(w.answer(decision.id).ok, false);
+  assert.match(w.answer(decision.id).message, /approveAllKinds/);
+  assert.equal(spy.mock.callCount(), 0);
+  assert.deepEqual(w.calls, []);
+  assert.deepEqual(w.entries(decision.id).map(item => item[1]), ['web_all']);
+});
+
+test('check 31: a decision from before this change, with no refs and no kind all, is read as it was', { timeout: 120_000 }, async t => {
+  const w = await batchWorld(t);
+  const spy = w.spy();
+  const step = (await w.offers()).find(item => item.kind === 'step');
+  const decision = w.decision('6', step);
+  assert.equal('refs' in decision, false);
+  w.give([decision]);
+  await w.until(() => w.answer(decision.id), 'the answer');
+  assert.equal(w.answer(decision.id).ok, true);
+  assert.deepEqual(w.calls, [['runStep', 'run-1']]);
+  assert.equal(spy.mock.callCount(), 0);
+  assert.deepEqual(w.entries(decision.id).map(item => item[1]), ['web_step']);
 });

@@ -18,7 +18,7 @@ const { join, resolve } = require('node:path');
 const { Library } = require('./library.cjs');
 const { PayloadError, Store, readPayload } = require('./store.cjs');
 const { readBaseline, valueCsv, valueRows } = require('./value.cjs');
-const { isHex, mayDecide, staleMs } = require('./store.cjs');
+const { allLimits, isHex, offerKinds, mayDecide, mayDecideOffer, refPattern, staleMs } = require('./store.cjs');
 const { Push, PUSH_KINDS, OWNER_KINDS, PUSH_HOSTS, limits: pushLimits, endpointOf, readSubscription, subjectOf } = require('./push.cjs');
 /** A merge, a push, and a deploy need the password typed this recently; they use the git sign-in of the machine's owner. */
 const strongKinds = ['merge', 'push', 'deploy'];
@@ -589,14 +589,26 @@ function createOps({
     const found = store.findOffer(user, input.offer);
     if (!found) throw new HttpError(404, 'Không có việc chờ duyệt này, hoặc bạn không được xem.');
     const kind = found.offer?.kind ?? found.gone.kind;
-    if (!mayDecide(user, found.entry.m, kind)) {
+    // A yes to a list is a yes to every kind in it: the right is checked for each one, and the password rule applies if one is strong.
+    const kinds = found.offer ? offerKinds(found.offer) : [kind];
+    if (!(found.offer ? mayDecideOffer(user, found.entry.m, found.offer) : mayDecide(user, found.entry.m, kind))) {
       throw new HttpError(403, user.role === 'Viewer' ? 'Vai trò Viewer chỉ xem, không duyệt.'
-        : strongKinds.includes(kind) && found.entry.m !== user.username ? 'Merge, push và deploy dùng tài khoản git của chủ máy: chỉ chủ máy duyệt được.' : 'Bạn chỉ duyệt được việc trên máy của mình.');
+        : kinds.some(item => strongKinds.includes(item)) && found.entry.m !== user.username ? 'Merge, push và deploy dùng tài khoản git của chủ máy: chỉ chủ máy duyệt được.' : 'Bạn chỉ duyệt được việc trên máy của mình.');
     }
     if (!found.offer || found.offer.seal !== input.seal) throw new HttpError(409, 'Việc này đã đổi trên máy sau khi bạn mở nó. Xem lại bản mới rồi duyệt.');
     if (now() - found.last > staleMs) throw new HttpError(409, 'Máy này không gửi dữ liệu đã hơn 15 phút, nên không nhận được quyết định.');
     if (store.decided(input.offer)) throw new HttpError(409, 'Việc này đã có người duyệt.');
-    if (strongKinds.includes(kind)) {
+    // A yes to a list names what it says yes to: 1 to 20 refs, each one of the list's items. A single offer ignores the field.
+    let refs;
+    if (kind === 'all') {
+      const items = new Set(found.offer.shown.items.map(item => item.ref));
+      if (!Array.isArray(input.refs) || !input.refs.length || input.refs.length > allLimits.items
+        || !input.refs.every(ref => typeof ref === 'string' && refPattern.test(ref) && items.has(ref))) {
+        throw new HttpError(400, 'Yêu cầu không nêu đúng các việc trong danh sách duyệt tất cả (1 đến 20 việc, mỗi việc nằm trong danh sách).');
+      }
+      refs = [...new Set(input.refs)];
+    }
+    if (kinds.some(item => strongKinds.includes(item))) {
       const session = sessions.get(cookie(req)), byUser = `u:${account.username}`;
       if (now() - (session.typed ?? session.created) > freshPasswordMs) {
         if (typeof input.password !== 'string' || !input.password) return send(res, 401, { error: 'Nhập lại mật khẩu để duyệt việc này.', again: true });
@@ -612,7 +624,7 @@ function createOps({
     if (found.offer.unchecked && input.unchecked !== true) {
       throw new HttpError(400, 'Run này chưa được kiểm tra, hoặc kiểm tra thất bại. Xác nhận vẫn tiếp tục thì mới gửi được.');
     }
-    const decision = store.decide(randomBytes(8).toString('hex'), user, found, { from: address(req), unchecked: input.unchecked === true });
+    const decision = store.decide(randomBytes(8).toString('hex'), user, found, { from: address(req), unchecked: input.unchecked === true, refs });
     log(`decision ${decision.id}: ${user.username} said yes to ${kind} on machine ${found.entry.machine}`);
     announce(found.entry.p, 'state');
     return send(res, 200, { ok: true, decision: { id: decision.id, state: decision.state } });

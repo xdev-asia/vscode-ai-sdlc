@@ -79,7 +79,7 @@ export interface ObservePayload {
   live?: ObserveLive[];
   documents?: ObserveDocument[];
   /** What a person may say yes to on the web now; only with approvals on, and only of the kinds this computer allows. */
-  offers?: ObserveOffer[];
+  offers?: (ObserveOffer | ObserveAllOffer)[];
   /** What this computer did with decisions from the web since the last picture. */
   decided?: ObserveDecided[];
 }
@@ -121,6 +121,68 @@ export interface ObserveOffer {
     target?: string;
     title?: string;
     deploys?: { repo: string; from: string; to?: string }[];
+  };
+}
+
+/**
+ * The offer of approve-all: one yes for the list this computer made. It is not an `ApprovalKind` a person agrees to on its
+ * own (`approvalKinds` does not hold it): it exists only while its member kinds are agreed to. The site shows `shown`
+ * as it is, and sends back the id, the seal and the refs it listed; the computer carries them out through the core.
+ */
+export interface ObserveAllOffer {
+  id: string;
+  kind: 'all';
+  title: string;
+  /** A hash of the list of [ref, kind, seal] of its items: a decision whose seal differs is not carried out. */
+  seal: string;
+  shown: {
+    kinds: string[];
+    items: { ref: string; kind: string; title: string; does: string }[];
+    left: { kind: string; title: string; why: string }[];
+  };
+}
+
+/** The most items of what a batch leaves out that an offer names, and how long each line is. */
+const allLeftShown = 20;
+/** The longest `does` the site keeps whole (as a stage draft), and the share of the picture the shown text of one `all` offer may take (the site takes 2 MB). */
+const allDoesChars = 8000;
+const allShownChars = 64 * 1024;
+const allTooLong = 'too long for one web batch; approve it on its own';
+
+/**
+ * The offer of kind `all` for a list: its id and seal are made as the other offers' are, over the [ref, kind, seal] of
+ * each item in order. The seal of an item is not shown; the wording of `does` and `title` is not part of the seal, because
+ * what it says is decided by the state that the item's seal already covers.
+ */
+export function allOffer(list: {
+  kinds: readonly string[];
+  items: readonly { ref: string; kind: string; seal: string; title: string; does: string }[];
+  left: readonly { kind: string; title: string; why: string }[];
+}): ObserveAllOffer {
+  // The site keeps a `does` of up to 8,000 characters whole and the whole offer is held to allShownChars: an item that does
+  // not fit, in list order, is not in the offer (its single offer still carries it) and is named in `left` instead. No item is sent cut.
+  const kept: { ref: string; kind: string; seal: string; title: string; does: string }[] = [];
+  const tooLong: { kind: string; title: string; why: string }[] = [];
+  const items: ObserveAllOffer['shown']['items'] = [];
+  let used = 0;
+  for (const item of list.items) {
+    const shown = { ref: item.ref, kind: item.kind, title: clip(redactSecrets(item.title), 200), does: redactSecrets(item.does) };
+    const size = shown.ref.length + shown.kind.length + shown.title.length + shown.does.length;
+    if (shown.does.length > allDoesChars || used + size > allShownChars) {
+      tooLong.push({ kind: item.kind, title: item.title, why: allTooLong });
+      continue;
+    }
+    used += size;
+    kept.push(item);
+    items.push(shown);
+  }
+  const seal = createHash('sha256').update(JSON.stringify(['all', '', kept.map(item => [item.ref, item.kind, item.seal])])).digest('hex');
+  return {
+    id: hashOf(`all\n\n${seal}`), kind: 'all', title: `${kept.length} item${kept.length === 1 ? '' : 's'}`, seal,
+    shown: {
+      kinds: [...list.kinds], items,
+      left: [...tooLong, ...list.left].slice(0, allLeftShown).map(({ kind, title, why }) => ({ kind, title: clip(redactSecrets(title), 200), why: clip(redactSecrets(why), 300) }))
+    }
   };
 }
 
@@ -174,7 +236,7 @@ export interface ObserveSource {
   /** Approved stage results and the report; absent unless the user turned documents on. */
   documents?: ObserveDocument[];
   /** Offers for the web; absent unless the user turned approvals on. */
-  offers?: ObserveOffer[];
+  offers?: (ObserveOffer | ObserveAllOffer)[];
   decided?: ObserveDecided[];
 }
 

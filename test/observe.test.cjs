@@ -439,6 +439,59 @@ test('the payload carries offers and the answers to decisions only when there ar
   assert.equal(plain.decided, undefined);
 });
 
+test('the offer of kind all is sealed by the list of [ref, kind, seal] of its items, and is not a kind a person agrees to on its own', () => {
+  const { allOffer, approvalKinds, observeOffers } = require('../dist/observe.js');
+  assert.ok(!approvalKinds.includes('all'));
+  const items = [
+    { ref: 'plan:4f2a9c1e', kind: 'plan', seal: 'a'.repeat(64), title: 'Plan “x”', does: 'Approve the plan.' },
+    { ref: 'step:9c1e5f20', kind: 'step', seal: 'b'.repeat(64), title: 'Step 1 of 1', does: 'Start step 1.' }
+  ];
+  const left = [{ kind: 'merge', title: 'Merge “x”', why: 'merge is not enabled for approve-all' }];
+  const offer = allOffer({ kinds: ['plan', 'step'], items, left });
+  assert.match(offer.id, /^[0-9a-f]{16}$/);
+  assert.match(offer.seal, /^[0-9a-f]{64}$/);
+  assert.equal(offer.kind, 'all');
+  assert.equal(offer.title, '2 items');
+  assert.deepEqual(offer.shown, {
+    kinds: ['plan', 'step'], left,
+    items: [{ ref: 'plan:4f2a9c1e', kind: 'plan', title: 'Plan “x”', does: 'Approve the plan.' }, { ref: 'step:9c1e5f20', kind: 'step', title: 'Step 1 of 1', does: 'Start step 1.' }]
+  });
+  assert.ok(!JSON.stringify(offer).includes('b'.repeat(64)), 'the seal of an item is not shown');
+  assert.deepEqual(allOffer({ kinds: ['plan', 'step'], items, left }), offer, 'the same list gives the same offer');
+  // The seal follows the list of [ref, kind, seal]: a changed seal of one item, another ref and another order are another offer; the wording is not part of it.
+  const other = patch => allOffer({ kinds: ['plan', 'step'], items: items.map((item, at) => at === 1 ? { ...item, ...patch } : item), left });
+  assert.notEqual(other({ seal: 'c'.repeat(64) }).seal, offer.seal);
+  assert.notEqual(other({ ref: 'step:9c1e5f21' }).seal, offer.seal);
+  assert.notEqual(allOffer({ kinds: ['plan', 'step'], items: [...items].reverse(), left }).seal, offer.seal);
+  assert.equal(other({ title: 'Another title' }).seal, offer.seal);
+  // The single offers keep their kinds: there is no `all` among them.
+  const kinds = observeOffers(approvable()).map(item => item.kind);
+  assert.ok(!kinds.includes('all'));
+});
+
+test('the offer of kind all keeps its shown text within 64 KB: an item that does not fit, or whose does the site would cut, is named in left and never sent cut', () => {
+  const { allOffer } = require('../dist/observe.js');
+  const draft = index => `Draft ${index}\n${'x'.repeat(7000)}\nEnd ${index}`;
+  const items = Array.from({ length: 12 }, (_, index) => ({ ref: `stage:${String(index).padStart(8, '0')}`, kind: 'stage', seal: String(index % 10).repeat(64), title: `Stage ${index}`, does: draft(index) }));
+  const left = [{ kind: 'plan', title: 'Plan', why: 'a finding needs you' }];
+  const offer = allOffer({ kinds: ['stage'], items, left });
+  const text = JSON.stringify(offer.shown.items).length;
+  assert.ok(text <= 64 * 1024 + 4096, `the items take ${text}`);
+  assert.ok(offer.shown.items.length > 0 && offer.shown.items.length < 12);
+  assert.deepEqual(offer.shown.items.map(item => item.does), items.slice(0, offer.shown.items.length).map(item => draft(Number(item.ref.slice(6)))), 'the items that fit come first, in order, whole');
+  const dropped = items.slice(offer.shown.items.length);
+  assert.deepEqual(offer.shown.left.slice(0, dropped.length), dropped.map(item => ({ kind: 'stage', title: item.title, why: 'too long for one web batch; approve it on its own' })));
+  assert.deepEqual(offer.shown.left.at(-1), left[0], 'what the list left out before is still named');
+  assert.equal(offer.title, `${offer.shown.items.length} items`);
+  // The seal covers the items that are sent only.
+  assert.equal(allOffer({ kinds: ['stage'], items: items.slice(0, offer.shown.items.length), left }).seal, offer.seal);
+  // A does the site would cut (more than 8,000 characters) is never sent.
+  const huge = allOffer({ kinds: ['stage'], items: [{ ...items[0], does: 'y'.repeat(8001) }, items[1]], left: [] });
+  assert.deepEqual(huge.shown.items.map(item => item.ref), [items[1].ref]);
+  assert.equal(huge.shown.left[0].why, 'too long for one web batch; approve it on its own');
+  assert.equal(allOffer({ kinds: ['stage'], items: [{ ...items[0], does: 'y'.repeat(8000) }], left: [] }).shown.items[0].does.length, 8000);
+});
+
 test('one item syncs by what changed since both sides agreed', () => {
   assert.equal(syncAction('a', 'a', undefined), 'same');
   assert.equal(syncAction(undefined, undefined, 'a'), 'same');

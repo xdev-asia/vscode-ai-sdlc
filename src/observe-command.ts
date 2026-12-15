@@ -7,14 +7,14 @@ import {
   observeAddress, observeConsent, observeDocuments, observePayload, observeProject, ObserveSender, observeTokenPattern,
   type ObserveLive, type ObservePayload, type ObserveResult
 } from './observe';
-import { approvalKinds, defaultApprovalKinds, observeOffers, offerSubject, redactSecrets, type ApprovalKind, type ObserveDecided, type ObserveOffer } from './observe';
+import { allOffer, approvalKinds, defaultApprovalKinds, observeOffers, offerSubject, redactSecrets, type ApprovalKind, type ObserveAllOffer, type ObserveDecided, type ObserveOffer } from './observe';
 import {
   artifactHash, emptyLibraryBase, libraryBase, planCounts, planLibrarySync, type LibraryArtifact, type LibraryBase, type LibraryIndex, type LibraryLocal, type LibrarySkill
 } from './observe-library';
 import type { Overview } from './overview';
 import { artifactKinds, isDigest } from './squad-artifacts';
 import { isDigestName } from './spec-digest';
-import { executeOffer, implementCommandsOf, offerSourceOf } from './squad-approve-all';
+import { approveAllKinds, approveBatch, executeOffer, implementCommandsOf, offerSourceOf, pendingApprovals, type BatchKind, type PendingList } from './squad-approve-all';
 import { webBy, type SquadChat } from './squad-chat';
 import { skillDescriptionLimit, skillInstructionsLimit, skillNameLimit } from './squad-customizations';
 import { refusalStart, refusedSummary, type MemoryNote } from './squad-memory';
@@ -65,13 +65,22 @@ const proposalMs = 60_000;
 /** The kinds a yes on the web merges, pushes, or deploys with, which need the Squad view of this window. */
 const deliveryKinds: readonly ApprovalKind[] = ['merge', 'push', 'deploy'];
 
+/** The most refs one decision on the batch offer names, and what a ref looks like (a kind and 8 or 16 hex digits of a hash). */
+const refsLimit = 20;
+const refPattern = /^(plan|step|stage|merge):[0-9a-f]{8}([0-9a-f]{8})?$/;
+
 /** A decision as the operations web hands it over, checked field by field: the server is another machine. */
 interface Decision {
   id: string;
   offer: string;
-  kind: ApprovalKind;
+  kind: ApprovalKind | 'all';
   seal: string;
   unchecked: boolean;
+  /**
+   * Only on a decision of kind `all`: the refs of the items the person said yes to, at most 20, each shaped like a ref. Absent when
+   * the decision has none or has one that is not shaped like a ref; no other decision keeps one, whatever else it carries.
+   */
+  refs?: string[];
   /** The name of the person who said yes, and their user name. */
   by: string;
   user: string;
@@ -84,10 +93,15 @@ function readDecisions(value: unknown): Decision[] {
   const name = (item: unknown, max: number) => typeof item === 'string' ? item.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : '';
   return (Array.isArray(value) ? value : []).slice(0, 20).flatMap((raw): Decision[] => {
     const item = raw as Record<string, unknown> | null;
-    const kind = approvalKinds.find(candidate => candidate === item?.kind);
+    const kind = item?.kind === 'all' ? 'all' : approvalKinds.find(candidate => candidate === item?.kind);
     if (!item || typeof item !== 'object' || !hex(item.id, 16) || !hex(item.offer, 16) || !hex(item.seal, 64) || !kind) return [];
     const age = typeof item.age === 'number' && Number.isFinite(item.age) && item.age >= 0 ? item.age : Number.POSITIVE_INFINITY;
-    return [{ id: item.id, offer: item.offer, kind, seal: item.seal, unchecked: item.unchecked === true, by: name(item.by, 60) || name(item.user, 40) || 'someone', user: name(item.user, 40), age }];
+    // Only a decision on the batch offer has refs. A single decision with `refs` or `batch` is read as a single decision: they are dropped here.
+    const refs = kind === 'all' && Array.isArray(item.refs) && item.refs.length <= refsLimit && item.refs.every(ref => typeof ref === 'string' && refPattern.test(ref)) ? item.refs as string[] : undefined;
+    return [{
+      id: item.id, offer: item.offer, kind, seal: item.seal, unchecked: item.unchecked === true, by: name(item.by, 60) || name(item.user, 40) || 'someone', user: name(item.user, 40), age,
+      ...(refs ? { refs } : {})
+    }];
   });
 }
 
@@ -226,8 +240,11 @@ export function registerObserve(
   let syncing: Promise<Record<string, unknown>> | undefined;
   let named: { folder: string; time: number; project: { id: string; name: string } } | undefined;
   const hashes = new Map<string, string>();
-  /** The offers this window sent, by id, with when they were last in a picture: a yes is taken only for these. */
-  const made = new Map<string, { offer: ObserveOffer; at: number }>();
+  /**
+   * The offers this window sent, by id, with when they were last in a picture: a yes is taken only for these. The offer of
+   * kind `all` keeps the list it was made from, whose snapshot a decision on it is carried out against.
+   */
+  const made = new Map<string, { offer: ObserveOffer | ObserveAllOffer; at: number; list?: PendingList }>();
   /** What this window did with decisions, sent with the next picture; and the decisions being carried out now. */
   let answers: ObserveDecided[] = [];
   const inFlight = new Set<string>();
@@ -282,10 +299,46 @@ export function registerObserve(
     return observeOffers({ ...offerSourceOf(squad, snapshot), kinds, pushes, deploys });
   }
 
+  /**
+   * The kinds approve-all applies from the web: xdevAi.squad.approveAllKinds and what a person on the web may say yes to on this
+   * computer, both read now. Empty turns the batch offer off.
+   */
+  const batchKindsNow = (): BatchKind[] => {
+    const allowed = allowedKinds();
+    return approveAllKinds(vscode.workspace.getConfiguration('xdevAi.squad').get<unknown>('approveAllKinds')).filter(kind => allowed.includes(kind));
+  };
+
+  /**
+   * The one offer of kind `all`: what a batch carries out of the web's kinds, as the core lists it, with what it leaves out.
+   * None when no kind is on or nothing is listed. A list that cannot be made (the core refuses two items with one ref) is no offer.
+   */
+  function batchOffer(): { offer: ObserveAllOffer; list: PendingList } | undefined {
+    const kinds = batchKindsNow();
+    if (!kinds.length) return undefined;
+    try {
+      const list = pendingApprovals(squad.pendingSource(), kinds);
+      if (!list.items.length) return undefined;
+      const offer = allOffer({ kinds: list.snapshot.kinds, items: list.items, left: list.left });
+      // Nothing fits in one web batch: there is no offer, and each single offer is still there.
+      if (!offer.shown.items.length) return undefined;
+      // What a yes is carried out against is what the offer showed and sealed: an item that went to `left` is not in the list that is kept.
+      const shown = new Set(offer.shown.items.map(item => item.ref));
+      const kept: PendingList = { ...list, snapshot: { ...list.snapshot, items: list.snapshot.items.filter(item => shown.has(item.ref)) }, items: list.items.filter(item => shown.has(item.ref)) };
+      return { offer, list: kept };
+    } catch {
+      return undefined;
+    }
+  }
+
   /** The offers of the next picture, remembered as made by this window. */
-  async function offersToSend(): Promise<ObserveOffer[] | undefined> {
-    const now = Date.now(), offers = await offersNow(allowedKinds());
-    for (const offer of offers) made.set(offer.id, { offer, at: now });
+  async function offersToSend(): Promise<(ObserveOffer | ObserveAllOffer)[] | undefined> {
+    const now = Date.now(), singles = await offersNow(allowedKinds());
+    const batch = batchOffer();
+    // First, so that the site's limit on offers in a picture never drops it.
+    const offers: (ObserveOffer | ObserveAllOffer)[] = [...(batch ? [batch.offer] : []), ...singles];
+    for (const offer of singles) made.set(offer.id, { offer, at: now });
+    // The list is kept with the offer: a yes on it is carried out against that list, put in the store when it is carried out, so it never expires while the offer is fresh.
+    if (batch) made.set(batch.offer.id, { offer: batch.offer, at: now, list: batch.list });
     for (const [id, item] of made) if (now - item.at > madeMs) made.delete(id);
     return offers.length ? offers : undefined;
   }
@@ -583,7 +636,8 @@ export function registerObserve(
   function offerGlance(): string {
     if (!allowedKinds().length) return '';
     const { runs, workflow, plan } = squad.snapshot();
-    return JSON.stringify([runs.map(run => (run.trees ?? []).map(tree => [tree.commit, tree.merged, tree.pushed?.time, tree.deploy?.time])), workflow?.draft?.length, plan?.jobs.length, allowedKinds(), implementCommands(), squad.defaultBudget?.()]);
+    return JSON.stringify([runs.map(run => (run.trees ?? []).map(tree => [tree.commit, tree.merged, tree.pushed?.time, tree.deploy?.time])), workflow?.draft?.length, plan?.jobs.length, allowedKinds(), implementCommands(), squad.defaultBudget?.(),
+      vscode.workspace.getConfiguration('xdevAi.squad').get<unknown>('approveAllKinds')]);
   }
 
   /** Asks for decisions while this window has offers that a person may still say yes to: every three seconds, or as the server says. */
@@ -620,13 +674,16 @@ export function registerObserve(
   }
 
   /** Writes what was done with a decision: its answer goes with the next picture, which is sent at the next look. */
-  function answerDecision(decision: Decision, ok: boolean, message: string, offer?: ObserveOffer, error?: unknown): void {
+  function answerDecision(decision: Decision, ok: boolean, message: string, offer?: ObserveOffer, error?: unknown, written = false): void {
     const text = redactSecrets(message.replace(/\s+/g, ' ').trim()).slice(0, 200);
     answers = [...answers.filter(item => item.id !== decision.id), { id: decision.id, ok, message: text }].slice(-50);
-    void audit.record('web', `web_${decision.kind}`, ok, {
-      decision: decision.id, offer: decision.offer, by: decision.by, user: decision.user, ...(offer ? { [offer.run ? 'runId' : offer.workflow ? 'workflowId' : 'planId']: offerSubject(offer) } : {}),
-      ...(decision.unchecked ? { unchecked: true } : {}), ...(ok ? {} : { refused: text })
-    }, error);
+    // Once the core ran, its entries (`approve_all` and one per item) are the record: no entry of this one is added to them.
+    if (!written) {
+      void audit.record('web', `web_${decision.kind}`, ok, {
+        decision: decision.id, offer: decision.offer, by: decision.by, user: decision.user, ...(offer ? { [offer.run ? 'runId' : offer.workflow ? 'workflowId' : 'planId']: offerSubject(offer) } : {}),
+        ...(decision.unchecked ? { unchecked: true } : {}), ...(ok ? {} : { refused: text })
+      }, error);
+    }
     glanced = '';
   }
 
@@ -643,11 +700,13 @@ export function registerObserve(
       void vscode.window.showWarningMessage(`A yes on the operations web by ${decision.by} was not carried out: ${message}`);
     };
     try {
+      // A yes on the batch offer is the one way to approve several items with one decision, and it goes through the core.
+      if (decision.kind === 'all') return await carryOutAll(decision, refuse);
       if (!allowedKinds().includes(decision.kind)) {
         return refuse(flag('approvals') ? `This computer does not take a yes for “${decision.kind}” from the web.` : 'Approvals from the web are off on this computer.');
       }
       const mine = made.get(decision.offer)?.offer;
-      if (!mine || mine.kind !== decision.kind) return refuse('This computer did not offer this.');
+      if (!mine || mine.kind === 'all' || mine.kind !== decision.kind) return refuse('This computer did not offer this.');
       const now = (await offersNow([decision.kind])).find(offer => offer.id === decision.offer);
       if (!now || now.seal !== decision.seal || mine.seal !== decision.seal) return refuse('What was approved changed on this computer after it was shown. Nothing was done.', mine);
       if (!(decision.age <= decisionMs)) return refuse('The yes is older than ten minutes. Nothing was done.', mine);
@@ -670,6 +729,61 @@ export function registerObserve(
       }
     } finally {
       inFlight.delete(decision.id);
+    }
+  }
+
+  /**
+   * A yes on the batch offer. Checks, in this order: a kind of approve-all is on for the web here; this window made that offer
+   * with this seal; the yes is at most ten minutes old; it was not carried out before; it names refs. Then the list the offer
+   * was made from is kept as a snapshot and `approveBatch` carries out the refs, each through the method its own button calls,
+   * after it applies every rule of the list again on what waits now. The core writes the `approve_all` entry and one entry per
+   * item, so the answer adds none. A ref that is not in the list refuses the whole decision, in the core, with nothing done.
+   */
+  async function carryOutAll(decision: Decision, refuse: (message: string) => void): Promise<void> {
+    if (!batchKindsNow().length) {
+      return refuse(flag('approvals') ? 'Approve all is off on this computer: xdevAi.squad.approveAllKinds and the kinds a person on the web may approve here have nothing in common.'
+        : 'Approvals from the web are off on this computer.');
+    }
+    const mine = made.get(decision.offer);
+    if (!mine?.list || mine.offer.kind !== 'all') return refuse('This computer did not offer this.');
+    if (mine.offer.seal !== decision.seal) return refuse('What was approved changed on this computer after it was shown. Nothing was done.');
+    if (!(decision.age <= decisionMs)) return refuse('The yes is older than ten minutes. Nothing was done.');
+    const done = context.workspaceState.get<string[]>(decidedKey) ?? [];
+    if (done.includes(decision.id)) return refuse('This yes was carried out before.');
+    const refs = decision.refs;
+    if (!refs?.length) return refuse('The yes names no items to approve. Nothing was done.');
+    // As a whole, before the core: a ref the offer did not show (one that went to `left`, or any other) is not carried out.
+    const shownRefs = new Set(mine.offer.shown.items.map(item => item.ref));
+    if (refs.some(ref => !shownRefs.has(ref))) return refuse('This computer did not offer this. Nothing was done.');
+    // Kept before it is carried out: a window that stops halfway never carries it out a second time.
+    await context.workspaceState.update(decidedKey, [...done, decision.id].slice(-200));
+    const items = mine.list.snapshot.items;
+    const by = webBy(decision.by), what = `${refs.length} item${refs.length === 1 ? '' : 's'} in one batch`;
+    try {
+      // The list is put in the store now, so that it is as young as the yes and not older than the offer's last picture.
+      const snapshot = squad.approveSnapshots.put(mine.list);
+      const result = await approveBatch({
+        squad, store: squad.approveSnapshots, read: () => squad.pendingSource(),
+        // Read at the apply: a kind taken from either side since the offer is refused item by item.
+        kinds: () => batchKindsNow(), audit: { record: (...entry) => audit.record(...entry) }, decision: decision.id
+      }, snapshot, refs, { from: 'web', by, via: 'approve-all' }, undefined, {
+        count: refs.length, kinds: [...new Set(refs.flatMap(ref => items.filter(item => item.ref === ref).map(item => item.kind)))]
+      });
+      const ok = result.refused === undefined && result.summary.approved + result.summary.started > 0;
+      // A batch refused for an audit log that cannot be written has no entry of its own: the answer writes the one a refusal writes.
+      answerDecision(decision, ok, result.text, undefined, undefined, !/^The audit log could not be written/.test(result.refused ?? ''));
+      // What a batch approved closes a confirmation that waits for the same yes.
+      // The core has written its entries and the answer is kept: a listener that fails adds nothing to them.
+      if (result.refused === undefined) {
+        try { squad.batchApplied(result.results); } catch { /* the entries of the core are the record */ }
+      }
+      const text = redactSecrets(result.text.replace(/\s+/g, ' ').trim()).slice(0, 200);
+      void (ok ? vscode.window.showInformationMessage(`Approved on the operations web by ${decision.by}: ${what}. ${text}`)
+        : vscode.window.showWarningMessage(`A yes on the operations web by ${decision.by} was not carried out: ${text}`));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      answerDecision(decision, false, message, undefined, error);
+      void vscode.window.showWarningMessage(`Approved on the operations web by ${decision.by}: ${what}. It was not done: ${message}`);
     }
   }
 
