@@ -155,12 +155,48 @@ describe('permissions (D3)', () => {
     for (const name of ['media', 'geolocation', 'notifications', 'clipboard-read']) assert.ok(electronPermissions.includes(name), name);
   });
 
+  const typesFile = join(__dirname, '..', 'desktop', 'node_modules', 'electron', 'electron.d.ts');
+  test('the list is the permission type of electron.d.ts', { skip: !require('node:fs').existsSync(typesFile) && 'desktop/node_modules is not installed' }, () => {
+    const source = require('node:fs').readFileSync(typesFile, 'utf8').replace(/\r\n/g, '\n');
+    const line = source.split('\n').find(text => text.includes('setPermissionCheckHandler(handler: (('));
+    assert.ok(line, 'the declaration of setPermissionCheckHandler was found');
+    const names = [...line.matchAll(/'([A-Za-z-]+)'/g)].map(match => match[1]);
+    assert.deepEqual([...electronPermissions].sort(), [...new Set(names)].sort());
+  });
+
   test('every permission the table allows is a name of the list', () => {
     for (const name of allowedPermissions) assert.ok(electronPermissions.includes(name), name);
   });
 });
 
+describe('downloads and refusal counting', () => {
+  const { downloadFileName, createRefusalCounter } = require('../dist/desktop/policy.js');
+
+  test('downloadFileName keeps a plain name and drops folders, bad characters, and leading dots', () => {
+    assert.equal(downloadFileName('accounts.json'), 'accounts.json');
+    assert.equal(downloadFileName('..\\..\\evil\\a.json'), 'a.json');
+    assert.equal(downloadFileName('/etc/passwd'), 'passwd');
+    assert.equal(downloadFileName('a<b>:c|d?.txt'), 'a_b__c_d_.txt');
+    assert.equal(downloadFileName('.bashrc'), 'bashrc');
+    assert.equal(downloadFileName(''), 'download');
+    assert.equal(downloadFileName('...'), 'download');
+    assert.equal(downloadFileName('x'.repeat(300)).length, 120);
+  });
+
+  test('the refusal counter counts one navigation once, and a later one again', () => {
+    const counter = createRefusalCounter(1000);
+    counter.note('https://example.com/', 10);
+    counter.note('https://example.com/', 20);
+    counter.note('https://example.com/', 30);
+    assert.equal(counter.count(), 1);
+    counter.note('https://other.example/', 40);
+    assert.equal(counter.count(), 2);
+    counter.note('https://other.example/', 2000);
+    assert.equal(counter.count(), 3);
+  });
+});
+
 test('policy.ts imports no electron', () => {
-  const source = require('node:fs').readFileSync(join(__dirname, '..', 'src', 'desktop', 'policy.ts'), 'utf8');
+  const source = require('node:fs').readFileSync(join(__dirname, '..', 'src', 'desktop', 'policy.ts'), 'utf8').replace(/\r\n/g, '\n');
   assert.doesNotMatch(source, /from\s+['"]electron['"]|require\(['"]electron['"]\)/);
 });

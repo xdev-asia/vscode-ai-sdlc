@@ -1,0 +1,14 @@
+{
+  "name": "xdev-ai-desktop",
+  "private": true,
+  "version": "0.0.0",
+  "description": "The xDev AI desktop app (Electron). See docs/specs/2026-12-15-desktop-app-design.md.",
+  "main": "app/main.js",
+  "scripts": {
+    "pack": "electron-builder --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0"
+  }
+}

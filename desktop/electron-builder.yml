@@ -1,0 +1,40 @@
+# The xDev AI desktop app (docs/specs/2026-12-15-desktop-app-design.md, section 8). Unsigned: CI sets CSC_IDENTITY_AUTO_DISCOVERY=false and passes --publish never.
+# Run `node scripts/desktop-stage.cjs` first: it writes app/main.js and ../build/desktop/ (the daemon package folder and the bundled Node).
+appId: asia.xdev.ai
+productName: xDev AI
+directories:
+  output: out
+files:
+  - app/main.js
+  - package.json
+# The daemon and the bundled Node stay outside the asar archive: a spawned script and a native module cannot live inside one (spec section 10, result 2).
+extraResources:
+  - from: ../build/desktop/daemon
+    to: daemon
+  - from: ../build/desktop/node
+    to: node
+npmRebuild: false
+publish: null
+# The macOS .icns needs a source of at least 512x512 (app-builder-lib/out/util/iconConverter.js:251-253); the extension icon is 256x256.
+icon: ../server/public/icon-512.png
+# The app binary never acts as Node (the daemon runs under the bundled Node), so both fuses are off.
+electronFuses:
+  runAsNode: false
+  enableNodeCliInspectArguments: false
+win:
+  target:
+    - target: nsis
+      arch: x64
+  artifactName: xDev-AI-Setup-${version}-x64.${ext}
+mac:
+  target:
+    - target: dmg
+      arch: arm64
+  artifactName: xDev-AI-${version}-arm64.${ext}
+  # Ad-hoc signature, no certificate. `identity: null` skips signing (app-builder-lib/out/mac/MacTargetHelper.js:13-19), and the fuses above are
+  # flipped inside the app binary (out/platformPackager.js:254-255); an arm64 binary changed after Electron's own ad-hoc signature may not start.
+  # electron-builder signs right after the fuses (out/platformPackager.js:257-258, comment at :261), and identity "-" opts in to ad-hoc signing
+  # (MacTargetHelper.js:37-44; out/options/macOptions.d.ts:23-27). That text says the default hardened runtime with an ad-hoc signature needs the
+  # disable-library-validation entitlement, "otherwise set hardenedRuntime: false", so it is off here. The macOS smoke step in CI is the proof.
+  identity: '-'
+  hardenedRuntime: false

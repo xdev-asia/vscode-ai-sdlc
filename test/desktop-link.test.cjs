@@ -169,6 +169,6 @@ test('the import list sees double quotes, require(, import( and a bare import', 
 });
 
 test('daemon-link.ts imports daemon-start.ts and paths.ts only: no electron, no cli', () => {
-  const source = readFileSync(join(__dirname, '..', 'src', 'desktop', 'daemon-link.ts'), 'utf8');
+  const source = readFileSync(join(__dirname, '..', 'src', 'desktop', 'daemon-link.ts'), 'utf8').replace(/\r\n/g, '\n');
   assert.deepEqual(importsOf(source), ['../daemon/daemon-start', '../daemon/paths']);
 });

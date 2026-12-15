@@ -1,0 +1,285 @@
+name: Build the xDev AI desktop app
+
+# Builds the desktop app's installers (docs/specs/2026-12-15-desktop-app-design.md, section 8): Windows x64 and macOS arm64 only. They are
+# unsigned: no certificate, no notarisation and no Apple account are used (open question 3), and electron-builder never publishes
+# (--publish never) and makes no update feed. Nothing here needs a credential of the repository.
+#
+# - A pull request that touches the desktop files builds the app and runs the packed app's --smoke; it makes no installer and uploads nothing.
+# - A tag v* (or workflow_dispatch with the tag) also checks that the tag is v<version of package.json>, makes the installers and keeps them as
+#   workflow artifacts.
+# - The release job adds them to the GitHub Release of the tag only when the repository variable DESKTOP_RELEASE is "true" and the run is in
+#   xdev-asia/vscode-ai-sdlc.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to build, for example v0.10.0 (it must equal v plus the version in package.json)'
+        required: true
+        type: string
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - 'scripts/desktop-stage.cjs'
+      - 'scripts/pack-web.cjs'
+      - 'package.json'
+      - 'src/desktop/**'
+      - 'src/daemon/**'
+      - '.github/workflows/desktop.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            node_platform: win-x64
+            node_archive: zip
+            node_file: node.exe
+            app: out/win-unpacked/xDev AI.exe
+            installer: desktop/out/*.exe
+          - os: macos-latest
+            node_platform: darwin-arm64
+            node_archive: tar.gz
+            node_file: bin/node
+            app: out/mac-arm64/xDev AI.app/Contents/MacOS/xDev AI
+            installer: desktop/out/*.dmg
+    defaults:
+      run:
+        shell: bash
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Check the release tag
+        if: github.event_name != 'pull_request'
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          if [[ "$TAG" != "v$version" || ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "The tag must be v<version of package.json> with a stable version (vMAJOR.MINOR.PATCH); got $TAG for $version." >&2
+            exit 1
+          fi
+      - run: npm ci
+      - run: npm run build
+      - name: Download the Node binary and check it against SHASUMS256.txt
+        env:
+          NODE_PLATFORM: ${{ matrix.node_platform }}
+          NODE_ARCHIVE: ${{ matrix.node_archive }}
+          NODE_FILE: ${{ matrix.node_file }}
+        run: |
+          version=$(node -p 'process.version')
+          name="node-$version-$NODE_PLATFORM"
+          archive="$name.$NODE_ARCHIVE"
+          dist="$RUNNER_TEMP/node-dist"
+          mkdir "$dist"
+          curl --fail --silent --show-error --location --retry 3 --output "$dist/$archive" "https://nodejs.org/dist/$version/$archive"
+          curl --fail --silent --show-error --location --retry 3 --output "$dist/SHASUMS256.txt" "https://nodejs.org/dist/$version/SHASUMS256.txt"
+          awk -v file="$archive" '$2 == file' "$dist/SHASUMS256.txt" > "$dist/expected.txt"
+          if [[ $(wc -l < "$dist/expected.txt") -ne 1 ]]; then
+            echo "SHASUMS256.txt for $version has no single line for $archive." >&2
+            exit 1
+          fi
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd "$dist" && sha256sum -c expected.txt)
+          else
+            (cd "$dist" && shasum -a 256 -c expected.txt)
+          fi
+          if [[ "$NODE_ARCHIVE" == zip ]]; then
+            ARCHIVE="$dist/$archive" DEST="$dist" pwsh -NoProfile -Command 'Expand-Archive -LiteralPath $env:ARCHIVE -DestinationPath $env:DEST'
+          else
+            tar -xzf "$dist/$archive" -C "$dist"
+          fi
+          test -f "$dist/$name/$NODE_FILE"
+          test -f "$dist/$name/LICENSE"
+          echo "NODE_BIN=$dist/$name/$NODE_FILE" >> "$GITHUB_ENV"
+          echo "NODE_LICENSE=$dist/$name/LICENSE" >> "$GITHUB_ENV"
+      - name: Stage the app with the smoke build
+        run: node scripts/desktop-stage.cjs --smoke --strict --node "$NODE_BIN" --node-license "$NODE_LICENSE"
+      - name: Install the desktop dependencies
+        working-directory: desktop
+        run: npm ci
+      - name: Type-check the desktop app
+        run: npx tsc -p desktop/tsconfig.json
+      - name: Pack the app folder
+        working-directory: desktop
+        run: npx --no-install electron-builder --dir --publish never
+      - name: Run the packed app with --smoke
+        timeout-minutes: 5
+        env:
+          APP: desktop/${{ matrix.app }}
+        run: |
+          status=0
+          "$APP" --smoke > "$RUNNER_TEMP/smoke.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/smoke.log"
+          if [[ $status -ne 0 ]]; then
+            echo "The packed app's --smoke run exited with $status." >&2
+            exit "$status"
+          fi
+          # Exit 0 is not enough: the run must also have printed its own result line, with the marker and "ok":true.
+          if ! grep -Eq '"marker":"__XDEV_AI_SMOKE__".*"ok":true|"ok":true.*"marker":"__XDEV_AI_SMOKE__"' "$RUNNER_TEMP/smoke.log"; then
+            echo 'The packed app exited 0 but printed no {"marker":"__XDEV_AI_SMOKE__","ok":true} line: the smoke run did not run.' >&2
+            exit 1
+          fi
+      - name: Bundle the release main process
+        if: github.event_name != 'pull_request'
+        run: |
+          node scripts/desktop-stage.cjs --strict --node "$NODE_BIN" --node-license "$NODE_LICENSE"
+          main=desktop/app/main.js
+          test -f "$main"
+          if grep -q 'runCli(' "$main"; then
+            echo "$main holds runCli( : the app bundled the CLI (check D20)." >&2
+            exit 1
+          fi
+          if grep -q '__XDEV_AI_SMOKE__' "$main"; then
+            echo "$main holds the smoke marker: the release build has smoke code (check D12)." >&2
+            exit 1
+          fi
+      - name: Pack the installer
+        if: github.event_name != 'pull_request'
+        working-directory: desktop
+        run: |
+          version=$(node -p 'require("../package.json").version')
+          rm -rf out
+          npx --no-install electron-builder --publish never -c.extraMetadata.version="$version"
+      - name: Check that spawn-helper is executable (macOS)
+        if: github.event_name != 'pull_request' && runner.os == 'macOS'
+        run: |
+          check_helpers() {
+            local count=0 file
+            while IFS= read -r file; do
+              if [[ ! -x "$file" ]]; then
+                echo "$file is not executable." >&2
+                return 1
+              fi
+              count=$((count + 1))
+            done < <(find "$1/Contents/Resources/daemon" -name spawn-helper -type f)
+            if [[ $count -eq 0 ]]; then
+              echo "No spawn-helper under $1." >&2
+              return 1
+            fi
+            echo "$count spawn-helper file(s) are executable in $1"
+          }
+          check_helpers "desktop/out/mac-arm64/xDev AI.app"
+          dmgs=(desktop/out/*.dmg)
+          if [[ ${#dmgs[@]} -ne 1 || ! -f "${dmgs[0]}" ]]; then
+            echo "Expected one .dmg in desktop/out, found: ${dmgs[*]}" >&2
+            exit 1
+          fi
+          mnt=$(mktemp -d)
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "${dmgs[0]}"
+          trap 'hdiutil detach "$mnt" || true' EXIT
+          check_helpers "$mnt/xDev AI.app"
+      - name: Put the installer sizes in the job summary
+        if: github.event_name != 'pull_request'
+        env:
+          INSTALLER: ${{ matrix.installer }}
+        run: |
+          files=($INSTALLER)
+          if [[ ${#files[@]} -ne 1 || ! -f "${files[0]}" ]]; then
+            echo "Expected one installer matching $INSTALLER, found: ${files[*]}" >&2
+            exit 1
+          fi
+          {
+            echo "### Installer size on $RUNNER_OS (no budget yet)"
+            echo
+            echo "| File | Bytes |"
+            echo "| --- | --- |"
+            for file in "${files[@]}"; do
+              echo "| $(basename "$file") | $(wc -c < "$file" | tr -d ' ') |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: github.event_name != 'pull_request'
+        with:
+          name: desktop-${{ matrix.os }}
+          path: ${{ matrix.installer }}
+          if-no-files-found: error
+
+  release:
+    name: Add the installers to the GitHub Release
+    if: github.event_name != 'pull_request' && github.repository == 'xdev-asia/vscode-ai-sdlc' && vars.DESKTOP_RELEASE == 'true'
+    needs: build
+    # It runs no code of the repository: it needs bash, sha256sum and the gh command, which this runner has.
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      # Only CHANGELOG.md is read, for the release notes; no code of the repository is run.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: release
+      - name: Write SHA256SUMS
+        working-directory: release
+        run: |
+          exe=(*.exe)
+          dmg=(*.dmg)
+          if [[ ${#exe[@]} -ne 1 || ! -f "${exe[0]}" || ${#dmg[@]} -ne 1 || ! -f "${dmg[0]}" ]]; then
+            echo "Expected one .exe and one .dmg in the artifacts." >&2
+            ls -l >&2
+            exit 1
+          fi
+          sha256sum -- "${exe[0]}" "${dmg[0]}" > SHA256SUMS
+          cat SHA256SUMS
+      - name: Create the release or add the files it lacks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          files=(release/*.exe release/*.dmg release/SHA256SUMS)
+          upload_missing() {
+            local existing file
+            existing=$(gh release view "$TAG" --json assets --jq '.assets[].name' | tr -d '\r')
+            for file in "${files[@]}"; do
+              if ! grep -Fxq -- "$(basename "$file")" <<< "$existing"; then
+                gh release upload "$TAG" "$file"
+              fi
+            done
+          }
+          if ! gh release view "$TAG" --json assets >/dev/null 2>&1; then
+            # The same notes as publish.yml (its "Attach VSIX to the release" step): the CHANGELOG section of this version, else generated notes.
+            notes=$(mktemp)
+            notes_args=(--generate-notes)
+            if tr -d '\r' < CHANGELOG.md | awk -v version="${TAG#v}" '
+              /^## / { in_release = ($2 == version); next }
+              in_release { print }
+            ' > "$notes" && grep -q '[^[:space:]]' "$notes"; then
+              notes_args=(--notes-file "$notes")
+            fi
+            # When publish.yml creates the release first, the create fails and this run adds its files to that release instead.
+            if ! gh release create "$TAG" "${files[@]}" --verify-tag --title "xDev AI $TAG" "${notes_args[@]}"; then
+              gh release view "$TAG" --json assets >/dev/null
+              upload_missing
+            fi
+          else
+            upload_missing
+          fi
