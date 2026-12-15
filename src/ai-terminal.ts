@@ -79,6 +79,8 @@ export interface TerminalLaunch {
   cwd: vscode.Uri;
   /** Claude Code settings for this session only, passed with --settings. */
   settings?: Record<string, unknown>;
+  /** Environment variables for this terminal only, applied over the xDev AI MCP variables. */
+  env?: Record<string, string>;
 }
 type AccountTarget = TerminalAccountItem | string;
 type AccountTreeItem = TerminalAccountItem | UsageWindowItem;
@@ -362,7 +364,7 @@ ${record.cwd ?? ''}`;
     const remote = Boolean(vscode.env.remoteName) || vscode.env.uiKind === vscode.UIKind.Web;
     if (extra && signIn) throw new Error(`Sign in to “${profile.name}” first.`);
     // The address and token of xDev AI MCP, which a .mcp.json written by "Set up for this folder" refers to.
-    const mcpEnv = await mcpControl()?.environment().catch(() => ({}));
+    const mcpEnv = { ...await mcpControl()?.environment().catch(() => ({})), ...extra?.env };
     const folder = extra ? { uri: extra.cwd }
       : reopen ? (reopen.record.cwd ? { uri: vscode.Uri.parse(reopen.record.cwd, true) } : undefined)
         : await pickWorkspaceFolder('Open the AI terminal in which folder?', token);

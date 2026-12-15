@@ -258,13 +258,25 @@ export function registerRemoteReview(
       for (const change of changes) values[change.key] = mcpChangeValue(change, 0);
       const port = await control.configureFolder(values, 'Remote SDLC review', folder.uri.fsPath);
       const options = { sessionId, addDirs: others.map(other => other.uri.fsPath) };
-      const terminal = await terminals.launch(id, {
-        args: continued ? resumeArguments(name, mode, folder.name, bypass, options) : launchArguments(name, mode, folder.name, bypass, options),
-        name: terminalName(name, bypass),
-        cwd: folder.uri,
-        ...(bypass ? { settings: approvalAskSettings() } : {})
-      });
-      if (!terminal) return;
+      // A token of this session's own, so the server knows a call from this review. A continued review gets a new one.
+      const env = await control.reviewEnvironment(sessionId);
+      let terminal: vscode.Terminal | undefined;
+      try {
+        terminal = await terminals.launch(id, {
+          args: continued ? resumeArguments(name, mode, folder.name, bypass, options) : launchArguments(name, mode, folder.name, bypass, options),
+          name: terminalName(name, bypass),
+          cwd: folder.uri,
+          env,
+          ...(bypass ? { settings: approvalAskSettings() } : {})
+        });
+      } catch (error) {
+        control.dropReview(sessionId);
+        throw error;
+      }
+      if (!terminal) {
+        control.dropReview(sessionId);
+        return;
+      }
       session = { terminal, name, folder: folder.name };
       open.set(terminal, sessionId);
       // Remembered while the terminal is open, so the review can be continued after VS Code restarts.
@@ -292,6 +304,7 @@ export function registerRemoteReview(
       const sessionId = open.get(terminal);
       if (!sessionId) return;
       open.delete(terminal);
+      mcpControl()?.dropReview(sessionId);
       const reason = terminal.exitStatus?.reason;
       // A review that VS Code closes on shutdown stays remembered; one that the person or its CLI ended does not.
       if (reason === vscode.TerminalExitReason.User || reason === vscode.TerminalExitReason.Process

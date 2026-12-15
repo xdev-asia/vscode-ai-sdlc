@@ -95,7 +95,8 @@ test('xdevAi.squad.approveAllKinds is a unique list of plan, step, stage and mer
   assert.match(own.markdownDescription, /merge/);
   assert.match(own.markdownDescription, /check passed/);
   assert.match(own.markdownDescription, /never/);
-  assert.match(own.markdownDescription, /not used yet/i);
+  assert.match(own.markdownDescription, /xdev_squad_approve_all/, 'the MCP tools use it');
+  assert.doesNotMatch(own.markdownDescription, /nothing approves in a batch/i);
   const { lockedSetting } = require('../dist/mcp.js');
   assert.equal(lockedSetting('xdevAi.squad.approveAllKinds'), true);
   assert.equal(lockedSetting('xdevAi.squad.maxParallelRuns'), false);

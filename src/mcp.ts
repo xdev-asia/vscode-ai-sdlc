@@ -19,6 +19,7 @@ import {
   accountControlLevels, confirmModes, confirmTool, mcpContext, squadControlLevels, type AccountHost, type ApiProfileRequest, type ConfirmationRequest
 } from './mcp-shared';
 import { squadContext, squadReadTools } from './mcp-squad';
+import { squadApproveAllTools, squadPendingTools } from './mcp-squad-approve';
 import { squadProjectTools } from './mcp-squad-project';
 import { squadRunTools } from './mcp-squad-run';
 import type { McpConnection, McpTool } from './mcp-transport';
@@ -62,8 +63,8 @@ export function xdevMcpTools(squad: SquadChat, accounts: Accounts, profiles: Ter
     ...workflowTools(ctx),
     ...(level() === 'off' ? [] : accountReadTools(ctx)),
     ...(level() === 'manage' ? accountManageTools(ctx) : []),
-    ...(squadLevel() === 'off' ? [] : squadReadTools(squadTools)),
-    ...(squadLevel() === 'run' ? [...squadRunTools(squadTools), ...squadProjectTools(squadTools)] : []),
+    ...(squadLevel() === 'off' ? [] : [...squadReadTools(squadTools), ...squadPendingTools(squadTools)]),
+    ...(squadLevel() === 'run' ? [...squadRunTools(squadTools), ...squadProjectTools(squadTools), ...squadApproveAllTools(squadTools)] : []),
     ...(viaClient() ? [confirmTool(ctx)] : [])
   ];
 }
@@ -147,11 +148,15 @@ export function registerXdevMcp(
   /** The fixed port was taken when this window's server started, so it runs on a free port. */
   let portBusy = false;
   let dialogs: Promise<unknown> = Promise.resolve();
+  /** The token of each open Remote SDLC Review session, by session id. In memory only: never in secrets or settings. */
+  const reviewTokens = new Map<string, string>();
   const changed = new vscode.EventEmitter<void>();
   const stop = () => {
     connection?.dispose();
     connection = undefined;
     portBusy = false;
+    // A review token lives as long as the server run it was made for: a stop, a restart or a rotated token drops them all.
+    reviewTokens.clear();
     changed.fire();
   };
   context.subscriptions.push({ dispose() { disposed = true; setMcpControl(undefined); stop(); } }, changed, changed.event(notifyMcpChanged));
@@ -290,12 +295,13 @@ export function registerXdevMcp(
       const port = mcpSettings().port;
       const saved = await token();
       let busy = false;
-      const next = await startMcp(version, tools, { port, token: saved }).catch(error => {
+      const review = () => [...reviewTokens.values()];
+      const next = await startMcp(version, tools, { port, token: saved, reviewTokens: review }).catch(error => {
         if (!port || (error as NodeJS.ErrnoException)?.code !== 'EADDRINUSE') throw error;
         // Each window serves its own workspace. When another window holds the fixed port, this one takes a free
         // port: the AI terminals it opens get its address, and clients configured for the fixed port reach the other window.
         busy = true;
-        return startMcp(version, tools, { port: 0, token: saved });
+        return startMcp(version, tools, { port: 0, token: saved, reviewTokens: review });
       });
       if (disposed) { next.dispose(); return; }
       portBusy = busy;
@@ -478,6 +484,19 @@ export function registerXdevMcp(
       // A terminal opened while the server starts waits for its address, which may differ from the fixed port.
       await starting?.catch(() => undefined);
       return connection ? { [mcpUrlVariable]: connection.url, [mcpTokenVariable]: await token() } : {};
+    },
+    async reviewEnvironment(sessionId: string): Promise<Record<string, string>> {
+      if (!ready()) return {};
+      await starting?.catch(() => undefined);
+      if (!connection) return {};
+      // A new token for every call, so a continued review does not reuse the one of the review before it.
+      const { newMcpToken } = await import('./mcp-transport.js');
+      const fresh = newMcpToken();
+      reviewTokens.set(sessionId, fresh);
+      return { [mcpUrlVariable]: connection.url, [mcpTokenVariable]: fresh };
+    },
+    dropReview(sessionId: string): void {
+      reviewTokens.delete(sessionId);
     }
   };
   setMcpControl(control);

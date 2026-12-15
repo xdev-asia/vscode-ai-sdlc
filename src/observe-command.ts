@@ -14,7 +14,7 @@ import {
 import type { Overview } from './overview';
 import { artifactKinds, isDigest } from './squad-artifacts';
 import { isDigestName } from './spec-digest';
-import { executeOffer } from './squad-approve-all';
+import { executeOffer, implementCommandsOf, offerSourceOf } from './squad-approve-all';
 import { webBy, type SquadChat } from './squad-chat';
 import { skillDescriptionLimit, skillInstructionsLimit, skillNameLimit } from './squad-customizations';
 import { refusalStart, refusedSummary, type MemoryNote } from './squad-memory';
@@ -251,14 +251,7 @@ export function registerObserve(
   };
 
   /** The commands the Implement worker may run, as the plan's workers are given them; absent when this window has no worker host. */
-  const implementCommands = (): string[] | undefined => {
-    try {
-      const found = squad.host?.settings('Implement').allowedCommands;
-      return found ? [...found] : undefined;
-    } catch {
-      return undefined;
-    }
-  };
+  const implementCommands = (): string[] | undefined => implementCommandsOf(squad);
 
   /** What waits for a person here, as offers of the kinds allowed. What a push or a deploy would target is asked of the Squad view. */
   async function offersNow(kinds: readonly ApprovalKind[]): Promise<ObserveOffer[]> {
@@ -285,12 +278,8 @@ export function registerObserve(
       pushes[run.id] = known.push;
       deploys[run.id] = known.deploys;
     }
-    return observeOffers({
-      kinds, runs: snapshot.runs, busyRuns: snapshot.busyRuns, currentStep: run => squad.currentStep(run), workflow: snapshot.workflow,
-      plan: snapshot.plan, approver: snapshot.approver, pushes, deploys,
-      // A changed list of the commands workers may run changes what a yes to a plan means, so it changes the plan's seal.
-      allowedCommands: implementCommands(), defaultBudgetUsd: squad.defaultBudget?.()
-    });
+    // The same source approve-all lists from (squad-approve-all.ts), with the push and deploy targets this window asked for.
+    return observeOffers({ ...offerSourceOf(squad, snapshot), kinds, pushes, deploys });
   }
 
   /** The offers of the next picture, remembered as made by this window. */

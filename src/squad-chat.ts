@@ -8,6 +8,7 @@ import { roles, SquadStore, type Role } from './squad';
 import { SquadCustomizations, type Skill } from './squad-customizations';
 import { taskSkillRule, taskSkills } from './default-skills';
 import type { SquadArtifacts } from './squad-artifacts';
+import { ApproveSnapshots, offerSourceOf, type PendingSource } from './squad-approve-all';
 import type { DeployProgress } from './deploy-link';
 import { repoName, shownCheck, type RunCheck } from './run-check';
 import { memoryCharsOf, prunedLine, refusedLine, SquadMemory, type MemoryQuery, type SquadMemoryOptions } from './squad-memory';
@@ -70,6 +71,8 @@ export class SquadChat {
   readonly setups = new Map<string, { findings?: PreflightFinding[]; work: Promise<PreflightFinding[]>; probe?: Promise<boolean> }>();
   /** Work in flight in this window: at most one chat request (key '') and one step per run (key: the run id). @internal */
   readonly working = new Map<string, ActiveRun>();
+  /** The snapshots of approve-all lists this window made: each used once, kept ten minutes. @internal */
+  readonly approveSnapshots = new ApproveSnapshots();
   /**
    * The runs whose verify commands run now, in this window. Run Checks and xdev_squad_verify keep the promise of the
    * result and what stops them; the Verify stage of a workflow holds its runs with neither, and is stopped as a chat request.
@@ -416,7 +419,7 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
    * with what the steps said once all of them have ended. Runs that find no free place stay ready in the panel.
    */
   async startRuns(ids: readonly string[], signal?: AbortSignal): Promise<SquadChatEntry[]> {
-    const free = this.options().maxParallel - [...this.working.keys()].filter(Boolean).length;
+    const free = this.options().maxParallel - this.runsWorking();
     const steps: StartedRun[] = [];
     let refused: unknown;
     for (const id of ids.slice(0, Math.max(1, free))) {
@@ -606,11 +609,21 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
     this.requireLocal();
   }
 
+  /** How many runs have a step working now: the count `requireFree` holds against xdevAi.squad.maxParallelRuns. @internal */
+  runsWorking(): number {
+    return [...this.working.keys()].filter(Boolean).length;
+  }
+
+  /** What approve-all lists from: the offers' source (as the operations web builds it, without push and deploy targets) and the run slots. @internal */
+  pendingSource(): PendingSource {
+    return { ...offerSourceOf(this), maxParallel: this.options().maxParallel, working: this.runsWorking() };
+  }
+
   /** A step of this run may start: the run is idle and fewer runs than the limit are working. @internal */
   requireFree(id: string): void {
     this.requireRunIdle(id);
     const limit = this.options().maxParallel;
-    const steps = [...this.working.keys()].filter(Boolean).length;
+    const steps = this.runsWorking();
     if (steps >= limit) {
       throw new Error(limit === 1 ? 'Wait for the current run or stop it first.'
         : `${steps} runs are working, which is the most allowed at once (xdevAi.squad.maxParallelRuns). Wait for one to finish.`);

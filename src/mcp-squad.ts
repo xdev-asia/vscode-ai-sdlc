@@ -199,16 +199,16 @@ ${item.entry}`, item);
   const waitArg = { waitSeconds: { type: 'integer', minimum: 0, maximum: maxWaitSeconds, description: `How long to wait for the result before returning, at most ${maxWaitSeconds}. The work continues after that; call xdev_squad_wait again for longer work.` } };
   const runArg = { runId: { type: 'string', maxLength: 64, description: 'Run id from xdev_squad_status or xdev_squad_approve_plan.' } };
   const squadReadTool = (name: string, description: string, properties: Properties, run: McpTool['run'], required?: string[]): McpTool =>
-    tool(`xdev_${name}`, description, 'read', properties, (args, signal) => {
+    tool(`xdev_${name}`, description, 'read', properties, (args, signal, caller) => {
       if (squadLevel() === 'off') throw new Error('Squad control is turned off. The user can set xdevAi.mcp.squadControl.');
-      return run(args, signal);
+      return run(args, signal, caller);
     }, required);
   /** A tool that plans or runs Squad work: needs the run level and is written to the audit log. */
   const squadRunTool = (name: string, description: string, properties: Properties, run: McpTool['run'], required?: string[]): McpTool =>
-    tool(`xdev_${name}`, description, 'write', properties, async (args, signal) => {
+    tool(`xdev_${name}`, description, 'write', properties, async (args, signal, caller) => {
       if (squadLevel() !== 'run') throw new Error('Running Squad work is turned off. The user can set xdevAi.mcp.squadControl to run.');
       try {
-        const result = await run(args, signal);
+        const result = await run(args, signal, caller);
         host?.audit?.(name, true, args);
         return result;
       } catch (error) {

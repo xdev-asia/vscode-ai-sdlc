@@ -380,6 +380,44 @@ test('MCP keeps a saved token and port, and reports a port in use', { timeout: 1
   await assert.rejects(startMcp('0.0.0', [], { token: 'short' }), /not valid/);
 });
 
+test('MCP tells a review session from other callers by its token, read on every request', { timeout: 10_000 }, async t => {
+  const { newMcpToken } = require('../dist/mcp-transport.js');
+  const [main, review, other] = [newMcpToken(), newMcpToken(), newMcpToken()];
+  let reviewTokens = [review, 'not-hex', 'A'.repeat(64)];
+  const callers = [];
+  const tool = {
+    name: 'xdev_probe', description: 'Probe.', inputSchema: { type: 'object', properties: {} },
+    run(args, signal, caller) { callers.push(caller); return { ok: true }; }
+  };
+  const connection = await startMcp('0.0.0', [tool], { token: main, reviewTokens: () => reviewTokens });
+  t.after(() => connection.dispose());
+  const post = async token => {
+    const response = await fetch(connection.url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream'
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'xdev_probe', arguments: {} } })
+    });
+    await response.text();
+    return response.status;
+  };
+  assert.equal(await post(main), 200);
+  assert.deepEqual(callers, [{ review: false }]);
+  assert.equal(await post(review), 200);
+  assert.deepEqual(callers, [{ review: false }, { review: true }]);
+  assert.equal(await post(other), 401);
+  assert.equal(await post('not-hex'), 401);
+  assert.equal(await post('A'.repeat(64)), 401);
+  assert.equal(callers.length, 2);
+  reviewTokens = [];
+  assert.equal(await post(review), 401);
+  assert.equal(callers.length, 2);
+  reviewTokens = [review];
+  assert.equal(await post(review), 200);
+  assert.equal(callers.length, 3);
+});
+
 test('the audit log records JSON lines and clips long values', async t => {
   const { AuditLog } = require('../dist/audit.js');
   const { mkdtemp, readFile, rm } = require('node:fs/promises');

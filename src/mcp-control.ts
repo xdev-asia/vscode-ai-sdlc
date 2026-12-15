@@ -55,6 +55,14 @@ export interface McpControl {
   configureFolder(values: Record<string, unknown>, label: string, folder?: string): Promise<number>;
   /** Variables for an AI terminal, so the folder's .mcp.json reaches the server without holding the token. */
   environment(): Promise<Record<string, string>>;
+  /**
+   * The same variables for a Remote SDLC Review session, with a token of its own that the server knows as a review
+   * caller. The token is kept in memory only; a second call for the same session replaces it. Empty when the server
+   * is not running.
+   */
+  reviewEnvironment(sessionId: string): Promise<Record<string, string>>;
+  /** Forgets the review token of a session, so its next call gets 401. */
+  dropReview(sessionId: string): void;
 }
 
 let current: McpControl | undefined;

@@ -9,8 +9,13 @@ const host = '127.0.0.1';
 // Large enough for a shared artifact (a design or a report) sent in one tool call. The token is checked before the body is read.
 const maxRequestBytes = 1024 * 1024;
 
+/** Who made the call. `review` is true for a Remote SDLC Review session, which holds its own token. */
+export interface McpCaller {
+  review: boolean;
+}
+
 export interface McpTool extends Tool {
-  run(args: Record<string, unknown>, signal: AbortSignal): unknown | Promise<unknown>;
+  run(args: Record<string, unknown>, signal: AbortSignal, caller: McpCaller): unknown | Promise<unknown>;
 }
 
 export interface McpConnection {
@@ -48,6 +53,8 @@ export interface McpOptions {
   port?: number;
   /** A saved 64-character hex token. Absent creates a new token for this session. */
   token?: string;
+  /** Tokens of Remote SDLC Review sessions, read on every request. Entries that are not 64 hex characters are ignored. */
+  reviewTokens?: () => readonly string[];
 }
 
 export function newMcpToken(): string {
@@ -99,10 +106,18 @@ export async function startMcp(version: string, tools: readonly McpTool[], optio
       return;
     }
     const supplied = Buffer.from(request.headers.authorization ?? '');
-    if (supplied.length !== credential.length || !timingSafeEqual(supplied, credential)) {
+    const matches = (expected: Buffer) => supplied.length === expected.length && timingSafeEqual(supplied, expected);
+    // Every candidate is compared, so the time does not tell which one matched.
+    const main = matches(credential);
+    let review = false;
+    for (const candidate of options.reviewTokens?.() ?? []) {
+      if (validMcpToken(candidate) && matches(Buffer.from(`Bearer ${candidate}`))) review = true;
+    }
+    if (!main && !review) {
       response.writeHead(401, { 'WWW-Authenticate': 'Bearer realm="xDev AI"' }).end();
       return;
     }
+    const caller: McpCaller = { review: !main && review };
     if (request.method !== 'POST') {
       response.writeHead(405, { Allow: 'POST' }).end();
       return;
@@ -123,7 +138,7 @@ export async function startMcp(version: string, tools: readonly McpTool[], optio
         if (unknown) throw new Error(unknown);
         const requestSignal = AbortSignal.any([lifecycle.signal, disconnected.signal, signal]);
         requestSignal.throwIfAborted();
-        const result = await tool.run(args, requestSignal);
+        const result = await tool.run(args, requestSignal, caller);
         return { content: [{ type: 'text', text: JSON.stringify(result) }] };
       } catch (error) {
         return { isError: true, content: [{ type: 'text', text: error instanceof Error ? error.message : 'xDev AI tool failed.' }] };
