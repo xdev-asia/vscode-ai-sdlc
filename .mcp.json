@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "xdev_ai": {
+      "type": "http",
+      "url": "${XDEV_AI_MCP_URL:-http://127.0.0.1:7788/mcp}",
+      "headers": {
+        "Authorization": "Bearer ${XDEV_AI_MCP_TOKEN:-open-a-terminal-from-xdev-ai}"
+      }
+    }
+  }
+}

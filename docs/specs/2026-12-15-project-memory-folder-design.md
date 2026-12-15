@@ -294,7 +294,15 @@ Tests first, in `test/*.test.cjs` against `dist/`, run with `npm test`. Fixtures
 
 ## Step 0: what a person with the CLI and its documentation confirms before (B) is built
 
-Each answer is written into this document, one line per item, before the part that depends on it is built. None is done here.
+Each answer is written into this document, one line per item, before the part that depends on it is built.
+
+**Results (Lead, 2026-12-15, Claude Code 2.1.347 on Windows 11, one account, a scratch repository; `claude -p`).** Where a result rests on the model reporting its own instructions rather than on a file written, it says so.
+- **1.** An absolute `autoMemoryDirectory` is honoured from a `--settings` file (files were written there, see 2), and from `.claude/settings.local.json` and `.claude/settings.json` (the model reported that folder; no write was tried for these two). A relative value (`docs/memory`) was not honoured from `--settings` or from `.claude/settings.json`: the default folder was reported instead. So B.2 option 2 (`--settings`) works, and xDev writes the absolute path.
+- **2.** Auto-memory is active in `claude -p` with no setting (the model reported the default folder). With the setting, the model wrote `<topic>.md` and `MEMORY.md` into the folder in `--permission-mode default` and in `acceptEdits`, both for a folder outside the repository and for `<repo>/docs/memory` given as an absolute path; no permission prompt stopped it.
+- **3.** A `PreToolUse` hook given through `--settings` runs in `-p`. Its stdin is JSON with `tool_name` `Write` and `tool_input.file_path` (absolute, with backslashes on Windows). Exit code 2 blocked the write; nothing was written, and the model reported the hook's stderr as the reason and did not try another way. So the write-time guard can be built.
+- **4.** In a `git worktree` of a repository, with no setting, the model reported the main checkout's default folder (`projects/<key of the main checkout>/memory`), not one for the worktree path.
+- **5.** Not answered: the model's instructions name no line or byte limit for `MEMORY.md`, and none was measured. Stays **[Unverified]**.
+- **6.** `MEMORY.md merge=union` in `.gitattributes`: two branches that each appended one line to the same file merged with no conflict and kept both lines (the current branch's line first).
 
 1. **Known (from Lead, in the Claude Code settings schema):** the setting is the top-level `autoMemoryDirectory`, "Custom directory path for auto-memory storage. Supports ~/ prefix for home directory". **Still to check:** whether it is honoured when it comes from a `--settings` file, from the project `.claude/settings.json`, or from `.claude/settings.local.json`; whether a relative path is accepted (the design writes an absolute one). Decides B.2 option 2 or 3.
 2. Whether auto-memory is active in `claude -p` runs, and whether the model may write the folder inside the worktree under `--permission-mode default`. Decides B.4 and the setting text.
