@@ -14,6 +14,7 @@ import {
 import type { Overview } from './overview';
 import { artifactKinds, isDigest } from './squad-artifacts';
 import { isDigestName } from './spec-digest';
+import { executeOffer } from './squad-approve-all';
 import { webBy, type SquadChat } from './squad-chat';
 import { skillDescriptionLimit, skillInstructionsLimit, skillNameLimit } from './squad-customizations';
 import type { MemoryNote } from './squad-memory';
@@ -249,6 +250,16 @@ export function registerObserve(
     return approvalKinds.filter(kind => Array.isArray(wanted) && wanted.includes(kind) && mine.includes(kind) && (!deliveryKinds.includes(kind) || Boolean(squad.delivery?.web)));
   };
 
+  /** The commands the Implement worker may run, as the plan's workers are given them; absent when this window has no worker host. */
+  const implementCommands = (): string[] | undefined => {
+    try {
+      const found = squad.host?.settings('Implement').allowedCommands;
+      return found ? [...found] : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
   /** What waits for a person here, as offers of the kinds allowed. What a push or a deploy would target is asked of the Squad view. */
   async function offersNow(kinds: readonly ApprovalKind[]): Promise<ObserveOffer[]> {
     if (!kinds.length) return [];
@@ -276,7 +287,9 @@ export function registerObserve(
     }
     return observeOffers({
       kinds, runs: snapshot.runs, busyRuns: snapshot.busyRuns, currentStep: run => squad.currentStep(run), workflow: snapshot.workflow,
-      plan: snapshot.plan, approver: snapshot.approver, pushes, deploys
+      plan: snapshot.plan, approver: snapshot.approver, pushes, deploys,
+      // A changed list of the commands workers may run changes what a yes to a plan means, so it changes the plan's seal.
+      allowedCommands: implementCommands(), defaultBudgetUsd: squad.defaultBudget?.()
     });
   }
 
@@ -571,7 +584,7 @@ export function registerObserve(
   function offerGlance(): string {
     if (!allowedKinds().length) return '';
     const { runs, workflow, plan } = squad.snapshot();
-    return JSON.stringify([runs.map(run => (run.trees ?? []).map(tree => [tree.commit, tree.merged, tree.pushed?.time, tree.deploy?.time])), workflow?.draft?.length, plan?.jobs.length, allowedKinds()]);
+    return JSON.stringify([runs.map(run => (run.trees ?? []).map(tree => [tree.commit, tree.merged, tree.pushed?.time, tree.deploy?.time])), workflow?.draft?.length, plan?.jobs.length, allowedKinds(), implementCommands(), squad.defaultBudget?.()]);
   }
 
   /** Asks for decisions while this window has offers that a person may still say yes to: every three seconds, or as the server says. */
@@ -666,37 +679,9 @@ export function registerObserve(
    * the offer: the approver set here for a plan, the draft as it was shown for a stage, the proposed target and title
    * for a push. A step that waits for an answer, or a plan that needs a repository chosen, is refused by Squad with its message.
    */
-  async function execute(offer: ObserveOffer, decision: Decision): Promise<string> {
-    const snapshot = squad.snapshot();
+  function execute(offer: ObserveOffer, decision: Decision): Promise<string> {
     // The gate and the stage name the person who said yes on the web, not the one git names on this computer.
-    const by = webBy(decision.by);
-    if (offer.kind === 'plan') {
-      const known = new Set(snapshot.runs.map(run => run.id));
-      const started = await squad.approve(offer.plan, undefined, snapshot.approver, undefined, { from: 'web', by });
-      const entries = await started.finished;
-      const runs = squad.snapshot().runs.filter(run => !known.has(run.id));
-      if (!runs.length) throw new Error(entries.at(-1)?.text ?? 'The run could not be prepared.');
-      return `${runs.length === 1 ? 'Its run is' : `Its ${runs.length} runs are`} ready on the Squad Board.`;
-    }
-    if (offer.kind === 'step') {
-      const started = await squad.runStep(offer.run);
-      void started.finished.catch(() => undefined);
-      return `${offer.shown.step?.role ?? 'The step'} is working.`;
-    }
-    if (offer.kind === 'stage') {
-      const workflow = snapshot.workflow;
-      if (!workflow?.draft || workflow.id !== offer.workflow) throw new Error('The stage has no draft any more.');
-      await squad.approveStage(workflow.id, workflow.approved.length, workflow.draft, { draft: workflow.draft, signal: new AbortController().signal }, { by, from: 'web' });
-      return 'The stage is approved.';
-    }
-    const web = squad.delivery?.web;
-    if (!web || !offer.run) throw new Error('Open the Squad view of this window to merge, push, or deploy.');
-    const plan = offer.kind === 'merge' ? await web.merge(offer.run, decision.by)
-      : offer.kind === 'push' ? await web.push(offer.run, { target: offer.shown.target, title: offer.shown.title }, decision.by)
-        : await web.deploy(offer.run, decision.by);
-    if (typeof plan === 'string') throw new Error(plan);
-    const { summary, links } = await plan.apply();
-    return [summary, ...links].join(' ');
+    return executeOffer(squad, offer, { from: 'web', by: webBy(decision.by) }, decision.by);
   }
 
   const notAgreed = () => (['activity', 'documents', 'library', 'approvals'] as const).filter(key => turnedOn(key) && !flag(key)).map(key => `xdevAi.observe.${key}`);

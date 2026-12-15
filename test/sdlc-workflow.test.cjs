@@ -549,6 +549,43 @@ test('each gate of a run records who said yes and where, and the evidence file s
   assert.doesNotMatch(open, /Push ·|Merge ·|Plan approved ·|Run “/, 'the run is checked now, and every other gate names a person');
 });
 
+test('a yes given through approve-all keeps its via on the gate of a plan, a merge and a stage; any other yes has none', { timeout: 20_000 }, async t => {
+  const origin = { from: 'mcp', by: 'x', via: 'approve-all' };
+  const { chat, id, runId } = await atVerify(t, { gitUser: async () => 'Duy Tran' });
+  assert.deepEqual(chat.run(runId).gates.map(gate => [gate.kind, gate.via]), [['plan', undefined]], 'a plan approved without it has no via');
+
+  // A merge with the origin keeps its from, by and via; one without keeps none.
+  await chat.recordMerge(runId, '.', 'main', origin);
+  const merged = chat.run(runId).gates.at(-1);
+  assert.deepEqual([merged.kind, merged.from, merged.by, merged.via], ['merge', 'mcp', 'x', 'approve-all']);
+  await chat.recordPush(runId, '.', { remote: 'origin', target: 'main', url: 'https://git.example/mr/1', mergeRequest: true }, { from: 'mcp' });
+  assert.ok(!('via' in chat.run(runId).gates.at(-1)), 'a push with no via has no via key');
+
+  // A stage approved with via keeps it on its log record; one approved without does not.
+  await (await chat.draftStage(id, 4)).finished;
+  await chat.approveStage(id, 4, chat.snapshot().workflow.draft, undefined, { by: 'team: Linh', from: 'mcp', via: 'approve-all' });
+  const log = chat.snapshot().workflow.log;
+  assert.deepEqual([log[4].stage, log[4].from, log[4].person, log[4].via], ['Verify', 'mcp', 'team: Linh', 'approve-all']);
+  assert.ok(log.slice(0, 4).every(record => !('via' in record)), 'the stages approved before have no via');
+  await chat.approveStage(id, 5, '## 1.1.0\n- GET /health', undefined, { from: 'mcp' });
+  assert.ok(!('via' in chat.snapshot().workflow.log[5]));
+});
+
+test('a plan approved with the approve-all origin keeps who, where and via on the gate of its run', { timeout: 20_000 }, async () => {
+  const { open } = await setup(request => request.mode === 'plan'
+    ? report({ reply: 'One step', tasks: [{ role: 'Implement', brief: 'REQ-1: add GET /health' }] })
+    : report({ status: 'done', summary: 'done', files_changed: [], tests: '', memory: [] }));
+  const chat = open();
+  await chat.startWorkflow('Add a health endpoint');
+  const { id } = chat.snapshot().workflow;
+  await chat.approveStage(id, 0, '- REQ-1: GET /health returns 200');
+  await chat.approveStage(id, 1, 'Use src/health.ts');
+  await (await chat.draftStage(id, 2)).finished;
+  await (await chat.approve(chat.snapshot().plan.id, undefined, undefined, undefined, { from: 'mcp', by: 'x', via: 'approve-all' })).finished;
+  const [gate] = chat.snapshot().runs[0].gates;
+  assert.deepEqual([gate.kind, gate.from, gate.by, gate.via], ['plan', 'mcp', 'x', 'approve-all']);
+});
+
 test('a run and a workflow saved before gates were kept still load: their gates say "not recorded" and are listed as not covered', async () => {
   const { open, storage } = await setup(() => report({}), { gitUser: async () => 'Duy Tran' });
   const time = Date.parse('2026-11-02T08:00:00Z');

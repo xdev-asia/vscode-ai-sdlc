@@ -10,7 +10,7 @@ import { readOpen } from './deploy-link';
 import { deliveryCheck, shownCheck } from './run-check';
 import type { RunRecord } from './squad-chat';
 import { deliveryTime } from './value';
-import { stagesOf, type Workflow } from './workflow';
+import { stagesOf, type StageKind, type Workflow } from './workflow';
 
 export const observeTokenPattern = /^xdo_[A-Za-z0-9_-]{43}$/;
 /** An unchanged picture is sent again after this long, so the web knows the machine is still there. */
@@ -115,7 +115,7 @@ export interface ObserveOffer {
     approver?: string;
     parallel?: boolean;
     step?: { role: string; title: string; index: number; count: number; model?: string };
-    stage?: { name: string; index: number; draft: string };
+    stage?: { name: string; index: number; kind: StageKind; draft: string };
     trees?: { repo: string; branch: string; files: number }[];
     /** A push: the branch the merge request targets, absent when each repository keeps its own, and its title. */
     target?: string;
@@ -140,9 +140,13 @@ export interface OfferSource {
   workflow?: Workflow;
   plan?: {
     id: string; parallel?: boolean;
-    jobs: readonly { role: string; brief: string; profile?: string; kind?: string; accountId?: string; repo?: string; model?: string; effort?: string }[];
+    jobs: readonly { role: string; brief: string; profile?: string; kind?: string; accountId?: string; repo?: string; model?: string; effort?: string; budgetUsd?: number }[];
     preflight?: readonly { level: string; code?: string; text: string }[] | 'running';
   };
+  /** The commands the plan's workers may run, when the caller knows them. Sealed with the plan: changing them changes the yes. */
+  allowedCommands?: readonly string[];
+  /** What an attempt of a step may spend when its task named no budget. Sealed with the step: changing it changes the yes. */
+  defaultBudgetUsd?: number;
   /** Who approves each step of a run that the plan makes. */
   approver?: string;
   /** What a push of a run would target, as the Squad view proposes it. A run missing here is not offered for a push. */
@@ -375,13 +379,13 @@ export function observeOffers(source: OfferSource): ObserveOffer[] {
         ...(plan.preflight === 'running' ? { checking: true } : {}),
         ...(source.approver ? { approver: source.approver } : {}), ...(plan.parallel ? { parallel: true } : {})
       }
-    }, [plan.parallel === true, source.approver ?? '', plan.jobs.map(job => [job.role, job.brief, job.profile, job.kind, job.accountId, job.repo, job.model, job.effort]),
-      plan.preflight === 'running' ? 'running' : findings.map(finding => [finding.level, finding.code, finding.text])]);
+    }, [plan.parallel === true, source.approver ?? '', plan.jobs.map(job => [job.role, job.brief, job.profile, job.kind, job.accountId, job.repo, job.model, job.effort, job.budgetUsd]),
+      source.allowedCommands ?? [], plan.preflight === 'running' ? 'running' : findings.map(finding => [finding.level, finding.code, finding.text])]);
   }
   if (workflow?.draft && allowed.has('stage')) {
     const index = workflow.approved.length, stage = stagesOf(workflow)[index];
     if (stage) {
-      add({ kind: 'stage', workflow: workflow.id, title: workflowTitle(workflow), shown: { stage: { name: stage.name, index, draft: redactSecrets(workflow.draft) } } },
+      add({ kind: 'stage', workflow: workflow.id, title: workflowTitle(workflow), shown: { stage: { name: stage.name, index, kind: stage.kind, draft: redactSecrets(workflow.draft) } } },
         [index, stage.name, workflow.draft]);
     }
   }
@@ -392,7 +396,7 @@ export function observeOffers(source: OfferSource): ObserveOffer[] {
       add({
         kind: 'step', run: run.id, title: runTitle(run),
         shown: { step: { role: step.role, title: taskTitle(step.brief ?? ''), index, count: run.steps.length, ...(step.model ? { model: step.model } : {}) } }
-      }, [index, step.role, step.brief, step.status, step.accountId, step.profile, step.attempts ?? 0]);
+      }, [index, step.role, step.brief, step.status, step.accountId, step.profile, step.attempts ?? 0, step.model, step.effort, step.budgetUsd ?? source.defaultBudgetUsd ?? null]);
     }
     if (run.status === 'active') continue;
     const committed = (run.trees ?? []).filter(tree => tree.commit);

@@ -475,6 +475,8 @@ export interface GateOrigin {
   client?: string;
   by?: string;
   auto?: boolean;
+  /** The yes was one of an approve-all batch. */
+  via?: 'approve-all';
 }
 
 /** A yes that nothing else is said about was given in VS Code, at this computer. */
@@ -497,7 +499,7 @@ export function gitAnswer(read: () => Promise<string | undefined>): Promise<stri
 }
 
 /** Adds a gate to a run. A merge, push, or deploy of a run that is not checked keeps the state and the reasons, as `override` does. */
-export function addGate(saved: RunRecord, kind: RunGate['kind'], who: Pick<RunGate, 'by' | 'from' | 'client' | 'auto'>, repo?: string): void {
+export function addGate(saved: RunRecord, kind: RunGate['kind'], who: Pick<RunGate, 'by' | 'from' | 'client' | 'auto' | 'via'>, repo?: string): void {
   // What the run is without the person's earlier yes: that yes is why the gate went ahead, not a check.
   const check = kind === 'plan' ? undefined : runCheckState({ ...saved, override: undefined });
   saved.gates = [...(saved.gates ?? []), {
@@ -1079,8 +1081,11 @@ export interface SquadDelivery {
 
 /** What a yes on the operations web merges, pushes, or deploys with, and what it is shown first. Nothing here opens a dialog. */
 export interface SquadWebDelivery {
-  /** `by` is the name of the person who said yes on the web; the gate on the run names them. */
-  merge(runId: string, by: string): Promise<DeliveryPlan>;
+  /**
+   * `by` is the name of the person who said yes on the web; the gate on the run names them. With `origin`, the gate
+   * records the origin's `from`, `by` and `via` instead (a merge that approve-all carries out for its caller).
+   */
+  merge(runId: string, by: string, origin?: GateOrigin): Promise<DeliveryPlan>;
   push(runId: string, options: { target?: string; title?: string }, by: string): Promise<DeliveryPlan>;
   /** A string when there is nothing to deploy. */
   deploy(runId: string, by: string): Promise<DeliveryPlan | string>;

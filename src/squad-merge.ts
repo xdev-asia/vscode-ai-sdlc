@@ -340,14 +340,14 @@ export async function requestChanges(chat: SquadChat, id: unknown, textInput: un
  */
 export async function gateBy(
   chat: SquadChat, origin: GateOrigin, folder: string | undefined, names?: Map<string, Promise<string | undefined>>
-): Promise<Pick<RunGate, 'by' | 'from' | 'client' | 'auto'>> {
+): Promise<Pick<RunGate, 'by' | 'from' | 'client' | 'auto' | 'via'>> {
   const host = chat.host;
   const asked = origin.auto || origin.by || !folder || !host?.gitUser ? undefined
     : names?.get(folder) ?? gitAnswer(() => host.gitUser!(folder));
   if (asked && folder) names?.set(folder, asked);
   const read = await asked;
   const by = origin.auto ? '' : (origin.by ?? read ?? '').replace(/\s+/g, ' ').trim().slice(0, 100);
-  return { from: origin.from, ...(origin.client ? { client: origin.client.slice(0, 100) } : {}), ...(origin.auto ? { auto: true } : {}), ...(by ? { by } : {}) };
+  return { from: origin.from, ...(origin.client ? { client: origin.client.slice(0, 100) } : {}), ...(origin.auto ? { auto: true } : {}), ...(by ? { by } : {}), ...(origin.via ? { via: origin.via } : {}) };
 }
 
 /** The folder of a run's repository, where git is asked who the person is. */

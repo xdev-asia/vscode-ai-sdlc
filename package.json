@@ -1037,6 +1037,17 @@
           "maximum": 8,
           "markdownDescription": "How many runs may have a step working at the same time. Each run has its own worktree and branch, so their workers do not touch each other's files. A plan marked parallel becomes one run per task. Set 1 to run one step at a time. Each working step uses its account's quota."
         },
+        "xdevAi.squad.approveAllKinds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": ["plan", "step", "stage", "merge"]
+          },
+          "default": ["plan", "step", "stage"],
+          "scope": "machine",
+          "markdownDescription": "The kinds of approval that one approve-all yes may cover: a plan, the start of a step, a stage, and a merge. A merge joins only for a run whose check passed. A push, a deploy and a Release stage never join. Not used yet: nothing approves in a batch."
+        },
         "xdevAi.squad.resumeFeedback": {
           "type": "boolean",
           "default": true,

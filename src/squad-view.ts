@@ -1657,7 +1657,8 @@ class SquadView implements vscode.WebviewViewProvider, vscode.Disposable {
     syncSkills: () => this.syncSkillsQuietly(),
     // A yes on the operations web: the same plans as the buttons, without their dialogs; what the dialogs would ask is shown on the web.
     web: {
-      merge: (runId, by) => this.mergePlan(runId, 'web', by),
+      // With an origin the guard and the audit name where the yes came from; without one this is the web path.
+      merge: (runId, by, origin) => this.mergePlan(runId, origin?.from === 'mcp' ? 'mcp' : origin?.from === 'vscode' ? 'user' : 'web', by, origin),
       push: (runId, options, by) => this.pushPlan(runId, options, 'web', by),
       deploy: (runId, by) => this.deployPlan(runId, 'web', by),
       pushTarget: runId => this.pushProposal(runId),
@@ -1687,7 +1688,7 @@ class SquadView implements vscode.WebviewViewProvider, vscode.Disposable {
   }
 
   /** Merges every committed repository of the run into the branch its checkout is on, locally. */
-  private async mergePlan(id: unknown, source: DeliveryGuard['source'], by?: string): Promise<DeliveryPlan> {
+  private async mergePlan(id: unknown, source: DeliveryGuard['source'], by?: string, origin?: GateOrigin): Promise<DeliveryPlan> {
     const run = this.requireRun(id);
     const trees = (run.trees ?? []).filter(tree => tree.commit && !tree.merged);
     if (!trees.length) throw new Error('This run has no committed changes to merge.');
@@ -1708,7 +1709,7 @@ class SquadView implements vscode.WebviewViewProvider, vscode.Disposable {
           } catch (error) {
             throw new Error(`${multiple ? `${tree.target}: ` : ''}${error instanceof Error ? error.message : 'Merge failed.'}${merged.length ? ` Already merged: ${merged.join(', ')}.` : ''}`);
           }
-          await this.teamChat.recordMerge(run.id, tree.target, into, gateOrigin(source, by));
+          await this.teamChat.recordMerge(run.id, tree.target, into, origin ?? gateOrigin(source, by));
           merged.push(multiple ? tree.target : into);
         }
         return { summary: `Merged ${trees[0].branch}${multiple ? ` in ${merged.join(', ')}` : ` into ${merged[0]}`}. Remove the run when you no longer need its worktree.`, links: [] };

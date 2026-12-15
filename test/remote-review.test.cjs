@@ -47,6 +47,13 @@ test('rules that approve xDev AI requests without asking are found, other rules 
   assert.ok(approvalTools.every(tool => tool.startsWith('xdev_')), 'the names the server really offers');
 });
 
+test('starting a step is an approval: it asks Allow once like the others', () => {
+  const { approvalAskSettings } = require('../dist/remote-review.js');
+  assert.ok(approvalTools.includes('xdev_squad_run_step'));
+  assert.ok(approvalAskSettings().permissions.ask.includes('mcp__xdev_ai__xdev_squad_run_step'));
+  assert.ok(allowsApproval('mcp__xdev_ai__xdev_squad_run_step'));
+});
+
 test('settings files: approving rules stop the launch, skipping modes and hooks are reported, bad JSON is reported', () => {
   assert.equal(checkClaudeSettings(undefined), undefined);
   assert.equal(checkClaudeSettings(''), undefined);
