@@ -235,7 +235,9 @@ test('the setting is contributed with resource scope, an empty default, and a de
   const own = manifest.contributes.configuration.properties[key];
   assert.deepEqual([own.type, own.default, own.scope], ['string', '', 'resource']);
   const text = own.markdownDescription;
-  assert.match(text, /Not used yet/);
+  assert.doesNotMatch(text, /Not used yet/);
+  assert.match(text, /files in `<folder>\/squad`/);
+  assert.match(text, /email address, an absolute path or an account name is refused/);
   assert.match(text, /Squad → Project/);
   assert.match(text, /user settings is ignored/);
   assert.match(text, /relative path/);
@@ -251,7 +253,9 @@ test('the field is in the Project form with the docs/memory placeholder (checks 
   assert.equal(field.placeholder, 'docs/memory');
   assert.equal(memoryFolderPlaceholder, 'docs/memory');
   assert.equal(field.type, 'text');
-  assert.match(field.help, /Not used yet/);
+  assert.doesNotMatch(field.help, /Not used yet/);
+  assert.match(field.help, /files in <folder>\/squad/);
+  assert.match(field.help, /email address, an absolute path or an account name is refused/);
   assert.match(field.help, /user settings is ignored/);
   assert.ok(require('../dist/project-setup.js').setupGroups.includes(field.group));
 });

@@ -10,7 +10,7 @@ import { taskSkillRule, taskSkills } from './default-skills';
 import type { SquadArtifacts } from './squad-artifacts';
 import type { DeployProgress } from './deploy-link';
 import { repoName, shownCheck, type RunCheck } from './run-check';
-import { memoryCharsOf, SquadMemory, type MemoryQuery } from './squad-memory';
+import { memoryCharsOf, prunedLine, refusedLine, SquadMemory, type MemoryQuery, type SquadMemoryOptions } from './squad-memory';
 import { scoreTemplates, SquadTemplates, templateContext, templateFromRun, templateRule, type PlanTemplate } from './squad-templates';
 import type { ServiceRead } from './squad-services';
 import { cannotStopText, mayRun, type AgreementState, type SquadCommandAgreement } from './command-agreement';
@@ -122,10 +122,12 @@ export class SquadChat {
     /** @internal */ readonly changed: () => void,
     /** @internal */ readonly host?: WorkerHost,
     /** Documents shared by every account of the project. Absent in windows without a place to keep them. */
-    readonly artifacts?: SquadArtifacts
+    readonly artifacts?: SquadArtifacts,
+    /** Where the project memory folder is and what names an account here; absent: the notes stay in `storage`. */
+    memory?: SquadMemoryOptions
   ) {
     this.customizations = new SquadCustomizations(storage);
-    this.memory = new SquadMemory(storage);
+    this.memory = new SquadMemory(storage, memory);
     this.templates = new SquadTemplates(storage);
   }
 
@@ -263,6 +265,9 @@ export class SquadChat {
         repositories = await (this.host.repositories?.().catch(() => []) ?? Promise.resolve([]));
         run.signal.throwIfAborted();
       }
+      // With a memory folder: what `git pull` or a hand edit changed since the last turn.
+      await this.memory.reload();
+      run.signal.throwIfAborted();
       const memory = this.memoryFor({ role, task: message, repositories });
       // xdevAi.squad.templates 'suggest': the one plan template that fits this request best, if any fits at all. It varies by
       // request, so it is not part of `standing`.
@@ -353,8 +358,14 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
             { repos: multiple ? repositories : undefined, code: excerpt, lead: next, keepLead, cursor: assigned?.cursor, tokens: leadTokens, usage: report.usage, template: suggested?.id });
         } else {
           const result = parseWorkerOutput(stdout);
-          await this.memory.add(result.memory, role);
-          await this.write(state => state.entries.push(this.reply(role, agent, workerText(result), result.costUsd, result.usedTokens ?? result.tokens, result.usage)), run);
+          const { refused, pruned } = await this.memory.addChecked(result.memory, role);
+          const refusedText = refusedLine(refused);
+          const prunedText = prunedLine(pruned);
+          await this.write(state => {
+            state.entries.push(this.reply(role, agent, workerText(result), result.costUsd, result.usedTokens ?? result.tokens, result.usage));
+            if (refusedText) state.entries.push({ author: 'Squad', text: refusedText });
+            if (prunedText) state.entries.push({ author: 'Squad', text: prunedText });
+          }, run);
         }
         return;
       }

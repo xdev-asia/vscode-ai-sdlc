@@ -209,7 +209,7 @@ test('B2 review 2: a step that fails after another account finished its worker r
   });
   const runId = await start();
   // A failure after the worker: its report cannot be kept.
-  chat.memory.add = async () => { throw new Error('The memory could not be saved.'); };
+  chat.memory.addChecked = async () => { throw new Error('The memory could not be saved.'); };
   const before = chat.run(runId).costUsd;
   await (await chat.runStep(runId)).finished;
   const run = chat.run(runId);

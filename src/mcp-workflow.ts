@@ -30,7 +30,10 @@ export function workflowTools(ctx: McpContext): McpTool[] {
       return status();
     }),
     workflowTool('workflow_stage_context', 'Read the current stage instructions, project brief, approved results, and enabled workspace skills.', true,
-      stageArgs, ({ workflowId, step }) => squad.stageRequest(workflowId as string, step as number)),
+      stageArgs, async ({ workflowId, step }) => {
+        await squad.memory.reload();
+        return squad.stageRequest(workflowId as string, step as number);
+      }),
     workflowTool('workflow_submit_draft', 'Save a stage draft to the xDev Workflow panel for review. This does not advance the workflow.', false, {
       ...stageArgs, draft: { type: 'string', maxLength: workflowOutputLimit }
     }, async ({ workflowId, step, draft }) => {

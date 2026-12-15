@@ -9,7 +9,7 @@ import { checksStopped, runTitle, type RunRecord, type RunTree, type SquadChat, 
 import { mcpControl } from './mcp-control';
 import { artifactContentLimit, artifactKinds, artifactLink, type SquadArtifacts } from './squad-artifacts';
 import type { TeamSync } from './team-sync';
-import { memoryTextLimit } from './squad-memory';
+import { memoryTextLimit, prunedLine } from './squad-memory';
 import { templateNameLimit, templateRefusal, templateWhenLimit } from './squad-templates';
 import { approval, workspaceFolder } from './squad-settings';
 import { repoName } from './run-check';
@@ -298,6 +298,7 @@ async function updateWorkflowOrCustomizations(view: MessageView, message: Record
     case 'report': return view.openWorkflowReport();
     case 'stop': return squad.cancel();
     case 'copy': {
+      await squad.memory.reload();
       const { instruction, brief, approved, skills } = squad.stageRequest(id, step);
       const text = [instruction, `Project brief\n${brief}`,
         ...approved.map(result => `${result.stage} · approved\n${result.result}`),
@@ -334,8 +335,11 @@ async function updateWorkflowOrCustomizations(view: MessageView, message: Record
       return;
     }
     case 'addMemory': {
-      const added = typeof message.text === 'string' ? await squad.memory.add([message.text], 'You') : 0;
+      const { added, refused, pruned } = typeof message.text === 'string' ? await squad.memory.addChecked([message.text], 'You') : { added: 0, refused: [], pruned: 0 };
+      if (refused.length) throw new Error(refused[0].reason);
       if (!added) throw new Error(`Enter a new memory note up to ${memoryTextLimit} characters.`);
+      const prunedText = prunedLine(pruned);
+      if (prunedText) void vscode.window.showInformationMessage(prunedText);
       return;
     }
     case 'pinMemory':

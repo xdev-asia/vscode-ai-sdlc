@@ -10,6 +10,7 @@ import { clip, declinedByUser, iso, maxWaitSeconds, sharedTextNote, tool, type M
 import type { McpTool } from './mcp-transport';
 import { runCheckState } from './run-check';
 import { artifactNameLimit, type SquadArtifact } from './squad-artifacts';
+import type { MemoryNote } from './squad-memory';
 import { sumCounts, withRate } from './squad-tokens';
 import { workerCli, type LiveActivity, type DeliveryPlan, type RunRecord, type RunStep, type SquadChatEntry, type SquadLeftover, type SquadStorage } from './squad-chat';
 import { checksLine } from './squad-types';
@@ -404,12 +405,14 @@ export function squadReadTools(ctx: SquadContext): McpTool[] {
     }),
     squadReadTool('squad_storage', 'Measure what Squad keeps on disk for this project, as the Project tab shows it: the worktrees of each run, worktree folders no run uses, worker transcripts, the Squad state, and the free disk space with the configured minimum. Sizes are in bytes. Measuring can take up to a minute. Free space with xdev_squad_clean_storage.', {}, async () =>
       storageView(await needs(delivery().storage)())),
-    squadReadTool('memory_list','List the shared Squad memory: short notes every worker gets with its task, pinned ones first. A note can have a scope (repo, paths, roles, tags); a note with none is general.', {}, () => ({
-      note: sharedTextNote,
-      notes: squad.memory.read().map(({ id, text, source, pinned, time, repo, paths, roles, tags }) => ({
+    squadReadTool('memory_list','List the shared Squad memory: short notes every worker gets with its task, pinned ones first. A note can have a scope (repo, paths, roles, tags); a note with none is general. With xdevAi.memory.folder on, a file in the folder that holds an email address, an absolute path or an account name is listed with refused: true and the reason, and workers do not get it.', {}, async () => {
+      await squad.memory.reload();
+      const { notes, refused } = squad.memory.listing();
+      const view = ({ id, text, source, pinned, time, repo, paths, roles, tags }: MemoryNote) => ({
         id, text, by: source, pinned, at: iso(time), ...(repo ? { repo } : {}), ...(paths?.length ? { paths } : {}), ...(roles?.length ? { roles } : {}), ...(tags?.length ? { tags } : {})
-      }))
-    })),
+      });
+      return { note: sharedTextNote, notes: [...notes.map(view), ...refused.map(({ note, reason }) => ({ ...view(note), refused: true, reason }))] };
+    }),
     squadReadTool('squad_templates', 'List the plan templates saved from delivered runs: id, name, when it fits, and its stats (plans approved, runs delivered, median cost). A template is a plan that worked before, not a plan to run as it is: read one with id, adapt it to the request, and name it as "template" in xdev_squad_submit_plan. Briefs are returned only for one template, cut to 4,000 characters each. Save one from a delivered run with xdev_squad_template_save.', {
       id: { type: 'string', maxLength: 64, description: 'A template id, for its tasks with briefs.' }
     }, ({ id }) => {

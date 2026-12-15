@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import { basename, isAbsolute, join, relative } from 'node:path';
 import * as vscode from 'vscode';
 import { Accounts, accountStorageKey } from './accounts';
@@ -27,7 +27,8 @@ import type { AuditLog } from './audit';
 import type { GitBashHolder } from './git-bash-holder';
 import { memberId, type TeamAction } from './team-board';
 import { poolTermsMessage, poolTermsWarning } from './terms';
-import { memoryFolderField, memoryFolderKey } from './memory-folder';
+import { memoryFolderField, memoryFolderKey, resolveMemoryFolder, type MemoryFolderResolution } from './memory-folder';
+import { debounced, refusedSummary } from './squad-memory';
 import { detectCommands, gitHost, parseSetupValue, presetChanges, setupField, setupFields, setupPreset, showSetupValue, type DetectedCommands, type GitHost, type PresetChange } from './project-setup';
 import { gitIn, TeamBranch } from './team-git';
 import { TeamSync, type TeammateApprovals } from './team-sync';
@@ -45,7 +46,7 @@ import { squadHost } from './squad-host';
 import { receiveBoardMessage, receiveViewMessage } from './squad-messages';
 import {
   approval, cleanupDays, codegraphIndexMode, codegraphRefreshMinutes, commandsFor, commitOptions, deployFor, deployTargets, droppedCommands, droppedSetupCommands, folderCommands, glabApi,
-  mcpGrants, memoryFolderSetting, minFreeBytes, saveMemoryFolder, ownBase, readDeployTargets, repositoryBases, repositoryCommands, repositoryPath, setupEntries, squadSetting,
+  mcpGrants, memoryFolder, memoryFolderSetting, minFreeBytes, saveMemoryFolder, ownBase, readDeployTargets, repositoryBases, repositoryCommands, repositoryPath, setupEntries, squadSetting,
   workerSettings, workspaceFolder, workspaceIdentity, workspaceRoots
 } from './squad-settings';
 
@@ -144,9 +145,13 @@ export function registerSquad(
     vscode.workspace.onDidChangeConfiguration(event => {
       if (event.affectsConfiguration('xdevAi.squad.team')) void view.configureTeam();
       if (['accountPool', 'poolAccounts', 'onUsageLimit'].some(key => event.affectsConfiguration(`xdevAi.squad.${key}`))) void view.checkPoolTerms();
+      if (event.affectsConfiguration(memoryFolderKey)) view.watchMemory();
       if (event.affectsConfiguration('xdevAi.squad')) void view.refresh();
     }),
-    vscode.workspace.onDidGrantWorkspaceTrust(() => void view.configureTeam()),
+    vscode.workspace.onDidGrantWorkspaceTrust(() => {
+      void view.configureTeam();
+      view.watchMemory();
+    }),
     context.secrets.onDidChange(({ key }) => {
       if (key === accountStorageKey) void view.refresh();
     }),
@@ -173,6 +178,7 @@ export function registerSquad(
   view.registerChatTools();
   registerXdevParticipant(context, view.teamChat);
   void view.configureTeam();
+  view.watchMemory();
   void view.checkPoolTerms();
   context.subscriptions.push(onProfilesChanged(() => void view.checkPoolTerms()));
   return view.teamChat;
@@ -257,7 +263,9 @@ class SquadView implements vscode.WebviewViewProvider, vscode.Disposable {
     const host = squadHost(this, { profiles, worktrees: this.worktrees, worktreeRoot, usage });
     const artifacts = new SquadArtifacts(key ? join(context.globalStorageUri.fsPath, 'squad-artifacts', key)
       : join((context.storageUri ?? context.globalStorageUri).fsPath, 'squad-artifacts'));
-    this.teamChat = new SquadChat(state, accounts, this.store, () => void this.refresh(), host, artifacts);
+    this.teamChat = new SquadChat(state, accounts, this.store, () => void this.refresh(), host, artifacts, {
+      folder: () => this.memoryFolder(), accountNames: () => this.accountNames()
+    });
     // Runs whose work is merged or pushed are cleaned up after xdevAi.squad.cleanupAfterDays.
     const prune = () => {
       try {
@@ -272,6 +280,72 @@ class SquadView implements vscode.WebviewViewProvider, vscode.Disposable {
       this.pruneTimer.unref?.();
     }, 60_000);
     this.pruneTimer.unref?.();
+  }
+
+  /**
+   * Where the project memory folder is now (spec 2026-12-15, part 1): the setting of the first workspace folder, resolved. Off when
+   * that folder is not on disk, as every other Squad project setting uses the first folder.
+   */
+  private memoryFolder(): MemoryFolderResolution {
+    const uri = vscode.workspace.workspaceFolders?.[0]?.uri;
+    if (!uri) return { status: 'off' };
+    if (uri.scheme !== 'file') return { status: 'off', reason: 'the first workspace folder is not on disk' };
+    return resolveMemoryFolder(memoryFolder(uri), uri.fsPath);
+  }
+
+  /** What names an account on this machine, for the memory filter: the terminal accounts and API profiles, and the OS user. */
+  private async accountNames(): Promise<string[]> {
+    const names: string[] = [];
+    try {
+      for (const profile of await this.profiles.list()) names.push(profile.name, terminalProfileId(profile), basename(profile.configDir));
+    } catch {
+      // An account list that cannot be read adds no name; the other names still count.
+    }
+    try {
+      for (const account of (await this.accounts.read()).accounts) names.push(account.name);
+    } catch {
+      // As above.
+    }
+    try {
+      names.push(userInfo().username);
+    } catch {
+      // No user name on this system.
+    }
+    return names;
+  }
+
+  private memoryWatch?: { dispose(): void };
+  private readonly memoryWarned = new Set<string>();
+
+  /**
+   * Watches `<memory folder>/squad` for what `git pull` or a hand edit changes, and reads it again. Called again when
+   * xdevAi.memory.folder changes and when the workspace is trusted. A set folder that cannot be used gets one warning for each reason.
+   */
+  watchMemory(): void {
+    this.memoryWatch?.dispose();
+    this.memoryWatch = undefined;
+    try {
+      const uri = vscode.workspace.workspaceFolders?.[0]?.uri;
+      const resolution = this.memoryFolder();
+      const problem = resolution.status === 'refused' ? resolution.reason
+        : resolution.status === 'off' && uri && uri.scheme !== 'file' && memoryFolder(uri) !== '' ? resolution.reason
+          : this.teamChat.memory.folderProblem();
+      if (problem && !this.memoryWarned.has(problem)) {
+        this.memoryWarned.add(problem);
+        void vscode.window.showWarningMessage(`${memoryFolderKey} is not used: ${problem}. Squad memory stays in the editor's storage.`);
+      }
+      if (resolution.status !== 'ok' || problem) return;
+      const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(join(resolution.folder, 'squad'), '*.md'));
+      const reload = () => void this.teamChat.memory.reload().then(() => this.refresh(), () => undefined);
+      // A pull of ten files is ten events and one reload.
+      const burst = debounced(reload, 200);
+      const changed = () => burst.call();
+      const listeners = [watcher, watcher.onDidCreate(changed), watcher.onDidChange(changed), watcher.onDidDelete(changed)];
+      this.memoryWatch = { dispose: () => { burst.dispose(); for (const item of listeners) item.dispose(); } };
+      reload();
+    } catch {
+      // Watching is a convenience: every turn, step and memory tool reads the folder again anyway.
+    }
   }
 
   private readonly worktreeRoot: string;
@@ -961,7 +1035,10 @@ class SquadView implements vscode.WebviewViewProvider, vscode.Disposable {
     const remote = await readSyncFolder(folder);
     const state = customizations.read();
     const merge = mergeSkills(state.skills, remote.skills, state.syncBase ?? {});
-    const memoryAdded = await this.teamChat.memory.merge(remote.memory);
+    // With a memory folder, a note the filter refuses is not written; the summary says how many and why.
+    await this.teamChat.memory.reload();
+    const refusedNotes: string[] = [];
+    const memoryAdded = await this.teamChat.memory.merge(remote.memory, reason => refusedNotes.push(reason));
     await writeSyncFolder(folder, merge.skills.filter(skill => !skill.name.endsWith('(sync copy)')), this.teamChat.memory.read());
     let committed = false;
     if (repository) {
@@ -975,7 +1052,7 @@ class SquadView implements vscode.WebviewViewProvider, vscode.Disposable {
     const summary = [
       `${merge.skills.length} skills`, merge.pulled ? `${merge.pulled} updated from folder` : '',
       merge.conflicts ? `${merge.conflicts} conflict${merge.conflicts === 1 ? '' : 's'} kept as “(sync copy)”` : '',
-      memoryAdded ? `${memoryAdded} memory notes added` : '', committed ? 'committed locally' : '', ...notes
+      memoryAdded ? `${memoryAdded} memory notes added` : '', refusedSummary(refusedNotes) ?? '', committed ? 'committed locally' : '', ...notes
     ].filter(Boolean).join(' · ');
     const record = (text: string) => customizations.applySync(merge.skills, merge.base, { time: Date.now(), folder, summary: text });
     await record(summary);
@@ -1100,6 +1177,7 @@ class SquadView implements vscode.WebviewViewProvider, vscode.Disposable {
     this.codegraphStop.abort();
     this.deployWatches.dispose();
     this.stateWatch?.dispose();
+    this.memoryWatch?.dispose();
     this.view = undefined;
     this.board?.dispose();
     this.stopTeam();

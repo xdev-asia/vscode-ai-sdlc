@@ -35,6 +35,7 @@ import {
 } from './squad-prompts';
 import { releaseDigests, stepDigests } from './squad-digest';
 import { keepPlanned } from './squad-templates';
+import { prunedLine, refusedLine } from './squad-memory';
 import { completeBuild } from './squad-workflow';
 
 /**
@@ -895,6 +896,8 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
       });
     }
   }, run);
+  // With a memory folder: what `git pull` or a hand edit changed since the last step.
+  await chat.memory.reload();
   const context = chat.stepContext(record, index, brief);
   const elapsed = (saved: RunStep) => (saved.ms ?? 0) + Date.now() - started;
   /**
@@ -1181,7 +1184,10 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
       }
       if (notices.length) result = { ...result, summary: withNotices(result.summary, notices, summaryLimitFor(step.role)) };
       // A note is scoped to where the step worked: its repository and the files it changed, or, for a reviewer, the files it read about.
-      await chat.memory.add(result.memory, step.role, { repo: memoryRepo(tree), files: step.role === 'Review' ? changed : result.filesChanged });
+      // With a memory folder, a note the filter refuses is dropped and the person reads one line; the step is not failed.
+      const memorySaved = await chat.memory.addChecked(result.memory, step.role, { repo: memoryRepo(tree), files: step.role === 'Review' ? changed : result.filesChanged });
+      const memoryLines = [refusedLine(memorySaved.refused), prunedLine(memorySaved.pruned)].filter((line): line is string => !!line);
+      if (memoryLines.length) await chat.write(state => { for (const text of memoryLines) state.entries.push({ author: 'Squad', run: id, text }); }, run);
       // Saved under the account that wrote them, so every other account can read them later.
       const documents = result.artifacts.length ? await chat.artifacts?.saveAll(result.artifacts, worker.name, id).catch(() => []) ?? [] : [];
       // The worker's own status stays; the line says what its report could not rest on.
@@ -1509,6 +1515,7 @@ export async function startTerminalStep(chat: SquadChat, id: unknown, briefInput
   if (agent.kind !== 'claude' || agent.profile.provider !== 'claude' || !tree) throw new Error('Only Claude Code steps can continue in a terminal.');
   if (step.resolves) throw new Error('A step that merges a left-out run works headless, because Squad opens and commits its merge. Run it headless, or skip it and merge the branch by hand.');
   await chat.host?.prepare?.();
+  await chat.memory.reload();
   const context = chat.stepContext(record, index);
   const prompt = [
     `Task for ${step.role}: ${brief}`,

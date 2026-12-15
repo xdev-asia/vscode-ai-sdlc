@@ -17,7 +17,7 @@ import { isDigestName } from './spec-digest';
 import { executeOffer } from './squad-approve-all';
 import { webBy, type SquadChat } from './squad-chat';
 import { skillDescriptionLimit, skillInstructionsLimit, skillNameLimit } from './squad-customizations';
-import type { MemoryNote } from './squad-memory';
+import { refusalStart, refusedSummary, type MemoryNote } from './squad-memory';
 import { gitIn } from './team-git';
 
 /** The token with the address it was issued for: it is never sent anywhere else. */
@@ -447,6 +447,8 @@ export function registerObserve(
     const read = await request(link, `/api/machine/library?project=${where.id}`);
     if (read.status !== 200) throw serverError(read);
     const remote = libraryIndex(read.data);
+    // With a memory folder, what `git pull` changed since the last sync.
+    await squad.memory.reload();
     const local = await localLibrary();
     const saved = context.workspaceState.get<{ server: string; rev: number; base: LibraryBase }>(libraryKey);
     // A server that lost its library must not look like teammates who deleted everything: then nothing is removed here.
@@ -458,10 +460,17 @@ export function registerObserve(
 
     if (plan.skills.changed) await squad.customizations.replaceSkills(plan.skills.merged);
     const mine = new Set(local.memory.map(note => note.id));
+    // With a memory folder, a note the filter refuses is not written; the summary says how many and why.
+    const refusedNotes: string[] = [];
     for (const note of plan.memory.pull.filter(item => mine.has(item.id))) {
-      counts.received += await squad.memory.edit(note.id, { text: note.text, pinned: note.pinned }).then(() => 1, () => 0);
+      counts.received += await squad.memory.edit(note.id, { text: note.text, pinned: note.pinned }).then(() => 1, (error: unknown) => {
+        if (error instanceof Error && error.message.startsWith(refusalStart)) refusedNotes.push(error.message);
+        return 0;
+      });
     }
-    if (plan.memory.pull.some(note => !mine.has(note.id))) counts.received += await squad.memory.merge(plan.memory.pull.filter(note => !mine.has(note.id)));
+    if (plan.memory.pull.some(note => !mine.has(note.id))) {
+      counts.received += await squad.memory.merge(plan.memory.pull.filter(note => !mine.has(note.id)), reason => refusedNotes.push(reason));
+    }
     for (const id of plan.memory.removeLocal) await squad.memory.remove(id);
     for (const item of plan.artifacts.pull) {
       const got = await request(link, `/api/machine/artifact?project=${where.id}&name=${encodeURIComponent(item.name)}`);
@@ -504,14 +513,15 @@ export function registerObserve(
     const changedHere = plan.skills.changed || counts.received || plan.memory.removeLocal.length || plan.artifacts.removeLocal.length;
     if (plan.skills.changed) await squad.delivery?.skillsChanged?.();
     else if (changedHere) await squad.delivery?.refresh?.();
-    const summary = counts.sent + counts.received + counts.removed === 0 ? 'In step with the operations web'
+    const summary = counts.sent + counts.received + counts.removed === 0 && !refusedNotes.length ? 'In step with the operations web'
       : [`${counts.sent} sent`, `${counts.received} received`, counts.removed ? `${counts.removed} removed` : '',
         plan.skills.conflicts ? `${plan.skills.conflicts} skill conflict${plan.skills.conflicts === 1 ? '' : 's'} kept as “(sync copy)”` : '',
+        refusedSummary(refusedNotes) ?? '',
         skipped.length ? `not taken by the server: ${skipped.slice(0, 5).join(', ')}` : ''].filter(Boolean).join(' · ');
     if (counts.sent + counts.received + counts.removed) void audit.record('team', 'observe_library_sync', true, { ...counts, conflicts: plan.skills.conflicts });
     library = { time: Date.now(), summary };
     await sendKnowledge(link);
-    return { ...counts, conflicts: plan.skills.conflicts, ...(skipped.length ? { skipped } : {}), summary };
+    return { ...counts, conflicts: plan.skills.conflicts, ...(refusedNotes.length ? { memoryRefused: refusedNotes.length } : {}), ...(skipped.length ? { skipped } : {}), summary };
   }
 
   function syncLibrary(link: Link): Promise<Record<string, unknown>> {
