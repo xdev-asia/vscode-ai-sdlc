@@ -319,6 +319,18 @@ test('the consent text names approvals from the web, what they allow, and what t
   assert.match(on, /VS Code or in the Lead session/);
 });
 
+test('the default budget seals a step that names none, and a step that names its own is not sealed by it', () => {
+  const { observeOffers } = require('../dist/observe.js');
+  const stepOf = extra => observeOffers({ ...approvable(), ...extra }).find(offer => offer.kind === 'step');
+  assert.notEqual(stepOf({ defaultBudgetUsd: 2 }).seal, stepOf({ defaultBudgetUsd: 3 }).seal);
+  const own = extra => {
+    const source = { ...approvable(), ...extra };
+    source.runs[0].steps[1].budgetUsd = 1;
+    return observeOffers(source).find(offer => offer.kind === 'step').seal;
+  };
+  assert.equal(own({ defaultBudgetUsd: 2 }), own({ defaultBudgetUsd: 3 }));
+});
+
 /** A Squad picture with one of each thing a person can say yes to. */
 function approvable(extra = {}) {
   const trees = [{ target: '.', repo: '/r', path: '/w', base: 'b0', branch: 'xdev/squad/r2', commit: 'c2', files: 3 }];
@@ -355,7 +367,7 @@ test('offers name what a person may say yes to on the web, sealed by what the ye
   assert.deepEqual(plan.shown.tasks, [{ role: 'Implement', title: 'Add the health endpoint', repo: '.', model: 'opus' }, { role: 'Review', title: 'Review the change', model: 'sonnet' }]);
   assert.deepEqual(plan.shown.findings, [{ level: 'warn', text: 'No verify command ran in api.' }]);
   assert.equal(plan.shown.approver, 'human');
-  assert.deepEqual(stage.shown.stage, { name: 'Design', index: 1, draft: 'Design: add a probe. token=***' });
+  assert.deepEqual(stage.shown.stage, { name: 'Design', index: 1, kind: 'text', draft: 'Design: add a probe. token=***' });
   assert.deepEqual(step.shown.step, { role: 'Review', title: 'Review the change', index: 1, count: 2, model: 'sonnet' });
   assert.equal(merge.check.state, 'unchecked', 'a run that nothing checked says so');
   assert.deepEqual(merge.shown.trees, [{ repo: '.', branch: 'xdev/squad/r2', files: 3 }]);
@@ -381,6 +393,38 @@ test('offers name what a person may say yes to on the web, sealed by what the ye
   assert.ok(!observeOffers(approvable({ busyRuns: ['r1'] })).some(offer => offer.kind === 'step'));
   assert.ok(!observeOffers(approvable({ pushes: {} })).some(offer => offer.kind === 'push'), 'no push without the target the Squad view proposes');
   assert.ok(!observeOffers(approvable()).some(offer => offer.kind === 'push' && offer.run === 'r3'));
+});
+
+test('a step seal covers its model, effort and budget; a plan seal covers each job budget and the allowed commands', () => {
+  const { observeOffers } = require('../dist/observe.js');
+  const sealOf = (kind, source) => observeOffers(source).find(offer => offer.kind === kind).seal;
+  const base = approvable();
+  const stepSeal = sealOf('step', base);
+  const withStep = (change) => {
+    const source = approvable();
+    Object.assign(source.runs[0].steps[1], change);
+    return sealOf('step', source);
+  };
+  assert.notEqual(withStep({ model: 'opus' }), stepSeal, 'model');
+  assert.notEqual(withStep({ effort: 'high' }), stepSeal, 'effort');
+  assert.notEqual(withStep({ budgetUsd: 5 }), stepSeal, 'budget');
+  assert.equal(withStep({}), stepSeal, 'the same step, the same seal');
+  assert.notEqual(withStep({ budgetUsd: 6 }), withStep({ budgetUsd: 5 }));
+
+  const planSeal = sealOf('plan', base);
+  const withJob = (change) => {
+    const source = approvable();
+    Object.assign(source.plan.jobs[1], change);
+    return sealOf('plan', source);
+  };
+  assert.notEqual(withJob({ budgetUsd: 3 }), planSeal, 'a job budget');
+  assert.notEqual(withJob({ budgetUsd: 4 }), withJob({ budgetUsd: 3 }));
+  assert.equal(sealOf('plan', approvable({ allowedCommands: [] })), planSeal, 'no commands is the same as none given');
+  assert.notEqual(sealOf('plan', approvable({ allowedCommands: ['npm test'] })), planSeal, 'allowed commands');
+  assert.notEqual(sealOf('plan', approvable({ allowedCommands: ['npm test', 'npm run lint'] })), sealOf('plan', approvable({ allowedCommands: ['npm test'] })));
+
+  const stage = observeOffers(base).find(offer => offer.kind === 'stage');
+  assert.equal(stage.shown.stage.kind, 'text', 'the Design stage');
 });
 
 test('the payload carries offers and the answers to decisions only when there are some', () => {

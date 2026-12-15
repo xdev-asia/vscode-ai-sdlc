@@ -85,6 +85,22 @@ test('xdevAi.gitBashHolder is a boolean of application scope, on by default, tha
   assert.throws(() => checkSettingValue(properties, 'xdevAi.gitBashHolder', 'off'), /boolean/);
 });
 
+test('xdevAi.squad.approveAllKinds is a unique list of plan, step, stage and merge, machine scope, that an MCP client cannot change', () => {
+  const own = properties['xdevAi.squad.approveAllKinds'];
+  assert.equal(own.type, 'array');
+  assert.equal(own.uniqueItems, true);
+  assert.deepEqual(own.items, { type: 'string', enum: ['plan', 'step', 'stage', 'merge'] });
+  assert.deepEqual(own.default, ['plan', 'step', 'stage']);
+  assert.equal(own.scope, 'machine', 'a workspace file cannot widen what a batch approves');
+  assert.match(own.markdownDescription, /merge/);
+  assert.match(own.markdownDescription, /check passed/);
+  assert.match(own.markdownDescription, /never/);
+  assert.match(own.markdownDescription, /not used yet/i);
+  const { lockedSetting } = require('../dist/mcp.js');
+  assert.equal(lockedSetting('xdevAi.squad.approveAllKinds'), true);
+  assert.equal(lockedSetting('xdevAi.squad.maxParallelRuns'), false);
+});
+
 test('a setting of application scope goes to the user\'s settings; any other to the workspace when a folder is open', () => {
   assert.equal(settingTarget(properties['xdevAi.gitBashHolder'], true), 'user');
   assert.equal(settingTarget(properties['xdevAi.gitBashHolder'], false), 'user');

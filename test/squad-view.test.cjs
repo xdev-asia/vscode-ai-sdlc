@@ -221,6 +221,23 @@ test('a merge for a yes on the operations web names the person on the web, not t
   assert.deepEqual(chat.run('r1').gates.map(gate => [gate.kind, gate.from, gate.by, gate.override?.state]), [['merge', 'web', 'web: Linh Tran', 'unchecked']]);
 });
 
+test('a web merge that is given an origin records its from, by and via on the gate, and still opens no dialog', { timeout: 60_000 }, async t => {
+  const { chat, audit, dialogs, repo, sh } = squadWithRun(t);
+  const merge = await chat.delivery.web.merge('r1', 'Linh', { from: 'mcp', by: 'x', via: 'approve-all' });
+  await merge.apply();
+  assert.match(sh(repo, 'log', '--oneline', '-1', 'main'), /Merge branch 'xdev\/squad\/1'/);
+  assert.equal(dialogs.length, 0);
+  assert.deepEqual(audit.map(entry => entry.source), ['mcp', 'mcp'], 'the guard and the audit name where the yes came from');
+  assert.deepEqual(chat.run('r1').gates.map(gate => [gate.kind, gate.from, gate.by, gate.via]), [['merge', 'mcp', 'x', 'approve-all']]);
+});
+
+test('a web merge given a vscode origin is audited as the user', { timeout: 60_000 }, async t => {
+  const { chat, audit } = squadWithRun(t);
+  const merge = await chat.delivery.web.merge('r1', 'Linh', { from: 'vscode', by: 'x', via: 'approve-all' });
+  await merge.apply();
+  assert.deepEqual(audit.map(entry => entry.source), ['user', 'user']);
+});
+
 test('declining the dialog of the Squad view merges nothing and records no yes', { timeout: 60_000 }, async t => {
   const { chat, audit, dialogs, press, repo, sh } = squadWithRun(t, () => undefined);
   await press({ type: 'squadChat', action: 'runMerge', id: 'r1' });

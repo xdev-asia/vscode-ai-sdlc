@@ -25,10 +25,10 @@ import { dataNote, readOnlyGitNote, textOnly } from './squad-prompts';
  * Who approved a stage, and where, read as for a gate of a run, with the workspace's first folder as the
  * repository. A teammate's yes names the teammate (`team: <name>`), as `by` does.
  */
-export async function stageBy(chat: SquadChat, by: string | undefined, from: GateFrom): Promise<Pick<StageRecord, 'person' | 'from'>> {
+export async function stageBy(chat: SquadChat, by: string | undefined, from: GateFrom, via?: StageRecord['via']): Promise<Pick<StageRecord, 'person' | 'from' | 'via'>> {
   const named = by && by !== 'human' && by !== 'auto' ? by : undefined;
-  const who = await chat.gateBy({ from, ...(named ? { by: named } : {}) }, chat.host?.folder());
-  return { ...(who.by ? { person: who.by } : {}), from: who.from };
+  const who = await chat.gateBy({ from, ...(named ? { by: named } : {}), ...(via ? { via } : {}) }, chat.host?.folder());
+  return { ...(who.by ? { person: who.by } : {}), from: who.from, ...(who.via ? { via: who.via } : {}) };
 }
 
 /**
@@ -123,7 +123,7 @@ export function submitStageDraft(chat: SquadChat, id: unknown, step: unknown, in
  */
 export async function approveStage(
   chat: SquadChat, id: unknown, step: unknown, input: unknown, approval?: { draft: string; signal: AbortSignal },
-  options: { override?: boolean; by?: string; from?: GateFrom } = {}
+  options: { override?: boolean; by?: string; from?: GateFrom; via?: StageRecord['via'] } = {}
 ): Promise<void> {
   chat.requireIdle();
   const output = workflowText(input, workflowOutputLimit, 'a stage result');
@@ -141,7 +141,7 @@ export async function approveStage(
     const failed = checks.filter(check => !check.ok).length;
     if (failed) throw new Error(`${failed} of ${checks.length} checks failed. Fix them and run the checks again, or approve with failing checks.`);
   }
-  const who = await chat.stageBy(options.by, options.from ?? 'vscode');
+  const who = await chat.stageBy(options.by, options.from ?? 'vscode', options.via);
   let released: Workflow['released'];
   const commits = new Map<string, { target: string; commit?: string; stat?: string; files?: number }[]>();
   if (current.stage.kind === 'release' && chat.host?.writeChangelog) {
@@ -530,7 +530,7 @@ export function linkPlan(state: Thread): void {
 }
 
 /** Records an approved stage result and moves the workflow to the next stage. `who` is the person and the place of a yes. */
-export function completeStage(state: Thread, workflow: Workflow, output: string, by: string, override = false, who: Pick<StageRecord, 'person' | 'from'> = {}): void {
+export function completeStage(state: Thread, workflow: Workflow, output: string, by: string, override = false, who: Pick<StageRecord, 'person' | 'from' | 'via'> = {}): void {
   const stage = workflowStage(workflow);
   if (!stage) return;
   const index = workflow.approved.length;

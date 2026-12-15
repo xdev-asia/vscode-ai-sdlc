@@ -78,6 +78,8 @@ export interface StageRecord {
   person?: string;
   /** Where the yes was given. Absent for a stage that Squad completed and for one approved before stages kept it. */
   from?: GateFrom;
+  /** The yes was one of an approve-all batch. */
+  via?: 'approve-all';
 }
 
 export interface Workflow {
@@ -204,6 +206,8 @@ export interface RunGate {
   client?: string;
   /** The plan was approved by xdevAi.squad.planApproval: no person said yes. */
   auto?: boolean;
+  /** The yes was one of an approve-all batch. */
+  via?: 'approve-all';
   /** The gate went ahead on a run that was not checked, or whose checks failed. */
   override?: { state: 'unchecked' | 'failed'; reasons: string[] };
 }

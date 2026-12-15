@@ -554,6 +554,28 @@ function approvable(a) {
   return calls;
 }
 
+test('the commands workers may run are part of the plan\'s seal: a changed list is a new offer', { timeout: 120_000 }, async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { machine, person } = await site(t);
+  const a = await machine('linh');
+  approvable(a);
+  a.squad.host = { settings: () => ({ allowedCommands: ['npm test'] }) };
+  await a.connect(['approvals', 'plan']);
+  const linh = await person('linh');
+  const planSeal = async () => (await linh('/api/state')).data.offers?.find(offer => offer.kind === 'plan')?.seal;
+  const first = await planSeal();
+  assert.match(first, /^[0-9a-f]{64}$/);
+  a.squad.host = { settings: () => ({ allowedCommands: ['npm test', 'rm -rf build'] }) };
+  let second = first;
+  for (let look = 0; look < 40 && second === first; look++) {
+    current = a;
+    t.mock.timers.tick(1_000);
+    await wait(15);
+    second = await planSeal();
+  }
+  assert.notEqual(second, first);
+});
+
 test('a yes on the web is carried out once by the machine that offered it, as its button in VS Code would, and anything else is refused', { timeout: 120_000 }, async t => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const { page, machine, person, answerWith } = await site(t);

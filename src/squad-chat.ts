@@ -1019,7 +1019,7 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
   changes(id: unknown): Promise<(FileChange & { repo: string })[]> { return changes(this, id); }
   discardFile(id: unknown, file: unknown, repo?: unknown): Promise<void> { return discardFile(this, id, file, repo); }
   requestChanges(id: unknown, textInput: unknown, repo?: unknown, accountInput?: unknown): Promise<void> { return requestChanges(this, id, textInput, repo, accountInput); }
-  /** @internal */ gateBy(origin: GateOrigin, folder: string | undefined, names?: Map<string, Promise<string | undefined>>): Promise<Pick<RunGate, 'by' | 'from' | 'client' | 'auto'>> { return gateBy(this, origin, folder, names); }
+  /** @internal */ gateBy(origin: GateOrigin, folder: string | undefined, names?: Map<string, Promise<string | undefined>>): Promise<Pick<RunGate, 'by' | 'from' | 'client' | 'auto' | 'via'>> { return gateBy(this, origin, folder, names); }
   /** @internal */ repoFolder(id: string, repo: string): string | undefined { return repoFolder(this, id, repo); }
   recordPush(id: string, repo: string, result: PushResult, origin?: GateOrigin): Promise<void> { return recordPush(this, id, repo, result, origin); }
   recordDeploy(id: string, repo: string, deploy: { from: string; to?: string; url?: string; open?: string }, origin?: GateOrigin): Promise<void> { return recordDeploy(this, id, repo, deploy, origin); }
@@ -1029,11 +1029,11 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
   recordOverride(id: unknown, action: 'merge' | 'push'): Promise<RunCheck | undefined> { return recordOverride(this, id, action); }
 
   // The SDLC workflow: squad-workflow.ts.
-  /** @internal */ stageBy(by: string | undefined, from: GateFrom): Promise<Pick<StageRecord, 'person' | 'from'>> { return stageBy(this, by, from); }
+  /** @internal */ stageBy(by: string | undefined, from: GateFrom, via?: StageRecord['via']): Promise<Pick<StageRecord, 'person' | 'from' | 'via'>> { return stageBy(this, by, from, via); }
   startWorkflow(input: unknown, issueInput?: unknown): Promise<void> { return startWorkflow(this, input, issueInput); }
   startWorkflowFromSpec(source: SpecSource | string, input?: unknown): Promise<void> { return startWorkflowFromSpec(this, source, input); }
   submitStageDraft(id: unknown, step: unknown, input: unknown): Promise<void> { return submitStageDraft(this, id, step, input); }
-  approveStage(id: unknown, step: unknown, input: unknown, approval?: { draft: string; signal: AbortSignal }, options?: { override?: boolean; by?: string; from?: GateFrom }): Promise<void> { return approveStage(this, id, step, input, approval, options); }
+  approveStage(id: unknown, step: unknown, input: unknown, approval?: { draft: string; signal: AbortSignal }, options?: { override?: boolean; by?: string; from?: GateFrom; via?: StageRecord['via'] }): Promise<void> { return approveStage(this, id, step, input, approval, options); }
   /** @internal */ commentOnIssue(workflowId: string, kind: 'release' | 'mergeRequest', body: string): Promise<void> { return commentOnIssue(this, workflowId, kind, body); }
   resetWorkflow(id: unknown): Promise<void> { return resetWorkflow(this, id); }
   stageRequest(id: unknown, step: unknown): { instruction: string; brief: string; approved: { stage: string; result: string }[]; skills: Pick<Skill, 'name' | 'instructions'>[]; memory?: string[]; requirements?: { id: string; text: string }[]; runs?: TraceRun[]; checks?: VerifyCheck[] } { return stageRequest(this, id, step); }
