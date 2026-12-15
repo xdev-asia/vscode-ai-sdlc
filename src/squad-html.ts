@@ -222,7 +222,11 @@ export function squadPage({ cspSource, nonce, script, chatScript, workspaceScrip
         <label>New note <input id="memory-text" maxlength="${memoryTextLimit}" required placeholder="e.g. API errors use the Problem Details format"></label>
         <button type="submit" id="memory-submit" class="primary">Add</button>
       </form>
+      <p id="memory-gone-line" class="subtle" hidden><span id="memory-gone"></span> <button type="button" id="memory-dismiss">Dismiss</button></p>
+      <p id="memory-local-line" class="subtle" hidden><span></span> <button type="button" id="memory-move">Move</button></p>
       <ul id="memory-list" class="workspace-list"></ul>
+      <h3 id="memory-local-heading" hidden>Local, not moved</h3>
+      <ul id="memory-local-list" class="workspace-list"></ul>
     </section>
     <section class="detail">
       <div class="workspace-heading"><h2>Shared artifacts</h2><button type="button" id="artifact-add">Add file…</button></div>

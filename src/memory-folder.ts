@@ -245,6 +245,11 @@ const noLongerThere = 'This memory note no longer exists.';
 const ownTemp = /\.md\.[0-9a-f]{8}\.tmp$/;
 const fold = (text: string) => text.replace(/\s+/g, ' ').trim();
 const sameText = (text: string) => fold(text).toLowerCase();
+
+/** What makes two notes the same note: the same words (case and spacing aside) and the same repo, paths and tags. */
+export function duplicateKey(note: { text: string; repo?: string; paths?: readonly string[]; tags?: readonly string[] }): string {
+  return `${sameText(note.text)}\0${JSON.stringify([note.repo ?? '', note.paths ?? [], note.tags ?? []])}`;
+}
 const isMissing = (error: unknown) => ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException)?.code ?? '');
 const errorCode = (error: unknown) => (error as NodeJS.ErrnoException)?.code;
 
@@ -686,7 +691,7 @@ export class FolderBackend {
     const duplicates: DuplicateNote[] = [];
     for (const entry of candidates.sort((a, b) => byTimeThenId(a.note!, b.note!))) {
       const note = entry.note!;
-      const key = `${sameText(note.text)}\0${JSON.stringify([note.repo ?? '', note.paths ?? [], note.tags ?? []])}`;
+      const key = duplicateKey(note);
       const first = kept.get(key);
       if (!first) { kept.set(key, entry); shown.push(entry); }
       else if (note.pinned) shown.push(entry);
@@ -714,6 +719,13 @@ export class FolderBackend {
     return entry;
   }
 
+  private deletedIds: string[] = [];
+
+  /** The ids of the duplicate files housekeeping deleted since the last call: they were removed by us, not lost. */
+  takeDeleted(): string[] {
+    return this.deletedIds.splice(0);
+  }
+
   /** What a write does first: see what others wrote, delete the duplicates reload reported and the temporary files of a writer that is gone. */
   private housekeeping(create: boolean): void {
     if (create) this.fs.mkdirSync(this.squadFolder, { recursive: true });
@@ -730,6 +742,7 @@ export class FolderBackend {
         if (!isMissing(error)) continue;
       }
       this.entries.delete(duplicate.file);
+      this.deletedIds.push(duplicate.id);
     }
     for (const file of this.temps) {
       try {

@@ -845,3 +845,98 @@ test('a knowledge repository that is behind, or not used any more, gets one line
   assert.equal(line().hidden, true, 'gone once all is well again');
   assert.equal(line().textContent, '');
 });
+
+/* ---------- Memory: notes that are only in the editor's storage (spec 2026-12-15, part 2, migration; checks 10, 23, 26) ---------- */
+
+const gone = n => `${n} notes that were here are gone: they were not committed (git clean, stash or a branch switch). \`git stash pop\` brings them back from a stash.`;
+const mailReason = 'This memory note was not saved: it contains an email address (character 11). Write it without it, for example with <home> or <drive>, and add it again.';
+
+test('the Memory view lists local notes in their own group, the pinned one first, with the reason of each, a Move button for each, and one for all', () => {
+  const ui = mount();
+  const local = [
+    { id: 'a', text: 'Ask the owner', pinned: true, reason: mailReason },
+    { id: 'b', text: 'Keep migrations small', pinned: false },
+    { id: 'c', text: 'Log with the request id', pinned: false, reason: mailReason }
+  ];
+  ui.post(state({}, { memoryState: { local, gone: 0, unmoved: 3 } }));
+  ui.click(ui.$('#show-memory'));
+  assert.match(ui.$('#memory-local-line').textContent, /^3 local notes are not in the project folder:\s*Move$/);
+  assert.equal(ui.$('#memory-local-line').hidden, false);
+  assert.equal(ui.$('#memory-gone-line').hidden, true);
+  assert.equal(ui.$('#memory-local-heading').textContent, 'Local, not moved');
+  const rows = ui.$$('#memory-local-list li');
+  assert.equal(rows.length, 3);
+  assert.match(rows[0].textContent, /^📌 Ask the owner/);
+  assert.ok(rows[0].textContent.includes(mailReason), 'each row shows its reason');
+  assert.ok(!rows[1].textContent.includes('This memory note was not saved'));
+  assert.deepEqual([...rows[0].querySelectorAll('button')].map(button => button.textContent), ['Unpin', 'Edit', 'Move', 'Delete']);
+  ui.click(rows[1].querySelectorAll('button')[3]);
+  assert.deepEqual(ui.last('removeMemory'), { type: 'workspace', action: 'removeMemory', id: 'b' });
+  ui.post({ type: 'workspaceSettled', action: 'removeMemory' });
+  ui.click(rows[1].querySelectorAll('button')[2]);
+  assert.deepEqual(ui.last('moveMemory'), { type: 'workspace', action: 'moveMemory', ids: ['b'] });
+  ui.post({ type: 'workspaceSettled', action: 'moveMemory' });
+  ui.click(ui.$('#memory-local-line button'));
+  assert.deepEqual(ui.last('moveMemory'), { type: 'workspace', action: 'moveMemory' });
+  ui.post({ type: 'workspaceSettled', action: 'moveMemory' });
+  // Pin and Edit of a local note send what a note of the folder sends: the id decides where it goes.
+  ui.click(ui.$$('#memory-local-list li')[1].querySelectorAll('button')[0]);
+  assert.deepEqual(ui.last('pinMemory'), { type: 'workspace', action: 'pinMemory', id: 'b', pinned: true });
+  ui.post({ type: 'workspaceSettled', action: 'pinMemory' });
+  ui.click(ui.$$('#memory-local-list li')[1].querySelectorAll('button')[1]);
+  assert.equal(ui.$('#memory-text').value, 'Keep migrations small');
+  assert.equal(ui.$('#memory-submit').textContent, 'Save');
+});
+
+test('the Memory view says the singular, and hides the group and the line when no note is local', () => {
+  const ui = mount();
+  ui.post(state({}, { memoryState: { local: [{ id: 'a', text: 'One', pinned: false }], gone: 0, unmoved: 1 } }));
+  assert.match(ui.$('#memory-local-line').textContent, /^1 local note is not in the project folder:\s*Move$/);
+  ui.post(state({}, { memoryState: { local: [], gone: 0, unmoved: 0 } }));
+  assert.equal(ui.$('#memory-local-line').hidden, true);
+  assert.equal(ui.$('#memory-local-heading').hidden, true);
+  assert.equal(ui.$$('#memory-local-list li').length, 0);
+  ui.post(state({}));
+  assert.equal(ui.$('#memory-local-line').hidden, true, 'an older extension host sends no memoryState');
+});
+
+test('local notes that were started empty are listed but not in the reminder', () => {
+  const ui = mount();
+  ui.post(state({}, { memoryState: { local: [{ id: 'a', text: 'One', pinned: false }], gone: 0, unmoved: 0 } }));
+  assert.equal(ui.$('#memory-local-line').hidden, true);
+  assert.equal(ui.$$('#memory-local-list li').length, 1);
+});
+
+test('the line for notes that are gone has the exact text of check 26 and goes away when they are back', () => {
+  const ui = mount();
+  ui.post(state({}, { memoryState: { local: [], gone: 4, unmoved: 0 } }));
+  assert.equal(ui.$('#memory-gone-line').hidden, false);
+  assert.equal(ui.$('#memory-gone').textContent, gone(4));
+  ui.click(ui.$('#memory-dismiss'));
+  assert.deepEqual(ui.last('dismissGone'), { type: 'workspace', action: 'dismissGone' });
+  ui.post({ type: 'workspaceSettled', action: 'dismissGone' });
+  ui.post(state({}, { memoryState: { local: [], gone: 1, unmoved: 0 } }));
+  assert.equal(ui.$('#memory-gone').textContent, '1 note that was here is gone: it was not committed (git clean, stash or a branch switch). `git stash pop` brings it back from a stash.');
+  ui.post(state({}, { memoryState: { local: [], gone: 0, unmoved: 0 } }));
+  assert.equal(ui.$('#memory-gone-line').hidden, true);
+  assert.equal(ui.$('#memory-gone').textContent, '');
+});
+
+test('the Project field of the memory folder carries the reminder and a Move button while notes are unmoved (check 23)', () => {
+  const { setupFields } = require('../dist/project-setup.js');
+  const ui = mount();
+  const setup = { host: 'gitlab', writable: true, fields: setupFields.map(field => ({ ...field, value: field.type === 'list' || field.type === 'pairs' ? [] : '', scope: 'default' })) };
+  const project = unmoved => ({
+    name: 'suite', folder: '/w', trusted: true, repositories: [], settings: { allowedCommands: [], worktreeLinks: [], repositoryCommands: {} },
+    scopes: {}, mcp: [], mcpAvailable: [], disk: { minimum: 0 }, runs: { count: 0, limit: 10 }, memory: { notes: 0, limit: 200, unmoved }, setup
+  });
+  ui.post(state({}, { project: project(2) }));
+  const reminder = () => ui.$('#setup-form [data-key="xdevAi.memory.folder"]').parentElement.querySelector('.setup-reminder');
+  assert.equal(reminder().hidden, false);
+  assert.match(reminder().textContent, /^2 local notes are not in the project folder:\s*Move$/);
+  ui.click(reminder().querySelector('button'));
+  assert.deepEqual(ui.last('moveMemory'), { type: 'workspace', action: 'moveMemory' });
+  ui.post({ type: 'workspaceSettled', action: 'moveMemory' });
+  ui.post(state({}, { project: project(0) }));
+  assert.equal(reminder().hidden, true);
+});

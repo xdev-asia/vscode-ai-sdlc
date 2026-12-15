@@ -336,7 +336,62 @@ function mountSquadWorkspace(vscode) {
     }));
   }
 
+  const localNotes = count => `${count} local note${count === 1 ? ' is' : 's are'} not in the project folder:`;
+
+  // Notes that are only in the editor's storage while the project folder is the store (spec 2026-12-15, part 2): the reminder with
+  // Move, the group "Local, not moved" with the reason each note is held back, and the line for notes that were in the folder and are gone.
+  function renderLocalMemory() {
+    const { local = [], gone = 0, unmoved = 0 } = state.memoryState ?? {};
+    const goneLine = byId('memory-gone');
+    byId('memory-gone-line').hidden = !gone;
+    byId('memory-dismiss').disabled = Boolean(pending);
+    goneLine.textContent = !gone ? '' : gone === 1
+      ? '1 note that was here is gone: it was not committed (git clean, stash or a branch switch). `git stash pop` brings it back from a stash.'
+      : `${gone} notes that were here are gone: they were not committed (git clean, stash or a branch switch). \`git stash pop\` brings them back from a stash.`;
+    const line = byId('memory-local-line');
+    line.hidden = !unmoved;
+    line.querySelector('span').textContent = unmoved ? localNotes(unmoved) : '';
+    byId('memory-move').disabled = Boolean(pending);
+    byId('memory-local-heading').hidden = !local.length;
+    const list = byId('memory-local-list');
+    const key = JSON.stringify(local) + String(Boolean(pending));
+    if (key === list.dataset.key) return;
+    list.dataset.key = key;
+    list.replaceChildren(...local.map(note => {
+      const row = document.createElement('li');
+      const text = document.createElement('span');
+      text.textContent = `${note.pinned ? '📌 ' : ''}${note.text}`;
+      const actions = document.createElement('div');
+      actions.className = 'actions';
+      for (const [label, handler] of [
+        [note.pinned ? 'Unpin' : 'Pin', () => send('pinMemory', { id: note.id, pinned: !note.pinned }, 'memory')],
+        ['Edit', () => {
+          memoryId = note.id;
+          byId('memory-text').value = note.text;
+          byId('memory-submit').textContent = 'Save';
+          byId('memory-text').focus();
+        }],
+        ['Move', () => send('moveMemory', { ids: [note.id] }, 'memory')],
+        ['Delete', () => send('removeMemory', { id: note.id }, 'memory')]
+      ]) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = label;
+        button.disabled = Boolean(pending);
+        button.setAttribute('aria-label', `${label} local memory note`);
+        button.addEventListener('click', handler);
+        actions.append(button);
+      }
+      row.append(text);
+      // Why the filter holds the note back: the kind and the place, never the text found.
+      if (note.reason) row.append(Object.assign(document.createElement('small'), { className: 'problem', textContent: note.reason }));
+      row.append(actions);
+      return row;
+    }));
+  }
+
   function renderMemory() {
+    renderLocalMemory();
     const notes = state.memory ?? [];
     const list = byId('memory-list');
     const key = JSON.stringify(notes) + String(Boolean(pending));
@@ -400,7 +455,7 @@ function mountSquadWorkspace(vscode) {
 
 
   // Project setup: one control per setting, built once and updated in place so typing is not lost on a refresh.
-  function renderSetup(setup) {
+  function renderSetup(setup, unmoved = 0) {
     const form = byId('setup-form');
     if (!setup) return;
     const host = { gitlab: 'GitLab', github: 'GitHub', other: 'git' }[setup.host] ?? 'git';
@@ -450,6 +505,16 @@ function mountSquadWorkspace(vscode) {
         const help = element('small', field.help, 'subtle');
         const scope = element('small', '', 'setup-scope');
         row.append(label, control, scope, help);
+        if (field.key === 'xdevAi.memory.folder') {
+          // The reminder of notes that were not moved (check 23), with the same Move as the Memory view.
+          const reminder = element('div', undefined, 'setup-reminder problem');
+          reminder.hidden = true;
+          const move = element('button', 'Move');
+          move.type = 'button';
+          move.addEventListener('click', () => send('moveMemory', {}, 'project'));
+          reminder.append(element('span'), ' ', move);
+          row.append(reminder);
+        }
         groups.get(field.group).append(row);
       }
       form.replaceChildren(...groups.values());
@@ -468,6 +533,12 @@ function mountSquadWorkspace(vscode) {
       const scope = control.parentElement.querySelector('.setup-scope');
       scope.textContent = field.scopeLabel ?? (field.scope === 'default' ? '' : field.scope);
       scope.className = `setup-scope scope ${field.scope}`;
+      const reminder = control.parentElement.querySelector('.setup-reminder');
+      if (reminder) {
+        reminder.hidden = !unmoved;
+        reminder.querySelector('span').textContent = unmoved ? localNotes(unmoved) : '';
+        reminder.querySelector('button').disabled = Boolean(pending);
+      }
     }
   }
 
@@ -598,7 +669,7 @@ function mountSquadWorkspace(vscode) {
     byId('project-check').disabled = Boolean(pending) || project.storageBusy;
     byId('project-clean').disabled = Boolean(pending) || project.storageBusy;
     byId('project-edit').disabled = Boolean(pending);
-    renderSetup(project.setup);
+    renderSetup(project.setup, memory.unmoved ?? 0);
   }
 
   function render(data) {
@@ -681,6 +752,8 @@ function mountSquadWorkspace(vscode) {
   for (const tool of tools) {
     tool.addEventListener('change', () => send('setTool', { id: tool.id, enabled: tool.checked }));
   }
+  byId('memory-move').addEventListener('click', () => send('moveMemory', {}, 'memory'));
+  byId('memory-dismiss').addEventListener('click', () => send('dismissGone', {}, 'memory'));
   byId('artifact-add').addEventListener('click', () => send('addArtifact', {}, 'memory'));
   byId('native-tools').addEventListener('click', () => send('nativeTools'));
   byId('manage-mcp').addEventListener('click', () => byId('show-mcp').click());
