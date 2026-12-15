@@ -16,12 +16,8 @@ const { waitUntil, client, protocol, cli, dist, daemonPort } = harness;
 const { terminalLaunch } = require(join(__dirname, '..', 'dist', 'terminal-launch.js'));
 const { readOpenTerminals, sessionArguments } = require(join(__dirname, '..', 'dist', 'terminal-restore.js'));
 
-let skip = false;
-try {
-  require('node-pty');
-} catch (error) {
-  skip = `node-pty does not load here: ${error.message}`;
-}
+// The library the daemon's loader picks (@lydell/node-pty, then node-pty).
+const skip = harness.ptyLibrary().skip ?? false;
 
 const script = join(dist, 'pty-host-main.js');
 

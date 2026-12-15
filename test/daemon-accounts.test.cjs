@@ -18,12 +18,8 @@ const { DaemonSettings } = require('../dist/daemon/settings.js');
 const { TerminalProfiles } = require('../dist/terminal-profiles.js');
 const { WebSocket } = require('ws');
 
-let skip = false;
-try {
-  require('node-pty');
-} catch (error) {
-  skip = `node-pty does not load here: ${error.message}`;
-}
+// The library the daemon's loader picks (@lydell/node-pty, then node-pty).
+const skip = harness.ptyLibrary().skip ?? false;
 
 function call(port, path, { method = 'GET', headers = {}, body } = {}) {
   return new Promise((resolve, reject) => {

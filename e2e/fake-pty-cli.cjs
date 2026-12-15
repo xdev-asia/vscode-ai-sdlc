@@ -7,6 +7,8 @@
 // - progress FILE: writes without end and keeps the count of bytes written in FILE (every 25 ms), so a test can see it stop.
 // - bytes: writes "é" as its two bytes 50 ms apart and "😀" as 1 + 3 bytes 50 ms apart, then "end"; stays.
 // - vi: prints Vietnamese text and emoji, then behaves as echo.
+// - conpty: for the Windows test (test/daemon-windows.test.cjs): prints "ready COLSxROWS"; on the input "v" prints
+//   "<<Tiếng Việt có dấu: ắ ằ ẳ ẵ ặ 😀>>"; on a resize prints "resized COLSxROWS". Stays until killed.
 // - exit CODE: prints "bye" and ends with CODE.
 const { writeFileSync } = require('node:fs');
 
@@ -45,6 +47,14 @@ else if (mode === 'lines') {
 } else if (mode === 'vi') {
   out('Tiếng Việt: Xin chào, thế giới! ắằẳẵặ ơư đ 😀🚀\r\n');
   echo();
+} else if (mode === 'conpty') {
+  out(`ready ${size()}\r\n`);
+  if (process.stdin.isTTY) process.stdin.setRawMode(true);
+  process.stdin.on('data', chunk => {
+    if (chunk.toString('utf8') === 'v') out('<<Tiếng Việt có dấu: ắ ằ ẳ ẵ ặ 😀>>\r\n');
+  });
+  process.stdout.on('resize', () => out(`resized ${size()}\r\n`));
+  stay();
 } else if (mode === 'flood') {
   const total = Number(rest[0] ?? 50) * 1024 * 1024;
   const line = Buffer.from(`${'x'.repeat(98)}\r\n`);

@@ -27,7 +27,9 @@ export interface CliIo {
   timeoutMs?: number;
 }
 
-export const usage = `Usage: xdev-ai <command> [--data <folder>]
+export const usage = `Usage: xdev-ai [command] [--data <folder>]
+
+Without a command, xdev-ai does what start does. --version prints the version, --help this text.
 
 Commands:
   start [--port <port>] [--no-open]  Start the daemon when none runs, then open the page
@@ -145,11 +147,52 @@ async function stopPtyHost(data: string, daemonPort: number | undefined, io: Cli
   return 0;
 }
 
+/** The options each command takes; `true` when the option takes a value. */
+const commandOptions: Record<string, Record<string, boolean>> = {
+  start: { '--data': true, '--port': true, '--no-open': false },
+  stop: { '--data': true, '--terminals': false },
+  open: { '--data': true },
+  status: { '--data': true },
+  'import-settings': { '--data': true }
+};
+
+/** The first thing in `args` that `command` does not take (an unknown option, a value missing, a word too many), as a message. */
+function badArgument(command: string, args: string[]): string | undefined {
+  const known = commandOptions[command];
+  let positionals = command === 'import-settings' ? 1 : 0;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (Object.hasOwn(known, arg)) {
+      if (!known[arg]) continue;
+      const value = args[index + 1];
+      if (value === undefined || value.startsWith('--')) return `The option ${arg} needs a value.`;
+      index++;
+    } else if (arg.startsWith('-') || positionals-- <= 0) {
+      return `Unknown option ${arg}${command === 'start' ? '' : ` for ${command}`}.`;
+    }
+  }
+  return undefined;
+}
+
+function packageVersion(): string {
+  try {
+    return String(JSON.parse(readFileSync(join(__dirname, '..', '..', 'package.json'), 'utf8')).version ?? '');
+  } catch {
+    return '';
+  }
+}
+
 export async function runCli(argv: string[], io: CliIo): Promise<number> {
-  const command = argv[0];
   const timeoutMs = io.timeoutMs ?? 5000;
-  if (!command || command === '--help' || command === 'help') { io.out(usage); return command ? 0 : 2; }
-  if (!['start', 'stop', 'open', 'status', 'import-settings'].includes(command)) { io.err(`Unknown command ${command}.\n${usage}`); return 2; }
+  if (argv[0] === '--help' || argv[0] === 'help') { io.out(usage); return 0; }
+  if (argv[0] === '--version' && argv.length === 1) { io.out(`${packageVersion() || 'unknown'}\n`); return 0; }
+  // `npx @xdev-asia/ai-web` (no command, or only start's options) is `start`: it starts the daemon when none runs and opens the page.
+  // Anything else that starts with `-` (a typo, an option of another program) is refused with usage, so it starts nothing.
+  const implicit = !argv[0] || argv[0].startsWith('-');
+  const command = implicit ? 'start' : argv[0];
+  if (!Object.hasOwn(commandOptions, command)) { io.err(`Unknown command ${command}.\n${usage}`); return 2; }
+  const bad = badArgument(command, implicit ? argv : argv.slice(1));
+  if (bad) { io.err(`${bad}\n${usage}`); return 2; }
   const choice = chooseDataFolder(option(argv, '--data'), io.environment);
   if ('candidates' in choice) {
     io.err(`xDev AI is installed in several editors. Choose the data folder to share with --data:\n${choice.candidates.map(c => `  ${c}`).join('\n')}\n`);

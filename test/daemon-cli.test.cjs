@@ -156,6 +156,62 @@ describe('xdev-ai commands', () => {
     assert.match(out.stderr, /Usage: xdev-ai/);
     assert.match(out.stderr, /stop \[--terminals\]/);
   });
+
+  test('an unknown option, with or without a command, prints usage to stderr and exits 2 without starting anything', async () => {
+    for (const argv of [['--verison'], ['--data', 'x', '--open'], ['--no-opne'], ['-p', '8790'], ['start', '--prot', '1'], ['stop', '--terminal'], ['status', '--port', '1'], ['open', '--no-open']]) {
+      const out = io({ spawnDaemon: () => { out.spawned++; } });
+      assert.equal(await runCli(argv, out), 2, argv.join(' '));
+      assert.match(out.stderr, /^Unknown option /, argv.join(' '));
+      assert.match(out.stderr, /Usage: xdev-ai/);
+      assert.equal(out.stdout, '');
+      assert.equal(out.spawned, 0);
+      assert.deepEqual(out.opened, []);
+    }
+  });
+
+  test('an option that takes a value refuses to go without one', async () => {
+    for (const argv of [['--data'], ['--port'], ['start', '--data', '--no-open']]) {
+      const out = io({ spawnDaemon: () => { out.spawned++; } });
+      assert.equal(await runCli(argv, out), 2, argv.join(' '));
+      assert.match(out.stderr, /needs a value/);
+      assert.equal(out.spawned, 0);
+    }
+  });
+
+  test('--version prints the version of the package and exits 0', async () => {
+    const out = io({ spawnDaemon: () => { out.spawned++; } });
+    assert.equal(await runCli(['--version'], out), 0);
+    assert.equal(out.stdout, `${require('../package.json').version}\n`);
+    assert.equal(out.spawned, 0);
+    assert.deepEqual(out.opened, []);
+  });
+
+  test('help prints usage and exits 0', async () => {
+    const out = io();
+    assert.equal(await runCli(['--help'], out), 0);
+    assert.match(out.stdout, /Usage: xdev-ai/);
+    assert.deepEqual(out.opened, []);
+  });
+
+  test('no command (npx @xdev-asia/ai-web) starts the daemon when none runs and opens the page; an option alone does the same', async () => {
+    const data = mkdtempSync(join(tmpdir(), 'xdev-cli-'));
+    try {
+      const first = io();
+      assert.equal(await runCli(['--data', data, '--port', '0'], first), 0, first.stderr);
+      assert.match(first.stdout, /Started the xDev AI daemon on port \d+/);
+      assert.equal(first.opened.length, 1, 'the page is opened');
+      assert.match(first.opened[0], /^http:\/\/127\.0\.0\.1:\d+\/#code=/);
+
+      const second = io({ spawnDaemon: () => { second.spawned++; } });
+      assert.equal(await runCli(['--data', data], second), 0, second.stderr);
+      assert.equal(second.spawned, 0, 'a running daemon is not started twice');
+      assert.equal(second.opened.length, 1);
+    } finally {
+      await runCli(['stop', '--data', data], io()).catch(() => undefined);
+      await runCli(['stop', '--terminals', '--data', data], io()).catch(() => undefined);
+      rmSync(data, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    }
+  });
 });
 
 describe('data folder', () => {

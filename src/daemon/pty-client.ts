@@ -6,7 +6,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { readFileSync, unlinkSync } from 'node:fs';
+import { readFileSync, statSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocket } from 'ws';
@@ -88,9 +88,55 @@ export function findPtyHost(dataFolder: string): PtyHostRecord | undefined {
   return { pid: record.pid!, port: record.port!, protocol: Number(record.protocol) };
 }
 
-/** Starts the pty host detached, without a window, so that it outlives the daemon; resolves when its ptyhost.json names it. */
+const ptyHostLog = 'ptyhost.log';
+const reasonLines = 8;
+const reasonChars = 800;
+
+/**
+ * The reason a failed start wrote to ptyhost.log (pty-host-main.ts: `<time> could not start: <stack>`), from `from` on: the
+ * error's message lines without `Error: ` and the stack, at most 8 lines and 800 characters; undefined when there is none.
+ */
+export function startReason(log: string, from = 0): string | undefined {
+  const lines = log.slice(from).split(/\r?\n/);
+  let start = lines.length - 1;
+  while (start >= 0 && !/ could not start: /.test(lines[start])) start--;
+  if (start < 0) return undefined;
+  const reason = [lines[start].replace(/^.*? could not start: (?:\w*Error: )?/, '')];
+  for (const line of lines.slice(start + 1)) {
+    if (/^\s+at /.test(line) || /^\d{4}-\d\d-\d\dT/.test(line)) break;
+    reason.push(line);
+  }
+  while (reason.length && !reason[reason.length - 1].trim()) reason.pop();
+  const text = reason.slice(0, reasonLines).join('\n');
+  return text.length > reasonChars ? `${text.slice(0, reasonChars - 1)}…` : text || undefined;
+}
+
+function logSize(file: string): number {
+  try {
+    return statSync(file).size;
+  } catch {
+    return 0;
+  }
+}
+
+/** What the pty host appended to ptyhost.log since `offset` (bytes), as text. */
+function logSince(file: string, offset: number): string {
+  try {
+    return readFileSync(file).subarray(offset).toString('utf8');
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Starts the pty host detached, without a window, so that it outlives the daemon; resolves when its ptyhost.json names it. When
+ * it ends at start, the error holds the reason it logged (e.g. the pty library loader's message, which names the platform).
+ */
 export async function startPtyHost(options: { dataFolder: string; script?: string; timeoutMs?: number; args?: string[] }): Promise<PtyHostRecord> {
   const script = options.script ?? join(__dirname, 'pty-host-main.js');
+  // The reason of a failed start is read from the log, not a pipe: the pty host outlives the daemon, so its stdio is ignored.
+  const log = join(options.dataFolder, ptyHostLog);
+  const logOffset = logSize(log);
   // The working folder is the user's home, not the data folder: Windows locks a process's working folder, and the pty host
   // outlives the daemon, so the data folder could not be moved or removed while it runs.
   const child = spawn(process.execPath, [script, '--data', options.dataFolder, ...(options.args ?? [])], {
@@ -103,7 +149,10 @@ export async function startPtyHost(options: { dataFolder: string; script?: strin
   while (Date.now() < deadline) {
     const record = findPtyHost(options.dataFolder);
     if (record && record.pid === child.pid) return record;
-    if (exited !== undefined) throw new Error(`The pty host ended at start (code ${exited}); see ptyhost.log in the data folder.`);
+    if (exited !== undefined) {
+      const reason = startReason(logSince(log, logOffset));
+      throw new Error(`The pty host ended at start (code ${exited})${reason ? `: ${reason}\n` : '; '}see ${ptyHostLog} in the data folder.`);
+    }
     await new Promise(resolve => setTimeout(resolve, 50));
   }
   throw new Error('The pty host did not start in time.');
