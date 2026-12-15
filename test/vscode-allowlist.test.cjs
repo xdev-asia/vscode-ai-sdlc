@@ -69,7 +69,9 @@ test('every module of dist/ that is not on the list loads without vscode', () =>
   const dist = join(__dirname, '..', 'dist');
   const compiled = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
     entry.isDirectory() ? compiled(join(dir, entry.name)).map(file => join(entry.name, file)) : entry.name.endsWith('.js') ? [entry.name] : []);
-  const modules = compiled(dist).map(file => file.replace(/\\/g, '/')).filter(file => !allowed.has(file.replace(/\.js$/, '.ts')));
+  // daemon/web/app.js is the page's browser bundle (scripts/bundle-web.cjs): it needs `document`, so Node cannot load it, and it
+  // holds no node or vscode code (its modules in src/daemon/web/ are checked above and load here as plain modules).
+  const modules = compiled(dist).map(file => file.replace(/\\/g, '/')).filter(file => file !== 'daemon/web/app.js' && !allowed.has(file.replace(/\.js$/, '.ts')));
   assert.ok(modules.length > 50, `expected many modules, found ${modules.length}`);
   const original = Module._load;
   Module._load = function (request, ...rest) {

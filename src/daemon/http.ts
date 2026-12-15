@@ -4,8 +4,11 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { join } from 'node:path';
 import { AccountsError, type DaemonAccounts } from './accounts';
 import { Challenges, FailureLimit, isToken, OneTimeCodes, proof, redact, sameProof, type Sessions } from './auth';
-import { shellHtml, shellScript, viewHtml } from './placeholder';
+import { viewHtml } from './placeholder';
+import { ProjectsError, type DaemonProjects } from './projects';
+import { SettingsError, type DaemonSettings } from './settings';
 import { TerminalsError, type DaemonTerminals } from './terminals';
+import { shellHtml, webAssets } from './web-shell';
 import { attachSocketServer, type SocketServer } from './ws';
 
 /** Spec parts 3.3 and 3.10: the daemon's HTTP server for the shell, and the local endpoints of `xdev-ai`. */
@@ -28,6 +31,8 @@ export interface DaemonContext {
   version: string;
   sessions: Sessions;
   mediaFolder: string;
+  /** The built page (`app.js`, `app.css`); `dist/daemon/web` beside this file by default. */
+  webFolder?: string;
   log(line: string): void;
   /** Port of the pty host when one runs, for the shell's connect-src; `terminals.port` when the daemon holds terminals. */
   ptyPort?: number;
@@ -35,6 +40,10 @@ export interface DaemonContext {
   terminals?: DaemonTerminals;
   /** The accounts API (accounts.ts); without it the accounts routes answer 503. */
   accounts?: DaemonAccounts;
+  /** The projects and their trust (projects.ts); without it the projects and settings routes answer 503. */
+  projects?: DaemonProjects;
+  /** The daemon's settings (settings.ts); without it the settings routes answer 503. */
+  settings?: DaemonSettings;
   /** Called by `/local/stop`. */
   stop(): void;
   now?: () => number;
@@ -87,10 +96,15 @@ function readJson(request: IncomingMessage, limit = bodyLimit): Promise<Record<s
   });
 }
 
-/** The CSP of the shell page: like the operations web's, no inline script, frames from the daemon only. */
+/**
+ * The CSP of the shell page: like the operations web's, no inline script, frames from the daemon only. `connect-src` names the
+ * daemon's `/ws` and, once a pty host runs, its port for the terminal streams (`ws://127.0.0.1:Q/term/<id>`). `style-src` also
+ * allows inline styles: xterm.js writes `<style>` elements of its own (the scrollbar, the cell size, the theme colours), which
+ * `style-src 'self'` blocks. Only styles are widened; `script-src` stays `'self'`, so injected markup still runs no script.
+ */
 export function shellCsp(port: number, ptyPort?: number): string {
   const connect = [`'self'`, `ws://127.0.0.1:${port}`, ...(ptyPort ? [`ws://127.0.0.1:${ptyPort}`] : [])].join(' ');
-  return `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ${connect}; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+  return `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ${connect}; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 }
 
 /** The CSP of a view frame, as part 3.4 gives it: sandboxed, opaque origin, scripts by nonce and from /media/. */
@@ -152,7 +166,30 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
     try {
       return await action(context.accounts);
     } catch (error) {
-      if (error instanceof AccountsError || error instanceof TerminalsError) throw new HttpError(error.status, error.message);
+      if (error instanceof AccountsError || error instanceof TerminalsError || error instanceof ProjectsError) throw new HttpError(error.status, error.message);
+      throw error;
+    }
+  }
+
+  /** Runs a projects action, turning its refusals into HTTP errors. */
+  async function projects<T>(action: (projects: DaemonProjects) => Promise<T>): Promise<T> {
+    if (!context.projects) throw new HttpError(503, 'This daemon runs without projects.');
+    try {
+      return await action(context.projects);
+    } catch (error) {
+      if (error instanceof ProjectsError) throw new HttpError(error.status, error.message);
+      throw error;
+    }
+  }
+
+  /** Runs a settings action; `project` is the request's project, which must be one the user added (404 for any other path). */
+  async function settings<T>(project: unknown, action: (settings: DaemonSettings, project: string | undefined) => Promise<T> | T): Promise<T> {
+    if (!context.settings || !context.projects) throw new HttpError(503, 'This daemon runs without settings.');
+    try {
+      const path = project === undefined || project === null ? undefined : context.projects.known(project);
+      return await action(context.settings, path);
+    } catch (error) {
+      if (error instanceof ProjectsError || error instanceof SettingsError) throw new HttpError(error.status, error.message);
       throw error;
     }
   }
@@ -167,7 +204,17 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
 
   const routes: Route[] = [
     { method: 'GET', path: '/', access: 'static', handle: (_q, r) => send(r, 200, shellHtml, 'text/html; charset=utf-8', { 'Content-Security-Policy': shellCsp(context.port, ptyPort()) }) },
-    { method: 'GET', path: '/shell.js', access: 'static', handle: (_q, r) => send(r, 200, shellScript, 'text/javascript; charset=utf-8') },
+    {
+      // The built page: the bundle and its stylesheet, from a fixed list; nothing else of the folder is served.
+      method: 'GET', path: /^\/web\/(app\.js|app\.css)$/, access: 'static',
+      async handle(_q, r, match) {
+        const name = match![1];
+        if (!(webAssets as readonly string[]).includes(name)) throw new HttpError(404, 'Not found.');
+        let body: Buffer;
+        try { body = await readFile(join(context.webFolder ?? join(__dirname, 'web'), name)); } catch { throw new HttpError(404, 'Not found.'); }
+        send(r, 200, body, name.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8');
+      },
+    },
     {
       method: 'GET', path: /^\/media\/([A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*(\.js|\.css|\.png|\.svg))$/, access: 'static',
       async handle(_q, r, match) {
@@ -292,6 +339,33 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
     {
       method: 'POST', path: '/api/accounts/open', access: 'session',
       async handle(q, r) { const body = await readJson(q, 4096); json(r, 200, await accounts(a => a.open(body))); },
+    },
+    // Projects and trust (part 3.8): the folders and .code-workspace files of the page, and trust.json.
+    { method: 'GET', path: '/api/projects', access: 'session', handle: async (_q, r) => json(r, 200, await projects(p => p.list())) },
+    {
+      method: 'POST', path: '/api/projects/add', access: 'session',
+      async handle(q, r) { const body = await readJson(q, 4096); json(r, 200, await projects(p => p.add(body))); },
+    },
+    {
+      method: 'POST', path: '/api/projects/remove', access: 'session',
+      async handle(q, r) { const body = await readJson(q, 4096); json(r, 200, await projects(p => p.remove(body))); },
+    },
+    {
+      method: 'POST', path: '/api/projects/trust', access: 'session',
+      async handle(q, r) { const body = await readJson(q, 4096); json(r, 200, await projects(p => p.trust(body))); },
+    },
+    // Settings (part 3.7): the xdevAi.* settings of package.json with their values at the user and workspace levels.
+    {
+      method: 'GET', path: '/api/settings', access: 'session',
+      async handle(q, r) {
+        const project = new URL(q.url ?? '/', 'http://127.0.0.1').searchParams.get('project') ?? undefined;
+        json(r, 200, { settings: await settings(project, (s, path) => s.list(path)) });
+      },
+    },
+    {
+      method: 'POST', path: '/api/settings/set', access: 'session',
+      // A value may be up to 20,000 characters (checkSettingValue).
+      async handle(q, r) { const body = await readJson(q, 64 * 1024); json(r, 200, await settings(body.project, (s, path) => s.apply(body, path))); },
     },
   ];
 

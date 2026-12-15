@@ -18,6 +18,7 @@ import {
   findTerminalExecutable, terminalProfileEnv, terminalProfileId, terminalProviderIds, terminalProviders, TerminalProfiles, validTerminalProfileName,
   type TerminalProfile, type TerminalProvider
 } from '../terminal-profiles';
+import type { DaemonProjects } from './projects';
 import type { DaemonSettings } from './settings';
 import type { DaemonTerminals, PublicTerminalInfo } from './terminals';
 
@@ -66,6 +67,8 @@ export interface DaemonAccountsOptions {
   /** The folder holding `claude-quota.cjs` and the quota settings files. */
   mediaFolder: string;
   settings: DaemonSettings;
+  /** Checks the `project` of `open` and finds its folders; without it `open` refuses a `project`. */
+  projects?: DaemonProjects;
   /** Without it (a daemon with no pty host) accounts are managed but no terminal opens. */
   terminals?: DaemonTerminals;
   /** How long the check that `cwd` is a folder may take (default 2 s). */
@@ -123,6 +126,8 @@ export class DaemonAccounts {
     if (typeof action !== 'string' || !(actions as readonly string[]).includes(action)) throw new AccountsError(400, `action must be one of ${actions.join(', ')}.`);
     const launchAction = action as LaunchAction;
     const cwd = await this.folder(body.cwd, launchAction);
+    // The workspace level of the settings is the project's own, not the terminal folder's; without a project it is the folder's.
+    const root = await this.project(body.project, body.cwd === undefined ? undefined : cwd);
     const terminals = this.options.terminals;
     if (!terminals) throw new AccountsError(503, 'This daemon runs without terminals.');
 
@@ -130,7 +135,7 @@ export class DaemonAccounts {
     const trusted = isTrusted(this.options.dataFolder, cwd);
     if (launchAction === 'bypass' && !trusted) throw new AccountsError(403, 'Trust this folder before opening a bypass session.');
     const { settings } = this.options;
-    const preferred = String(settings.get<string>(`xdevAi.${provider}Executable`, cwd) ?? '').trim();
+    const preferred = String(settings.get<string>(`xdevAi.${provider}Executable`, root ?? cwd) ?? '').trim();
     const cli = await findTerminalExecutable(provider, preferred);
     if (!cli) {
       const { name, setup } = terminalProviders[provider];
@@ -141,7 +146,7 @@ export class DaemonAccounts {
 
     const signIn = launchAction === 'signIn';
     if (provider === 'claude' && signIn) await clearClaudeQuota(profile.configDir);
-    const limit = quotaCaptureLimit(settings.get('xdevAi.quotaCapture.terminalsPerAccount', cwd));
+    const limit = quotaCaptureLimit(settings.get('xdevAi.quotaCapture.terminalsPerAccount', root ?? cwd));
     // The same eligibility as the extension (Claude, trusted, no status line of the project's own, not a Windows sign-in); the pty
     // host then gives the slot, in one step of its own, so two requests cannot both take the last one.
     const decision = await reserveCapture({
@@ -188,6 +193,19 @@ export class DaemonAccounts {
     if (answer === 'late') throw new AccountsError(400, 'The folder did not answer.');
     if (answer === 'not') throw new AccountsError(400, 'cwd is not a folder that exists.');
     return cwd;
+  }
+
+  /**
+   * The project a terminal belongs to, if the request names one: a project the user added (404 for any other path), resolved once. A
+   * `cwd` that was given must be inside the project's folder (or one of its workspace's folders).
+   */
+  private async project(value: unknown, cwd: string | undefined): Promise<string | undefined> {
+    if (value === undefined) return undefined;
+    const projects = this.options.projects;
+    if (!projects) throw new AccountsError(400, 'This daemon has no projects.');
+    const path = resolve(projects.known(value));
+    if (cwd !== undefined && !projects.contains(path, cwd)) throw new AccountsError(400, 'cwd is outside the project.');
+    return path;
   }
 
   private async find(account: unknown): Promise<TerminalProfile> {

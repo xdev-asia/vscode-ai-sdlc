@@ -36,7 +36,8 @@
   },
   "types": "./dist/core.d.ts",
   "files": [
-    "dist",
+    "dist/*",
+    "dist/daemon/*",
     "media",
     "CHANGELOG.md",
     "LICENSE"
@@ -1817,7 +1818,7 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/bundle-mcp.cjs",
+    "build": "tsc -p tsconfig.json && tsc -p tsconfig.web.json && node scripts/bundle-mcp.cjs && node scripts/bundle-web.cjs",
     "test": "npm run build && node --test",
     "test:host": "npm run build && node e2e/run.cjs && node e2e/run.cjs commands && node e2e/run.cjs busy && node e2e/run.cjs sdlc && node e2e/run.cjs views && node e2e/run.cjs restore && node e2e/run.cjs workspace-key",
     "vscode:prepublish": "npm run build",
@@ -1831,15 +1832,24 @@
   "devDependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
     "@types/node": "^20.19.43",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
     "@types/vscode": "1.104.0",
     "@types/ws": "8.18.2",
     "@vscode/test-electron": "3.1.0",
     "@vscode/vsce": "4.1.1",
+    "@xdev-asia/ui": "4.19.0",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/addon-search": "0.16.0",
     "@xterm/addon-serialize": "0.14.0",
+    "@xterm/addon-web-links": "0.12.0",
     "@xterm/headless": "6.0.0",
+    "@xterm/xterm": "6.0.0",
     "esbuild": "0.28.2",
     "jsdom": "26.1.0",
     "node-pty": "1.1.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "typescript": "5.9.3",
     "ws": "8.23.0"
   }
