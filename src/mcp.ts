@@ -16,7 +16,7 @@ import { checkSettingValue, lockedSetting, settingTarget, type SettingSchema } f
 import { memoryFolderKey } from './memory-folder';
 import { saveMemoryFolder } from './squad-settings';
 import {
-  accountControlLevels, confirmModes, confirmTool, mcpContext, squadControlLevels, type AccountHost, type ApiProfileRequest, type ConfirmationRequest
+  accountControlLevels, closeApproved, confirmModes, confirmTool, mcpContext, squadControlLevels, type AccountHost, type ApiProfileRequest, type ConfirmationRequest
 } from './mcp-shared';
 import { squadContext, squadReadTools } from './mcp-squad';
 import { squadApproveAllTools, squadPendingTools } from './mcp-squad-approve';
@@ -67,6 +67,16 @@ export function xdevMcpTools(squad: SquadChat, accounts: Accounts, profiles: Ter
     ...(squadLevel() === 'run' ? [...squadRunTools(squadTools), ...squadProjectTools(squadTools), ...squadApproveAllTools(squadTools)] : []),
     ...(viaClient() ? [confirmTool(ctx)] : [])
   ];
+}
+
+/**
+ * Once for a window: an approve-all batch that approved a merge or a stage closes the confirmation that waited for the
+ * same one, from whichever surface the batch came. Returns the function that stops it.
+ */
+export function closeWhenApproved(squad: Pick<SquadChat, 'onBatchApplied'>, host: Pick<AccountHost, 'confirmations' | 'audit'>): () => void {
+  return squad.onBatchApplied(results => {
+    if (host.confirmations) closeApproved(host.confirmations, results, host.audit?.bind(host));
+  });
 }
 
 function clientConfig(client: string, { url, headers }: McpConnection): string {
@@ -278,6 +288,8 @@ export function registerXdevMcp(
       await config.update('poolAccounts', ids, target);
     }
   };
+  // A batch (the MCP tool or the board button) that approved a merge or a stage closes the confirmation that waited for it.
+  context.subscriptions.push({ dispose: closeWhenApproved(squad, host) });
 
   async function token(rotate = false): Promise<string> {
     const { newMcpToken, validMcpToken } = await import('./mcp-transport.js');

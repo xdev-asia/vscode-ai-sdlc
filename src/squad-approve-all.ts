@@ -432,6 +432,12 @@ export interface ItemResult {
   title: string;
   state: ItemState;
   message?: string;
+  /** What the item was about: the plan of a plan, the workflow of a stage, the run of a step or a merge. */
+  planId?: string;
+  workflowId?: string;
+  runId?: string;
+  /** For a stage: the count of stages approved before it, as the `step` of xdev_workflow_request_approval. */
+  step?: number;
 }
 
 export interface BatchResult {
@@ -501,12 +507,12 @@ export async function approveBatch(
 ): Promise<BatchResult> {
   const source = auditSource(origin.from);
   const named = Array.isArray(refs) ? refs.filter((ref): ref is string => typeof ref === 'string') : [];
-  const refuse = async (why: string): Promise<BatchResult> => {
+  const refuse = async (why: string, kinds?: readonly string[]): Promise<BatchResult> => {
     // A ref or a snapshot id comes from the caller: what goes to the text and the audit log is cleaned first.
     const reason = redactSecrets(flat(why)).slice(0, messageLimit);
     try {
       await deps.audit.record(source, 'approve_all', false, {
-        snapshot: redactSecrets(String(snapshotId)).slice(0, 40), surface: origin.from, count: named.length, ...(deps.decision ? { decision: deps.decision } : {})
+        snapshot: redactSecrets(String(snapshotId)).slice(0, 40), surface: origin.from, count: named.length, ...(kinds ? { kinds } : {}), ...(deps.decision ? { decision: deps.decision } : {})
       }, reason);
     } catch {
       // The refusal stands without its entry.
@@ -544,7 +550,7 @@ export async function approveBatch(
         failure = messageOf(error);
       }
       if (failure !== undefined) return refuse(`The confirmation could not be asked (${failure}). Nothing was done.`);
-      if (!yes) return refuse('Declined. Nothing was done.');
+      if (!yes) return refuse('Declined. Nothing was done.', kinds);
     }
     try {
       await deps.audit.record(source, 'approve_all', true, {
@@ -617,9 +623,10 @@ export async function approveBatch(
       }
       if ((state === 'failed' || state === 'refused') && key) notDone.add(key);
       message = message === undefined ? undefined : redactSecrets(flat(message)).slice(0, messageLimit);
-      results.push({ ref: item.ref, kind: item.kind, title: item.title, state, ...(message ? { message } : {}) });
-      if (state === 'notStarted' && auditError !== undefined) continue;
       const subject = item.kind === 'plan' ? { planId: item.plan } : item.kind === 'stage' ? { workflowId: item.workflow } : { runId: item.run };
+      const stageStep = item.kind === 'stage' ? now?.offer.shown.stage?.index : undefined;
+      results.push({ ref: item.ref, kind: item.kind, title: item.title, state, ...subject, ...(stageStep === undefined ? {} : { step: stageStep }), ...(message ? { message } : {}) });
+      if (state === 'notStarted' && auditError !== undefined) continue;
       try {
         await deps.audit.record(source, `approve_all_${item.kind}`, state === 'done', {
           snapshot: snapshot.id, ref: item.ref, ...subject, surface: origin.from, via: 'approve-all', ...(origin.by ? { by: origin.by } : {}), state

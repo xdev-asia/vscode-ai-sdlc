@@ -10,6 +10,7 @@ import type { AuditEntry } from './audit';
 import type { Provider } from './core';
 import type { McpTool } from './mcp-transport';
 import type { Overview } from './overview';
+import type { ItemResult } from './squad-approve-all';
 import type { PoolMode, SquadChat } from './squad-chat';
 import { maskServicesSetting } from './squad-services';
 import type { TranscriptItem } from './squad-transcript';
@@ -97,6 +98,11 @@ export interface ConfirmationRequest {
 }
 
 export interface PendingConfirmation {
+  /** The tool that asked, and its arguments: what a later approval of the same thing is matched with. */
+  name: string;
+  args: Record<string, unknown>;
+  /** Set when an approve-all batch approved the same thing: the reason xdev_confirm gives, and nothing runs. */
+  superseded?: string;
   expires: number;
   run(signal: AbortSignal): Promise<unknown>;
   result?: Promise<unknown>;
@@ -104,6 +110,32 @@ export interface PendingConfirmation {
   declined?: boolean;
   /** Closes the notice in VS Code. */
   close(): void;
+}
+
+const supersededReason = 'This was approved in an approve-all batch already, so nothing was done again. Check the result with xdev_squad_status; do not ask the user again.';
+
+/**
+ * Closes the confirmations that wait for the yes of something a batch just approved: a merge (xdev_squad_merge, by run)
+ * and a stage (xdev_workflow_request_approval, by workflow). Only an item whose state is done closes one. The entry stays
+ * until it expires, so that xdev_confirm can still say what happened; its notice in VS Code closes now.
+ */
+export function closeApproved(
+  pending: ReadonlyMap<string, PendingConfirmation>, results: readonly ItemResult[], audit?: AccountHost['audit']
+): void {
+  for (const result of results) {
+    if (result.state !== 'done') continue;
+    // A stage confirmation is for one workflow and one stage step (the count of stages approved so far): both must match.
+    const wanted: Record<string, unknown> | undefined = result.kind === 'merge' ? { runId: result.runId }
+      : result.kind === 'stage' ? { workflowId: result.workflowId, step: result.step } : undefined;
+    if (!wanted || Object.values(wanted).some(value => value === undefined)) continue;
+    const name = result.kind === 'merge' ? 'squad_merge' : 'workflow_request_approval';
+    for (const [confirmId, entry] of pending) {
+      if (entry.name !== name || Object.entries(wanted).some(([key, value]) => entry.args[key] !== value) || entry.superseded || entry.result) continue;
+      entry.superseded = supersededReason;
+      entry.close();
+      audit?.('confirm_superseded', true, { confirmId, name, by: 'approve-all' });
+    }
+  }
 }
 
 export const declinedByUser = { done: false, reason: 'Declined. Do not retry unless the user asks again.' };
@@ -277,6 +309,7 @@ export function mcpContext(
     let close = () => {};
     const settled = new Promise<void>(resolve => { close = resolve; });
     const entry: PendingConfirmation = {
+      name, args,
       expires: now + confirmTtlMs,
       close,
       async run(signal) {
@@ -295,9 +328,10 @@ export function mcpContext(
     // The notice must not outlive the confirmation, so an unanswered one closes when it expires.
     const expiry = setTimeout(() => closeConfirmation(confirmId, entry), confirmTtlMs);
     expiry.unref?.();
-    void settled.then(() => clearTimeout(expiry));
+    // A superseded entry keeps its timer: it stays for xdev_confirm to answer, and leaves the pending list (and the limit) when it expires.
+    void settled.then(() => { if (!entry.superseded) clearTimeout(expiry); });
     void host?.notify?.({ title, detail, label }, settled).then(answer => {
-      if (answer === undefined || pending.get(confirmId) !== entry || entry.result || entry.expires < Date.now()) return;
+      if (answer === undefined || pending.get(confirmId) !== entry || entry.result || entry.superseded || entry.expires < Date.now()) return;
       if (answer) {
         // The client gets this one result when it asks; the entry stays until then or until it expires.
         entry.result = entry.run(new AbortController().signal);
@@ -334,6 +368,8 @@ export function confirmTool(ctx: McpContext): McpTool {
       if (entry) closeConfirmation(id, entry);
       throw new Error('This confirmation is unknown or has expired. Call the original tool again if the user still wants it.');
     }
+    // A batch approved the same thing: nothing runs, whatever the answer. The entry stays until it expires.
+    if (entry.superseded) return { done: false, reason: entry.superseded };
     if (entry.declined) {
       closeConfirmation(id, entry);
       return { ...declinedByUser, reason: 'The user declined in VS Code. Do not retry unless the user asks again.' };

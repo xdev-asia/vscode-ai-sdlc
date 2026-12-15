@@ -45,6 +45,8 @@ export interface KanbanCard {
 export interface KanbanBoard {
   columns: { id: KanbanColumn; title: string; cards: KanbanCard[] }[];
   workflow?: { stage: string | null; issue?: string };
+  /** How many items the Approve all button would list now; the extension adds it, and the button is hidden at 0. */
+  approveAll?: { count: number };
 }
 
 /** What the board reads from SquadChat.snapshot(). */
@@ -176,6 +178,7 @@ export function kanbanPage({ cspSource, nonce, script, style }: { cspSource: str
 <body>
   <header class="top">
     <h1>Squad board</h1>
+    <button id="approve-all" class="primary" type="button" hidden>Approve all</button>
     <p id="workflow" class="subtle" hidden></p>
     <p id="status" class="subtle" role="status" aria-live="polite"></p>
   </header>

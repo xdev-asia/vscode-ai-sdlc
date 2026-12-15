@@ -440,6 +440,7 @@ export interface BoardView {
   moveCard(id: unknown, to: unknown): Promise<string>;
   requestFromTeamCard(id: unknown): Promise<string>;
   approveTeamStage(member: unknown): Promise<string>;
+  approveAll(): Promise<string>;
 }
 
 /** A message from the Squad Board's webview, in `panel`. */
@@ -454,7 +455,7 @@ export async function receiveBoardMessage(view: BoardView, panel: vscode.Webview
     return view.postWatch();
   }
   if (message?.type === 'teamSettings') return vscode.commands.executeCommand('workbench.action.openSettings', 'xdevAi.squad.team');
-  if (!['move', 'teamRequest', 'teamStage', 'teamSync'].includes(message?.type)) return;
+  if (!['move', 'teamRequest', 'teamStage', 'teamSync', 'approveAll'].includes(message?.type)) return;
   let reply: { error?: string; text?: string };
   try {
     if (message.type === 'teamSync') {
@@ -463,9 +464,11 @@ export async function receiveBoardMessage(view: BoardView, panel: vscode.Webview
       reply = { text: 'Team board synced.' };
     } else if (message.type === 'teamRequest') reply = { text: await view.requestFromTeamCard(message.id) };
     else if (message.type === 'teamStage') reply = { text: await view.approveTeamStage(message.member) };
+    // Only the type counts: refs, seals and anything else the page sends are ignored; the extension lists what it approves.
+    else if (message.type === 'approveAll') reply = { text: await view.approveAll() };
     else reply = { text: await view.moveCard(message.id, message.to) };
   } catch (error) {
-    reply = { error: error instanceof Error ? error.message : 'Could not move the task.' };
+    reply = { error: error instanceof Error ? error.message : { move: 'Could not move the task.', approveAll: 'Could not approve all.' }[message.type as string] ?? 'The board could not do that.' };
   }
   view.postBoard();
   void panel.webview.postMessage({ type: 'moved', ...reply });

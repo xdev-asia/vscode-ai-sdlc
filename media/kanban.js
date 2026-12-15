@@ -298,15 +298,34 @@
     move(id, column.dataset.column);
   });
 
+  // The button shows only while something waits. It sends its type and nothing else: the extension lists what it approves.
+  const renderApproveAll = approveAll => {
+    const button = $('#approve-all');
+    const count = Number(approveAll?.count);
+    button.hidden = !(count > 0);
+    // A new board or the reply to the click ends the wait; until then a second click would open a second dialog.
+    button.disabled = false;
+    if (count > 0) button.textContent = `Approve all (${count})`;
+  };
+  $('#approve-all').addEventListener('click', event => {
+    if (event.currentTarget.disabled) return;
+    event.currentTarget.disabled = true;
+    say('Approve all: waiting for your answer in VS Code…');
+    document.body.classList.add('pending');
+    vscode.postMessage({ type: 'approveAll' });
+  });
+
   window.addEventListener('message', ({ data }) => {
     if (data?.type === 'board') {
       document.body.classList.remove('pending');
       render(data.board);
       renderTeam(data.team);
+      renderApproveAll(data.board?.approveAll);
     } else if (data?.type === 'watch') {
       renderWatch(data);
     } else if (data?.type === 'moved') {
       document.body.classList.remove('pending');
+      $('#approve-all').disabled = false;
       say(data.error || data.text || '', Boolean(data.error));
     }
   });

@@ -84,6 +84,8 @@ export function squadApproveAllTools(ctx: SquadContext): McpTool[] {
         count: typeof count === 'number' && Number.isInteger(count) ? count : -1,
         kinds: Array.isArray(kinds) ? kinds.map(String) : ['?']
       });
+      // A confirmation that waits for the yes of something the batch approved is closed, so that answering it later does nothing twice.
+      squad.batchApplied(result.results);
       // Done means something was approved or started; a batch where every item was refused or failed is not done.
       return { done: !result.refused && !result.error && result.summary.approved + result.summary.started > 0, ...result };
     }, ['snapshot', 'refs', 'count', 'kinds'])

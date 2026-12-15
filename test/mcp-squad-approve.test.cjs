@@ -58,10 +58,38 @@ function setup(t, { level = 'run', account = 'off', confirmIn = 'vscode', answer
       calls.push(['approveStage', ...args]);
       if (state.fail) throw new Error('The draft changed.');
       state.workflow.draft = undefined;
+    },
+    run: id => state.runs.find(item => item.id === id),
+    customizations: { requireTool: () => undefined },
+    // The merge of a tool call (xdev_squad_merge) and the merge of a batch (the web's) are told apart by what apply records.
+    delivery: {
+      merge: async id => ({ title: `Merge ${id}?`, detail: 'Into the branch of the checkout.', label: 'Merge', apply: async () => { calls.push(['apply', id, 'tool']); return { summary: `Merged ${id}.`, links: [] }; } }),
+      web: { merge: async (id, by, origin) => {
+        calls.push(['merge', id, by, origin]);
+        if (state.failMerge) throw new Error('The checkout moved to another branch. Nothing was merged.');
+        return { title: `Merge ${id}?`, detail: '', label: 'Merge', apply: async () => { calls.push(['apply', id, 'batch']); return { summary: `Merged ${id}.`, links: [] }; } };
+      } }
+    },
+    batchListeners: new Set(),
+    onBatchApplied(listener) {
+      squad.batchListeners.add(listener);
+      return () => squad.batchListeners.delete(listener);
+    },
+    batchApplied(results) {
+      for (const listener of squad.batchListeners) listener(results);
     }
   };
+  /** The notices of the VS Code side of waiting confirmations: `closed` is true once the confirmation closed its notice. */
+  const notices = [];
   const host = {
     level: () => account, squadLevel: () => state.level, confirmIn: () => confirmIn,
+    confirmations: new Map(),
+    notify: (request, settled) => {
+      const notice = { request, closed: false };
+      notices.push(notice);
+      void settled.then(() => { notice.closed = true; });
+      return new Promise(() => undefined);
+    },
     confirm: async (...args) => { confirms.push(args); return answer; },
     audit: (action, ok, details, error) => { audited.push({ action, ok, details, error }); }
   };
@@ -70,7 +98,10 @@ function setup(t, { level = 'run', account = 'off', confirmIn = 'vscode', answer
   t.mock.method(Module, '_load', function (name, ...args) {
     return name === 'vscode' ? vscode : originalLoad.call(this, name, ...args);
   });
-  const tools = require('../dist/mcp.js').xdevMcpTools(squad, {}, {}, host);
+  const mcp = require('../dist/mcp.js');
+  // What registerXdevMcp does once for the window: a batch that approved an item closes the confirmation that waited for it.
+  mcp.closeWhenApproved(squad, host);
+  const tools = mcp.xdevMcpTools(squad, {}, {}, host);
   const signal = new AbortController().signal;
   const call = async (name, args = {}, caller) => {
     const found = tools.find(candidate => candidate.name === `xdev_${name}`);
@@ -83,8 +114,16 @@ function setup(t, { level = 'run', account = 'off', confirmIn = 'vscode', answer
     const list = await call('squad_pending_approvals');
     return { list, args: { snapshot: list.snapshot, refs: list.items.map(item => item.ref), count: list.count, kinds: list.kinds } };
   };
-  return { tools, call, listed, state, calls, audited, confirms, squad };
+  return { tools, call, listed, state, calls, audited, confirms, squad, notices };
 }
+
+const tree = id => ({ target: '.', repo: '/r', path: '/w', base: 'b0', branch: `xdev/squad/${id}`, commit: `c-${id}`, files: 2 });
+const finished = (id, extra = {}) => ({
+  id, prompt: `Finished ${id}`, time: now - 9_000, finished: now - 1_000, status: 'done', steps: [step('Implement', 'done', { tests: '12 tests passed' })], trees: [tree(id)], ...extra
+});
+const passed = { started: now - 600, time: now - 500, running: false, checks: [{ repo: '.', command: 'npm test', ok: true, code: 0, ms: 5, output: '' }] };
+const ticks = () => new Promise(resolve => setImmediate(resolve));
+
 
 const names = tools => tools.map(tool => tool.name);
 
@@ -331,4 +370,127 @@ test('other tools behave the same with the review token as with the main token',
   const two = await review.call('squad_pending_approvals', {}, { review: true });
   assert.deepEqual(strip(two), strip(one));
   assert.deepEqual(main.audited, review.audited);
+});
+
+/** The run r4 passed its checks and waits for a merge; r5 was not checked, so a batch leaves it out. */
+function withRuns(w) {
+  w.state.runs.push(finished('r4', { verify: passed }), finished('r5'));
+  return w;
+}
+const applies = w => w.calls.filter(call => call[0] === 'apply').map(call => call.slice(1));
+
+test('26: a merge that waits for xdev_confirm is closed when a batch merged the same run, and xdev_confirm says so', async t => {
+  const w = withRuns(setup(t, { confirmIn: 'client', kinds: ['merge'] }));
+  const waiting = await w.call('squad_merge', { runId: 'r4' });
+  const other = await w.call('squad_merge', { runId: 'r5' });
+  assert.equal(waiting.needsConfirmation, true);
+  assert.equal(other.needsConfirmation, true);
+  assert.equal(w.notices.length, 2);
+  const { list, args } = await w.listed();
+  assert.deepEqual(list.items.map(item => item.kind), ['merge']);
+
+  const result = await w.call('squad_approve_all', args, { review: true });
+  assert.equal(result.done, true);
+  assert.deepEqual(result.results.map(item => [item.kind, item.state, item.runId]), [['merge', 'done', 'r4']]);
+  await ticks();
+  assert.equal(w.notices[0].closed, true, 'the notice of the merged run closed');
+  assert.equal(w.notices[1].closed, false, 'the confirmation for another run stays');
+  const superseded = w.audited.filter(entry => entry.action === 'confirm_superseded');
+  assert.equal(superseded.length, 1);
+  assert.equal(superseded[0].ok, true);
+  assert.deepEqual(superseded[0].details, { confirmId: waiting.confirmId, name: 'squad_merge', by: 'approve-all' });
+
+  const answered = await w.call('confirm', { confirmId: waiting.confirmId, approve: true });
+  assert.equal(answered.done, false);
+  assert.match(answered.reason, /approved in an approve-all batch/);
+  assert.deepEqual(applies(w), [['r4', 'batch']], 'merged once, by the batch');
+  // Answering it again says the same, and still merges nothing.
+  assert.match((await w.call('confirm', { confirmId: waiting.confirmId, approve: true })).reason, /approve-all batch/);
+  assert.equal(w.audited.filter(entry => entry.action === 'squad_merge_confirmed').length, 0);
+
+  // The confirmation for the other run is still answered as before.
+  const merged = await w.call('confirm', { confirmId: other.confirmId, approve: true });
+  assert.equal(merged.summary, 'Merged r5.');
+  assert.deepEqual(applies(w), [['r4', 'batch'], ['r5', 'tool']]);
+});
+
+test('26: a stage approval that waits for xdev_confirm is closed when a batch approved the same stage', async t => {
+  const w = setup(t, { confirmIn: 'client', kinds: ['stage'] });
+  const waiting = await w.call('workflow_request_approval', { workflowId: 'w1', step: 1 });
+  assert.equal(waiting.needsConfirmation, true);
+  const { args } = await w.listed();
+  const result = await w.call('squad_approve_all', args, { review: true });
+  assert.deepEqual(result.results.map(item => [item.kind, item.state, item.workflowId]), [['stage', 'done', 'w1']]);
+  await ticks();
+  assert.equal(w.notices[0].closed, true);
+  assert.deepEqual(w.audited.filter(entry => entry.action === 'confirm_superseded').map(entry => entry.details),
+    [{ confirmId: waiting.confirmId, name: 'workflow_request_approval', by: 'approve-all' }]);
+  const answered = await w.call('confirm', { confirmId: waiting.confirmId, approve: true });
+  assert.equal(answered.done, false);
+  assert.match(answered.reason, /approved in an approve-all batch/);
+  assert.equal(w.calls.filter(call => call[0] === 'approveStage').length, 1, 'approved once, by the batch');
+});
+
+test('26: an item that is changed, refused or failed closes nothing', async t => {
+  // Failed: the merge of the batch threw.
+  const merge = withRuns(setup(t, { confirmIn: 'client', kinds: ['merge'] }));
+  const mergeWaiting = await merge.call('squad_merge', { runId: 'r4' });
+  const mergeList = await merge.listed();
+  merge.state.failMerge = true;
+  const failed = await merge.call('squad_approve_all', mergeList.args, { review: true });
+  assert.deepEqual(failed.results.map(item => item.state), ['failed']);
+  await ticks();
+  assert.equal(merge.notices[0].closed, false);
+  assert.deepEqual(merge.audited.filter(entry => entry.action === 'confirm_superseded'), []);
+  merge.state.failMerge = false;
+  assert.equal((await merge.call('confirm', { confirmId: mergeWaiting.confirmId, approve: true })).summary, 'Merged r4.');
+  assert.deepEqual(applies(merge), [['r4', 'tool']]);
+
+  // Changed: the draft is not the one that was listed. Refused: the kind was taken out of the setting meanwhile.
+  for (const how of ['changed', 'refused']) {
+    const stage = setup(t, { confirmIn: 'client', kinds: ['stage'] });
+    await stage.call('workflow_request_approval', { workflowId: 'w1', step: 1 });
+    const { args } = await stage.listed();
+    if (how === 'changed') stage.state.workflow.draft = 'Design: another draft.';
+    else stage.state.kinds = ['plan'];
+    const result = await stage.call('squad_approve_all', args, { review: true });
+    assert.deepEqual(result.results.map(item => item.state), [how], how);
+    await ticks();
+    assert.equal(stage.notices[0].closed, false, how);
+    assert.deepEqual(stage.audited.filter(entry => entry.action === 'confirm_superseded'), [], how);
+    assert.equal(stage.calls.length, 0, how);
+  }
+});
+
+test('26: a stage confirmation closes only for the workflow and the stage step the batch approved', t => {
+  setup(t);
+  const { closeApproved } = require('../dist/mcp-shared.js');
+  const entry = (step, workflowId = 'w1') => ({ name: 'workflow_request_approval', args: { workflowId, step }, expires: Date.now() + 60_000, run: async () => undefined, close() {} });
+  const pending = new Map([['a', entry(1)], ['b', entry(2)], ['c', entry(1, 'w2')]]);
+  const audit = [];
+  closeApproved(pending, [{ ref: 's', kind: 'stage', title: 'Stage', state: 'done', workflowId: 'w1', step: 1 }], (...item) => audit.push(item));
+  assert.deepEqual([...pending].map(([id, item]) => [id, Boolean(item.superseded)]), [['a', true], ['b', false], ['c', false]]);
+  assert.deepEqual(audit.map(item => item[2].confirmId), ['a']);
+  // A stage result that does not say which step it was for closes nothing.
+  closeApproved(pending, [{ ref: 's', kind: 'stage', title: 'Stage', state: 'done', workflowId: 'w1' }], () => undefined);
+  assert.equal(Boolean(pending.get('b').superseded), false);
+});
+
+test('26: a stage result carries the step the batch approved', async t => {
+  const w = setup(t, { kinds: ['stage'] });
+  const { args } = await w.listed();
+  const result = await w.call('squad_approve_all', args, { review: true });
+  assert.deepEqual(result.results.map(item => [item.kind, item.workflowId, item.step]), [['stage', 'w1', 1]]);
+});
+
+test('26: a closed confirmation leaves the pending list when it expires', async t => {
+  const w = setup(t, { confirmIn: 'client', kinds: ['stage'] });
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const waiting = await w.call('workflow_request_approval', { workflowId: 'w1', step: 1 });
+  const { args } = await w.listed();
+  await w.call('squad_approve_all', args, { review: true });
+  await ticks();
+  assert.match((await w.call('confirm', { confirmId: waiting.confirmId, approve: true })).reason, /approve-all batch/);
+  t.mock.timers.tick(10 * 60_000 + 1);
+  await assert.rejects(w.call('confirm', { confirmId: waiting.confirmId, approve: true }), /unknown or has expired/);
 });
