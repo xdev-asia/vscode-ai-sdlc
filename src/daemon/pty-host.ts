@@ -10,6 +10,7 @@ import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import type { TerminalExitReason } from '../host';
+import { loadNodePty } from './node-pty';
 import { QuotaSlots, quotaSlotVariable, slotOf, terminalClosed, terminalOpened, type LiveTerminal } from '../quota-slots';
 import {
   activityIntervalMs, budgetCuts, ByteLog, challenge, checkTicket, controlPath, controlSubprotocol, cutFrames, fromBase64, frameIntervalMs,
@@ -41,8 +42,7 @@ export type SpawnPty = (file: string, args: string[], options: PtySpawnOptions) 
 
 /** node-pty with raw bytes (`encoding: null`; on Windows node-pty ignores it and hands over strings decoded as UTF-8). */
 export function nodePtySpawn(options: { useConptyDll?: boolean } = {}): SpawnPty {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const pty = require('node-pty') as typeof import('node-pty');
+  const pty = loadNodePty();
   return (file, args, spawnOptions) => pty.spawn(file, args, {
     name: 'xterm-256color', cols: spawnOptions.cols, rows: spawnOptions.rows, cwd: spawnOptions.cwd, env: spawnOptions.env, encoding: null,
     ...(options.useConptyDll ? { useConptyDll: true } : {})

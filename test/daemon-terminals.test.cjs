@@ -16,12 +16,8 @@ const { waitUntil, client } = harness;
 const { startDaemon } = require('../dist/daemon/main.js');
 const { proof, token } = require('../dist/daemon/auth.js');
 
-let skip = false;
-try {
-  require('node-pty');
-} catch (error) {
-  skip = `node-pty does not load here: ${error.message}`;
-}
+// The library the daemon's loader picks (@lydell/node-pty, then node-pty).
+const skip = harness.ptyLibrary().skip ?? false;
 
 function call(port, path, { method = 'GET', headers = {}, body } = {}) {
   return new Promise((resolve, reject) => {

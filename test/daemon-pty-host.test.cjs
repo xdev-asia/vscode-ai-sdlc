@@ -9,12 +9,9 @@ const { test } = require('node:test');
 const harness = require(join(__dirname, '..', 'e2e', 'pty-harness.cjs'));
 const { startHost, upgradeStatus, waitUntil, client, protocol, cli } = harness;
 
-let skip = false;
-try {
-  require('node-pty');
-} catch (error) {
-  skip = `node-pty does not load here: ${error.message}`;
-}
+// The library the daemon's loader picks (@lydell/node-pty, then node-pty).
+const library = harness.ptyLibrary();
+const skip = library.skip ?? false;
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 /** The hex of every "got" line, joined: input as the CLI received it. */
@@ -89,7 +86,8 @@ test('check 6: a tab that reads nothing while the CLI writes 50 MB holds at most
 });
 
 test('S9: under this platform\'s pty, pty.pause() stops the CLI once the pipe fills, and resume() lets it go on', { skip, timeout: 60_000 }, async t => {
-  const pty = require('node-pty');
+  const { pty } = library;
+  t.diagnostic(`library: ${library.name}`);
   const folder = mkdtempSync(join(tmpdir(), 'xdev-pty-pause-'));
   const file = join(folder, 'progress');
   const terminal = pty.spawn(process.execPath, [cli, 'progress', file], { cols: 80, rows: 24, encoding: null, env: process.env });

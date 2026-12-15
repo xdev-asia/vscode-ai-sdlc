@@ -5,7 +5,7 @@ const { join } = require('node:path');
 const { test, describe, before, after } = require('node:test');
 const { startDaemon } = require('../dist/daemon/main.js');
 const { DaemonSettings } = require('../dist/daemon/settings.js');
-const { cliOptions, client } = require('../e2e/pty-harness.cjs');
+const { cliOptions, client, ptyLibrary } = require('../e2e/pty-harness.cjs');
 const { codeFor, loadPage, until } = require('../e2e/web-harness.cjs');
 
 /** A program the daemon can start as the CLI of an account: e2e/fake-pty-cli.cjs in echo mode with the arguments it was given. */
@@ -26,8 +26,8 @@ function fakeCli(directory, name) {
 // daemon, a real WebSocket to port Q, the screen and live output in xterm.js, and the paste rules. jsdom has no layout, so sizes and
 // anything drawn are not covered.
 
-let skip = false;
-try { require('node-pty'); } catch (error) { skip = `node-pty does not load here: ${error.message}`; }
+// The library the daemon's loader picks (@lydell/node-pty, then node-pty).
+const skip = ptyLibrary().skip ?? false;
 
 describe('the Terminals page', { skip }, () => {
   let data, bin, work, daemon, key;

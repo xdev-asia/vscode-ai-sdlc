@@ -175,7 +175,20 @@ async function waitUntil(check, timeout = 15_000, what = 'condition') {
   }
 }
 
-module.exports = { startHost, cliOptions, Tab, bufferText, upgradeStatus, waitUntil, daemonPort, cli, dist, protocol, client };
+/**
+ * The pty library the daemon's loader picks (dist/daemon/node-pty.js: @lydell/node-pty, then node-pty), for the tests' skip guards:
+ * `{ name, pty }`, or `{ skip }` with the loader's message when none loads.
+ */
+function ptyLibrary() {
+  const { findNodePty } = require(join(dist, 'node-pty.js'));
+  try {
+    return findNodePty();
+  } catch (error) {
+    return { skip: `no pty library loads here: ${error.message}` };
+  }
+}
+
+module.exports = { startHost, cliOptions, Tab, bufferText, upgradeStatus, waitUntil, ptyLibrary, daemonPort, cli, dist, protocol, client };
 
 if (require.main === module && process.argv[2] === 'daemon') {
   (async () => {

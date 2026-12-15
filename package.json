@@ -1823,6 +1823,8 @@
     "test:host": "npm run build && node e2e/run.cjs && node e2e/run.cjs commands && node e2e/run.cjs busy && node e2e/run.cjs sdlc && node e2e/run.cjs views && node e2e/run.cjs restore && node e2e/run.cjs workspace-key",
     "vscode:prepublish": "npm run build",
     "prepack": "npm run build",
+    "test:load": "node e2e/run-daemon-load.cjs",
+    "pack:web": "node scripts/pack-web.cjs",
     "package": "vsce package --no-dependencies"
   },
   "dependencies": {
@@ -1831,6 +1833,7 @@
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
+    "@lydell/node-pty": "1.2.0-beta.19",
     "@types/node": "^20.19.43",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
