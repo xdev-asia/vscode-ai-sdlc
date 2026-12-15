@@ -577,7 +577,7 @@ test('Project setup edits each setting in place and offers the GitLab preset', (
   ui.click(ui.$('#show-project'));
   assert.equal(ui.$('#setup-preset').textContent, 'Use GitLab preset…');
   assert.equal(ui.$('#setup-summary').textContent, 'GitLab remote git@gitlab.company.vn:clinic/suite.git · default branch develop · commands from package.json (pnpm): pnpm build, pnpm test');
-  assert.deepEqual(ui.$$('#setup-form legend').map(legend => legend.textContent), ['SDLC checks', 'GitLab and GitHub', 'Approvals', 'Team board', 'Workers']);
+  assert.deepEqual(ui.$$('#setup-form legend').map(legend => legend.textContent), ['SDLC checks', 'GitLab and GitHub', 'Approvals', 'Team board', 'Workers', 'Memory']);
   const control = key => ui.$(`#setup-form [data-key="${key}"]`);
   assert.equal(control('xdevAi.sdlc.verifyCommands').value, 'npm run lint\nnpm test');
   assert.equal(control('xdevAi.squad.mergeRequests').value, 'gitlab');

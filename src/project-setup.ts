@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { memoryFolderKey, memoryFolderPlaceholder, memoryFolderValueProblem } from './memory-folder';
 
 /**
  * The project settings the Squad view's Project tab edits in place, written to the workspace's
@@ -18,10 +19,12 @@ export interface SetupField {
   values?: readonly string[];
   min?: number;
   max?: number;
+  /** For `text`: the example the empty control shows. */
+  placeholder?: string;
   help: string;
 }
 
-export const setupGroups = ['SDLC checks', 'GitLab and GitHub', 'Approvals', 'Team board', 'Workers'] as const;
+export const setupGroups = ['SDLC checks', 'GitLab and GitHub', 'Approvals', 'Team board', 'Workers', 'Memory'] as const;
 
 export const setupFields: readonly SetupField[] = [
   { key: 'xdevAi.sdlc.verifyCommands', group: 'SDLC checks', label: 'Verify commands', type: 'list', help: 'Run in each worktree by the Verify stage. Every one must pass to approve.' },
@@ -44,7 +47,8 @@ export const setupFields: readonly SetupField[] = [
   { key: 'xdevAi.squad.workerTimeoutMinutes', group: 'Workers', label: 'Time per step (minutes)', type: 'number', min: 1, max: 600, help: 'A worker step is stopped after this time.' },
   { key: 'xdevAi.squad.workerModels', group: 'Workers', label: 'Model per role', type: 'pairs', options: ['Lead', 'Implement', 'Review', 'Tests'], help: 'One "Role: model" per line, such as "Tests: haiku". A role without a line uses the account default. A cheaper model for Review and Tests saves usage.' },
   { key: 'xdevAi.squad.workerEfforts', group: 'Workers', label: 'Effort per role', type: 'pairs', options: ['Lead', 'Implement', 'Review', 'Tests'], values: ['low', 'medium', 'high', 'xhigh', 'max'], help: 'One "Role: effort" per line, such as "Tests: low". Lower effort uses fewer tokens. A role without a line uses the CLI default.' },
-  { key: 'xdevAi.squad.worktreeLinks', group: 'Workers', label: 'Linked into worktrees', type: 'list', help: 'Folders shared with each worktree instead of installed again, such as node_modules.' }
+  { key: 'xdevAi.squad.worktreeLinks', group: 'Workers', label: 'Linked into worktrees', type: 'list', help: 'Folders shared with each worktree instead of installed again, such as node_modules.' },
+  { key: memoryFolderKey, group: 'Memory', label: 'Memory folder', type: 'text', placeholder: memoryFolderPlaceholder, help: 'Not used yet: nothing is stored in this folder until the memory store ships. A path inside the project folder, such as docs/memory, with no folder name that starts with ".". Saved to this project\'s .vscode/settings.json; a value in your user settings is ignored. Empty: off.' }
 ];
 
 const fieldsByKey = new Map(setupFields.map(field => [field.key, field]));
@@ -99,6 +103,11 @@ export function parseSetupValue(field: SetupField, raw: unknown): unknown {
       if (value.length > 200 || /[\r\n]/.test(value)) throw new Error(`${field.label}: one line of at most 200 characters.`);
       if (field.key === 'xdevAi.squad.team.branch' && value && (!/^[\w./-]+$/.test(value) || value.includes('..'))) {
         throw new Error(`${field.label}: letters, digits, ".", "_", "-", and "/" only.`);
+      }
+      if (field.key === memoryFolderKey) {
+        // A number or a list is refused as not text, never turned into a path.
+        const problem = memoryFolderValueProblem(typeof raw === 'string' ? value : raw);
+        if (problem) throw new Error(`${field.label}: ${problem}.`);
       }
       return value;
     }

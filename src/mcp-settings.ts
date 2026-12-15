@@ -1,5 +1,7 @@
 /** Which xDev AI settings an MCP client may change, to what value, and where a change is written. */
 
+import { memoryFolderKey, memoryFolderValueProblem } from './memory-folder';
+
 export interface SettingSchema {
   type?: string | string[];
   enum?: unknown[];
@@ -14,7 +16,9 @@ export interface SettingSchema {
  * application scope, such as xdevAi.gitBashHolder, is read from the user's settings only, and VS Code refuses to
  * write it to a workspace.
  */
-export function settingTarget(schema: SettingSchema | undefined, folderOpen: boolean): 'user' | 'workspace' {
+export function settingTarget(schema: SettingSchema | undefined, folderOpen: boolean, key?: string): 'user' | 'workspace' {
+  // A project's memory folder is never written to the user's settings, where it would be ignored (spec 2026-12-15, D1).
+  if (key === memoryFolderKey) return 'workspace';
   return folderOpen && schema?.scope !== 'application' ? 'workspace' : 'user';
 }
 
@@ -45,5 +49,11 @@ export function checkSettingValue(schemas: Record<string, SettingSchema>, key: s
     throw new Error(`Use a number from ${schema.minimum ?? '−∞'} to ${schema.maximum ?? '∞'}.`);
   }
   if (JSON.stringify(value).length > 20_000) throw new Error('The value is too long.');
+  if (key === memoryFolderKey) {
+    // The rules of the Squad → Project field (spec 2026-12-15, D2), so a client cannot save a value the form refuses.
+    const problem = memoryFolderValueProblem(value);
+    if (problem) throw new Error(`Memory folder: ${problem}.`);
+    return (value as string).trim();
+  }
   return value;
 }

@@ -2,7 +2,7 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { Button, Field, PageHeader, SearchInput, SettingRow, Segmented, Select, Switch, Tag, Textarea, EmptyState } from '@xdev-asia/ui';
 import type { ProjectsAnswer, SettingView, SettingsAnswer } from '../api-types';
 import {
-  displayValue, effectiveValue, fieldKind, inputText, levelAllowed, optionText, parseSettingInput, plainDescription, sameValue, settingGroups,
+  displayValue, effectiveValue, fieldKind, inputText, levelAllowed, optionText, parseSettingInput, plainDescription, projectOnlyText, sameValue, settingGroups,
   type SettingLevelName
 } from '../settings-form';
 import { ConfirmDialog, Loaded, messageOf, notify, useApi, useLoad, type ConfirmRequest } from './common';
@@ -169,6 +169,8 @@ export function SettingsPage({ onSignOut }: { onSignOut: (everywhere: boolean) =
                           <span className="app-tags">
                             {view.locked ? <Tag tone="warn">Locked: asks before it changes</Tag> : null}
                             {view.scope === 'machine' || view.scope === 'application' ? <Tag>User level only</Tag> : null}
+                            {view.projectOnly ? <Tag>Project only</Tag> : null}
+                            {view.projectOnly && view.user !== undefined ? <Tag tone="warn">User value ignored</Tag> : null}
                             {view.default !== undefined ? <Tag>{`Default: ${displayValue(view.default)}`}</Tag> : null}
                           </span>
                         </>
@@ -176,6 +178,7 @@ export function SettingsPage({ onSignOut }: { onSignOut: (everywhere: boolean) =
                       control={allowed
                         // The editor starts again (draft and error) when the stored value or the level changes.
                         ? <SettingEditor key={`${effectiveLevel}:${JSON.stringify(effectiveLevel === 'user' ? view.user : view.workspace) ?? ''}`} view={view} level={effectiveLevel} onChange={change} />
+                        : view.projectOnly ? <span className="app-muted">{projectOnlyText(view)}</span>
                         : <span className="app-muted">Set at the user level{view.user !== undefined && !sameValue(view.user, view.default) ? `: ${displayValue(view.user)}` : ''}.</span>}
                     />
                   );

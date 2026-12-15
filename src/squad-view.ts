@@ -27,6 +27,7 @@ import type { AuditLog } from './audit';
 import type { GitBashHolder } from './git-bash-holder';
 import { memberId, type TeamAction } from './team-board';
 import { poolTermsMessage, poolTermsWarning } from './terms';
+import { memoryFolderField, memoryFolderKey } from './memory-folder';
 import { detectCommands, gitHost, parseSetupValue, presetChanges, setupField, setupFields, setupPreset, showSetupValue, type DetectedCommands, type GitHost, type PresetChange } from './project-setup';
 import { gitIn, TeamBranch } from './team-git';
 import { TeamSync, type TeammateApprovals } from './team-sync';
@@ -44,7 +45,7 @@ import { squadHost } from './squad-host';
 import { receiveBoardMessage, receiveViewMessage } from './squad-messages';
 import {
   approval, cleanupDays, codegraphIndexMode, codegraphRefreshMinutes, commandsFor, commitOptions, deployFor, deployTargets, droppedCommands, droppedSetupCommands, folderCommands, glabApi,
-  mcpGrants, minFreeBytes, ownBase, readDeployTargets, repositoryBases, repositoryCommands, repositoryPath, setupEntries, squadSetting,
+  mcpGrants, memoryFolderSetting, minFreeBytes, saveMemoryFolder, ownBase, readDeployTargets, repositoryBases, repositoryCommands, repositoryPath, setupEntries, squadSetting,
   workerSettings, workspaceFolder, workspaceIdentity, workspaceRoots
 } from './squad-settings';
 
@@ -320,6 +321,11 @@ class SquadView implements vscode.WebviewViewProvider, vscode.Disposable {
       ...found,
       writable: Boolean(folder),
       fields: setupFields.map(field => {
+        if (field.key === memoryFolderKey) {
+          // A value in the user's settings is never shown as the field's value: it is ignored, and the field says so. A saved
+          // project value that breaks a rule (D2) shows "refused: <reason>".
+          return { ...field, ...memoryFolderField(memoryFolderSetting(), folder) };
+        }
         const inspected = config.inspect(field.key);
         const scope = inspected?.workspaceFolderValue !== undefined || inspected?.workspaceValue !== undefined ? 'project'
           : inspected?.globalValue !== undefined ? 'user' : 'default';
@@ -342,7 +348,10 @@ class SquadView implements vscode.WebviewViewProvider, vscode.Disposable {
     const field = setupField(key);
     if (!field) throw new Error('This setting cannot be changed here.');
     if (!workspaceFolder()) throw new Error('Open a folder to save project settings.');
-    await vscode.workspace.getConfiguration().update(field.key, parseSetupValue(field, raw), vscode.ConfigurationTarget.Workspace);
+    const value = parseSetupValue(field, raw);
+    // Saved where the field reads it from: in a multi-root workspace that can be the first folder's own settings.
+    if (field.key === memoryFolderKey) return saveMemoryFolder(value);
+    await vscode.workspace.getConfiguration().update(field.key, value, vscode.ConfigurationTarget.Workspace);
   }
 
   /** The recommended settings for this project against the current ones. Nothing is saved. */
@@ -361,8 +370,13 @@ class SquadView implements vscode.WebviewViewProvider, vscode.Disposable {
   private async saveSetupPreset(changes: readonly { key: string; to: unknown }[]): Promise<number> {
     if (!workspaceFolder()) throw new Error('Open a folder to save project settings.');
     if (changes.some(change => !setupField(change.key))) throw new Error('This setting cannot be changed here.');
+    // The memory folder gets the form's checks (D2) before anything is saved; the changes can come from the operations web.
+    const checked = changes.map(change => (change.key === memoryFolderKey ? { ...change, to: parseSetupValue(setupField(change.key)!, change.to ?? '') } : change));
     const config = vscode.workspace.getConfiguration();
-    for (const change of changes) await config.update(change.key, change.to, vscode.ConfigurationTarget.Workspace);
+    for (const change of checked) {
+      if (change.key === memoryFolderKey) await saveMemoryFolder(change.to);
+      else await config.update(change.key, change.to, vscode.ConfigurationTarget.Workspace);
+    }
     return changes.length;
   }
 
