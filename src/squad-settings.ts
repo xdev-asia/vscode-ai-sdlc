@@ -118,7 +118,8 @@ export function memoryOptions(): Pick<SquadOptions, 'memorySelection' | 'memoryC
  * `resolveMemoryFolder` (a value that is not text is returned as it is, so the resolver refuses it); '' when it is off.
  * Only the workspace folder's and the workspace's values count: a value in the user's settings is ignored, because VS Code cannot
  * forbid one, and so is any value in an untrusted workspace.
- * No caller yet besides the tests: the (A) store of spec 2026-12-15 (Rollout part 3) reads the folder through it.
+ * The Squad view reads the first workspace folder's value through it, to resolve the folder where Squad memory notes are files
+ * (spec 2026-12-15, part 3).
  */
 export function memoryFolder(folderUri?: vscode.Uri): unknown {
   return memoryFolderSetting(folderUri).value;

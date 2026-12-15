@@ -404,6 +404,29 @@ test('the library goes up from one machine and comes down on another, with remov
   assert.equal((await shelf()).artifacts.length, 1);
 });
 
+test('with a memory folder, a note the library brings with an email address is refused, and the summary says how many and why (check 11)', { timeout: 60_000 }, async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { machine } = await site(t);
+  const a = await machine('linh'), b = await machine('khoa');
+  const root = mkdtempSync(join(tmpdir(), 'xdev-observe-memory-'));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const folder = join(root, 'docs', 'memory');
+  const values = new Map();
+  b.squad.memory = new SquadMemory({ get: key => values.get(key), update: async (key, value) => { values.set(key, value); } }, {
+    folder: () => ({ status: 'ok', folder, relative: 'docs/memory' }), accountNames: async () => []
+  });
+  await a.squad.memory.add(['Use pnpm, not npm.', 'Ask jo@corp.com for the key.'], 'You');
+  await a.connect();
+  await b.connect();
+  assert.deepEqual(b.squad.memory.read().map(item => item.text), ['Use pnpm, not npm.']);
+  assert.equal(values.size, 0, 'the editor storage is not written');
+  // The refused note is not here, so the next sync brings it again and refuses it again.
+  const again = await b.as(() => b.squad.observe.syncLibrary());
+  assert.equal(again.memoryRefused, 1);
+  assert.match(again.summary, /1 memory note refused: an email address/);
+  assert.equal(again.summary.includes('jo@corp'), false);
+});
+
 test('what the workspace shares comes down on a machine of any project, and the status names the workspace', { timeout: 60_000 }, async t => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const { page, machine } = await site(t);

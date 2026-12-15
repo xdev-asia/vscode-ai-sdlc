@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 import type { Memento } from './host-types';
+import { checkMemoryText, memoryRefusal } from './memory-filter';
+import { FolderBackend, noteForFile, nodeMemoryFolderFs, type DuplicateNote, type MemoryFolderResolution, type NotePatch, type NotRead, type StoredNote } from './memory-folder';
 import { roles, type Role } from './squad';
 
 export interface MemoryNote {
@@ -289,13 +292,200 @@ export function selectNotes(notes: readonly MemoryNote[], query: MemoryQuery | u
  * Pinned notes come first; the rest are newest first, or, with a query, those that fit the task first (`selectNotes`),
  * cut to a character budget so the memory never grows the prompt without bound.
  */
+export interface SquadMemoryOptions {
+  /** Where the project memory folder is now (`resolveMemoryFolder`), asked at every call. Not `ok`, or not given: the Memento, as of old. */
+  folder?: () => MemoryFolderResolution;
+  /** What names an account on this machine, for the filter. Asked only when a folder is the store. */
+  accountNames?: () => Promise<readonly string[]>;
+}
+
+/** What `listing()` gives: the notes a step may get, the notes of a folder the filter holds back, and the files that are not notes. */
+export interface MemoryListing {
+  notes: MemoryNote[];
+  refused: { note: MemoryNote; reason: string }[];
+  notRead: NotRead[];
+  duplicates: DuplicateNote[];
+}
+
+export interface AddCheckedResult {
+  added: number;
+  /** One per text the filter refused: what it found, never the matched text. */
+  refused: { reason: string }[];
+  /** How many old notes were removed to stay within 200. */
+  pruned: number;
+}
+
+type EditInput = { text?: unknown; pinned?: unknown; repo?: unknown; paths?: unknown; roles?: unknown; tags?: unknown };
+
+/** The fields of an edit, checked by the limits of a note. A field left out is undefined; an empty one is `{ value: undefined }`. */
+function editFields(input: EditInput) {
+  const text = input.text !== undefined ? memoryText(input.text) : undefined;
+  const fields = {
+    repo: input.repo !== undefined ? { value: memoryRepo(input.repo) } : undefined,
+    paths: input.paths !== undefined ? { value: memoryPaths(input.paths) } : undefined,
+    roles: input.roles !== undefined ? { value: memoryRoles(input.roles) } : undefined,
+    tags: input.tags !== undefined ? { value: memoryTags(input.tags) } : undefined
+  };
+  return { text, fields };
+}
+
+/** The first reason one of these texts may not go into a committed file, or undefined. The note text is checked first. */
+function refusalOf(fields: { text?: string; source?: string; repo?: string; paths?: readonly string[]; tags?: readonly string[] }, accountNames: readonly string[]): string | undefined {
+  for (const value of [fields.text, fields.source, fields.repo, ...(fields.paths ?? []), ...(fields.tags ?? [])]) {
+    const findings = value ? checkMemoryText(value, { accountNames }) : [];
+    if (findings.length) return memoryRefusal(findings);
+  }
+  return undefined;
+}
+
+/** How the message of a refused note begins (`memoryRefusal`), to tell a refusal from another error. */
+export const refusalStart = 'This memory note was not saved';
+
+/** What a refusal found, as the words of its message ("an absolute Windows path"); never the matched text. */
+export function refusalWords(reason: string): string {
+  return /it contains (.+?) \(character/.exec(reason)?.[1] ?? 'something that may not be saved';
+}
+
+/**
+ * The one chat line for the notes a step or a turn could not save, or undefined when none was refused. It names what was
+ * found, never the text: "1 memory note was not saved: it contains an absolute Windows path".
+ */
+export function refusedLine(refused: readonly { reason: string }[]): string | undefined {
+  if (!refused.length) return undefined;
+  const found = [...new Set(refused.map(item => refusalWords(item.reason)))].join(', ');
+  return refused.length === 1 ? `1 memory note was not saved: it contains ${found}` : `${refused.length} memory notes were not saved: they contain ${found}`;
+}
+
+/** What a person reads when an add pruned the folder to 200 notes, or undefined when it removed none. */
+export function prunedLine(pruned: number): string | undefined {
+  if (!pruned) return undefined;
+  return pruned === 1 ? `1 old note was removed to stay within ${noteLimit}` : `${pruned} old notes were removed to stay within ${noteLimit}`;
+}
+
+/** Runs `run` once, `ms` after the last `call()`: a pull of ten files is ten file events and one reload. `dispose` drops a call that is waiting. */
+export function debounced(run: () => void, ms: number): { call(): void; dispose(): void } {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return {
+    call() {
+      clearTimeout(timer);
+      timer = setTimeout(() => { timer = undefined; run(); }, ms);
+    },
+    dispose() {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+  };
+}
+
+/** The line a sync summary adds for the notes a folder store refused, or undefined when none: "2 memory notes refused: <reason>". */
+export function refusedSummary(reasons: readonly string[]): string | undefined {
+  if (!reasons.length) return undefined;
+  const found = [...new Set(reasons.map(refusalWords))].join(', ');
+  return `${reasons.length} memory note${reasons.length === 1 ? '' : 's'} refused: ${found}`;
+}
+
+/** Why `<folder>/squad` may not be used though the folder resolved: a link or junction is never followed, and a file is no folder. */
+function squadProblem(squad: string): string | undefined {
+  try {
+    const found = nodeMemoryFolderFs.lstat(squad);
+    if (!found) return undefined;
+    if (found.isSymbolicLink()) return 'the squad folder is a symbolic link or a junction';
+    if (!found.isDirectory()) return 'the squad folder is a file, not a folder';
+    return undefined;
+  } catch (error) {
+    return `the squad folder cannot be checked (${(error as NodeJS.ErrnoException)?.code ?? 'error'})`;
+  }
+}
+
+/** A note as `read()` has always given it: no `from`, no unknown keys. */
+function plain(note: StoredNote): MemoryNote {
+  const copy: MemoryNote = { id: note.id, text: note.text, source: note.source, pinned: note.pinned, time: note.time };
+  if (note.repo) copy.repo = note.repo;
+  if (note.paths) copy.paths = [...note.paths];
+  if (note.roles) copy.roles = [...note.roles];
+  if (note.tags) copy.tags = [...note.tags];
+  return copy;
+}
+
 export class SquadMemory {
   private writes = Promise.resolve();
+  private readonly backends = new Map<string, FolderBackend>();
+  /** The account names of the last write or `reload()`: `read()` is synchronous, so it filters a file with these. */
+  private names: readonly string[] = [];
+  private readonly checked = new WeakMap<StoredNote, { names: readonly string[]; reason?: string }>();
 
-  constructor(private readonly storage: Memento) {}
+  constructor(private readonly storage: Memento, private readonly options: SquadMemoryOptions = {}) {}
 
+  /** The notes a step may get, newest first. With a folder, a file the filter would refuse is not among them. */
   read(): MemoryNote[] {
-    return this.storage.get<MemoryNote[]>(storageKey) ?? [];
+    const backend = this.backend();
+    if (!backend) return this.storage.get<MemoryNote[]>(storageKey) ?? [];
+    return backend.read().filter(note => !this.reasonFor(note)).map(plain);
+  }
+
+  /** The folder backend of this call, or undefined for the Memento. One backend is kept for each folder. */
+  private backend(): FolderBackend | undefined {
+    const resolution = this.options.folder?.();
+    if (resolution?.status !== 'ok') return undefined;
+    const squad = join(resolution.folder, 'squad');
+    if (squadProblem(squad)) return undefined;
+    let backend = this.backends.get(squad);
+    if (!backend) this.backends.set(squad, backend = new FolderBackend(squad));
+    return backend;
+  }
+
+  /**
+   * Why a folder that resolved is not used: its `squad` folder is a link or a junction, or not a folder. Then the Memento is
+   * the store, as for a refused value. Undefined when the folder is usable, off, or not given.
+   */
+  folderProblem(): string | undefined {
+    const resolution = this.options.folder?.();
+    return resolution?.status === 'ok' ? squadProblem(join(resolution.folder, 'squad')) : undefined;
+  }
+
+  /** A write that was queued while `squad` became a link goes nowhere. */
+  private guard(backend: FolderBackend): void {
+    const problem = squadProblem(backend.squadFolder);
+    if (problem) throw new Error(`Memory notes were not written: ${problem}.`);
+  }
+
+  /** Why the filter holds a note of the folder back, with the account names known now. */
+  private reasonFor(note: StoredNote): string | undefined {
+    const known = this.checked.get(note);
+    if (known && known.names === this.names) return known.reason;
+    const reason = refusalOf(note, this.names);
+    this.checked.set(note, { names: this.names, reason });
+    return reason;
+  }
+
+  private async loadNames(): Promise<readonly string[]> {
+    if (this.options.accountNames) {
+      const names = await this.options.accountNames();
+      // The same list keeps the same array, so what `reasonFor` worked out for a note is kept.
+      if (names.length !== this.names.length || names.some((name, index) => name !== this.names[index])) this.names = [...names];
+    }
+    return this.names;
+  }
+
+  /** The folder read again (what `git pull` brought) and the account names asked again; nothing for the Memento. */
+  async reload(): Promise<void> {
+    const backend = this.backend();
+    if (!backend) return;
+    await this.loadNames();
+    backend.reload();
+  }
+
+  /** The notes, the ones the filter holds back with the reason, the files that are not notes, and the duplicates. */
+  listing(): MemoryListing {
+    const backend = this.backend();
+    if (!backend) return { notes: this.read(), refused: [], notRead: [], duplicates: [] };
+    const listing: MemoryListing = { notes: [], refused: [], notRead: backend.notRead.slice(), duplicates: backend.duplicates.slice() };
+    for (const note of backend.read()) {
+      const reason = this.reasonFor(note);
+      if (reason) listing.refused.push({ note: plain(note), reason });
+      else listing.notes.push(plain(note));
+    }
+    return listing;
   }
 
   /** `context(limit)` as of old still works: a number alone is the limit. */
@@ -303,8 +493,45 @@ export class SquadMemory {
     return typeof query === 'number' ? selectNotes(this.read(), undefined, query) : selectNotes(this.read(), query, limit);
   }
 
+  /** The number of notes added; `addChecked` says what was refused and pruned too. */
+  async add(texts: readonly string[], source: string, scope?: { repo?: string; files?: readonly string[] }): Promise<number> {
+    return (await this.addChecked(texts, source, scope)).added;
+  }
+
   /** `scope`: where the step that wrote the notes worked, its repository and the files it changed (or read about). */
-  add(texts: readonly string[], source: string, scope?: { repo?: string; files?: readonly string[] }): Promise<number> {
+  addChecked(texts: readonly string[], source: string, scope?: { repo?: string; files?: readonly string[] }): Promise<AddCheckedResult> {
+    const backend = this.backend();
+    if (!backend) return this.addToMemento(texts, source, scope).then(added => ({ added, refused: [], pruned: 0 }));
+    // A repository name over the limit is cut, not dropped: see `addToMemento`.
+    const repo = typeof scope?.repo === 'string' ? lenient(memoryRepo, scope.repo.trim().slice(0, memoryFieldLength)) : undefined;
+    const paths = scope?.files?.length ? pathPrefixes(scope.files) : [];
+    return this.enqueue(async () => {
+      this.guard(backend);
+      const names = await this.loadNames();
+      const result: AddCheckedResult = { added: 0, refused: [], pruned: 0 };
+      for (const input of texts) {
+        let text: string;
+        try {
+          text = memoryText(input);
+          noteForFile({ text });
+        } catch {
+          continue;
+        }
+        const reason = refusalOf({ text, source: String(source).slice(0, 40), repo, paths }, names);
+        if (reason) {
+          result.refused.push({ reason });
+          continue;
+        }
+        if (backend.read().some(note => normalize(note.text) === normalize(text))) continue;
+        await backend.add({ text, source, ...(repo ? { repo } : {}), ...(paths.length ? { paths } : {}) });
+        result.added++;
+      }
+      if (result.added && backend.read().length > noteLimit) result.pruned = backend.prune(noteLimit);
+      return result;
+    });
+  }
+
+  private addToMemento(texts: readonly string[], source: string, scope?: { repo?: string; files?: readonly string[] }): Promise<number> {
     let added = 0;
     // A repository name over the limit is cut, not dropped: the note keeps a scope that matches no query, so it is never general for other repositories.
     const repo = typeof scope?.repo === 'string' ? lenient(memoryRepo, scope.repo.trim().slice(0, memoryFieldLength)) : undefined;
@@ -328,17 +555,37 @@ export class SquadMemory {
   }
 
   /** A field left out stays; an empty one clears it. A value over its limit, or a glob that leaves the repository, is refused. */
-  edit(id: unknown, input: { text?: unknown; pinned?: unknown; repo?: unknown; paths?: unknown; roles?: unknown; tags?: unknown }): Promise<number> {
+  edit(id: unknown, input: EditInput): Promise<number> {
+    const backend = this.backend();
+    if (backend) {
+      return this.enqueue(async () => {
+        this.guard(backend);
+        const { text, fields } = editFields(input);
+        const reason = refusalOf({ text, repo: fields.repo?.value, paths: fields.paths?.value, tags: fields.tags?.value }, await this.loadNames());
+        if (reason) throw new Error(reason);
+        // Two notes with one text are what a duplicate is: the next write would delete one of them.
+        if (text !== undefined) {
+          const own = typeof id === 'string' ? backend.read().find(note => note.id === id || note.from === id) : undefined;
+          if (backend.read().some(note => note !== own && note.id !== own?.id && normalize(note.text) === normalize(text))) {
+            throw new Error('Another memory note already has this text.');
+          }
+        }
+        // A key given as undefined clears the field of the file.
+        const patch: NotePatch = {};
+        if (text !== undefined) patch.text = text;
+        if (typeof input.pinned === 'boolean') patch.pinned = input.pinned;
+        if (fields.repo) patch.repo = fields.repo.value;
+        if (fields.paths) patch.paths = fields.paths.value;
+        if (fields.roles) patch.roles = fields.roles.value;
+        if (fields.tags) patch.tags = fields.tags.value;
+        await backend.edit(typeof id === 'string' ? id : '', patch);
+        return 0;
+      });
+    }
     return this.update(notes => {
       const note = notes.find(candidate => candidate.id === id);
       if (!note) throw new Error('This memory note is no longer available.');
-      const text = input.text !== undefined ? memoryText(input.text) : undefined;
-      const fields = {
-        repo: input.repo !== undefined ? { value: memoryRepo(input.repo) } : undefined,
-        paths: input.paths !== undefined ? { value: memoryPaths(input.paths) } : undefined,
-        roles: input.roles !== undefined ? { value: memoryRoles(input.roles) } : undefined,
-        tags: input.tags !== undefined ? { value: memoryTags(input.tags) } : undefined
-      };
+      const { text, fields } = editFields(input);
       if (text !== undefined) note.text = text;
       if (typeof input.pinned === 'boolean') note.pinned = input.pinned;
       if (fields.repo) setField(note, 'repo', fields.repo.value);
@@ -349,11 +596,18 @@ export class SquadMemory {
   }
 
   remove(id: unknown): Promise<number> {
+    const backend = this.backend();
+    if (backend) return this.enqueue(async () => { this.guard(backend); if (typeof id === 'string') await backend.remove(id); return 0; });
     return this.update(notes => notes.splice(0, notes.length, ...notes.filter(note => note.id !== id))).then(() => 0);
   }
 
-  /** Merges notes from another copy (a sync folder). Notes are kept by id, with the metadata they come with; nothing is deleted. */
-  merge(incoming: unknown): Promise<number> {
+  /**
+   * Merges notes from another copy (a sync folder). Notes are kept by id, with the metadata they come with; nothing is deleted.
+   * With a folder, an incoming note matches by `id` or `from` too, and one the filter refuses is not written: `onRefused` gets its reason.
+   */
+  merge(incoming: unknown, onRefused?: (reason: string) => void): Promise<number> {
+    const backend = this.backend();
+    if (backend) return this.enqueue(() => this.mergeIntoFolder(backend, incoming, onRefused));
     let added = 0;
     return this.update(notes => {
       if (!Array.isArray(incoming)) return;
@@ -389,15 +643,63 @@ export class SquadMemory {
     }).then(() => added);
   }
 
+  /**
+   * `merge` for a folder. It does not prune: a sync must not delete files it just wrote. The next `add` that goes over 200
+   * prunes, and it removes the oldest notes that are not pinned (pinned notes are all kept), which may be notes this merge wrote.
+   */
+  private async mergeIntoFolder(backend: FolderBackend, incoming: unknown, onRefused?: (reason: string) => void): Promise<number> {
+    this.guard(backend);
+    if (!Array.isArray(incoming)) return 0;
+    const names = await this.loadNames();
+    let added = 0;
+    for (const item of incoming) {
+      const candidate = item as Partial<MemoryNote> & { from?: unknown };
+      if (typeof candidate?.id !== 'string' || typeof candidate.text !== 'string') continue;
+      let text: string;
+      try {
+        text = memoryText(candidate.text);
+        noteForFile({ text });
+      } catch {
+        continue;
+      }
+      const from = typeof candidate.from === 'string' ? candidate.from : undefined;
+      const same = (note: StoredNote) => note.id === candidate.id || note.from === candidate.id || (!!from && (note.id === from || note.from === from));
+      const existing = backend.read().find(same);
+      if (existing) {
+        if (candidate.pinned === true && !existing.pinned) await backend.edit(existing.id, { pinned: true });
+        continue;
+      }
+      const source = typeof candidate.source === 'string' ? candidate.source.slice(0, 40) : 'Sync';
+      const repo = lenient(memoryRepo, candidate.repo);
+      const paths = lenientList(memoryPaths, candidate.paths, memoryPathLimit);
+      const noteRoles = lenientList(memoryRoles, candidate.roles, roles.length);
+      const tags = lenientList(memoryTags, candidate.tags, memoryTagLimit);
+      const reason = refusalOf({ text, source, repo, paths, tags }, names);
+      if (reason) {
+        onRefused?.(reason);
+        continue;
+      }
+      if (backend.read().some(note => normalize(note.text) === normalize(text))) continue;
+      await backend.add({ id: candidate.id, text, source, pinned: candidate.pinned === true, time: candidate.time, repo, paths, roles: noteRoles, tags });
+      added++;
+    }
+    return added;
+  }
+
+  /** One write at a time in this window; a failed write does not stop the next. */
+  private enqueue<T>(task: () => Promise<T>): Promise<T> {
+    const pending = this.writes.then(task);
+    this.writes = pending.then(() => undefined, () => undefined);
+    return pending;
+  }
+
   private update(change: (notes: MemoryNote[]) => void): Promise<void> {
-    const pending = this.writes.then(async () => {
-      const notes = structuredClone(this.read());
+    return this.enqueue(async () => {
+      const notes = structuredClone(this.storage.get<MemoryNote[]>(storageKey) ?? []);
       change(notes);
       const pinned = notes.filter(note => note.pinned);
       const rest = notes.filter(note => !note.pinned).slice(0, Math.max(0, noteLimit - pinned.length));
       await this.storage.update(storageKey, notes.filter(note => note.pinned || rest.includes(note)));
     });
-    this.writes = pending.catch(() => undefined);
-    return pending;
   }
 }

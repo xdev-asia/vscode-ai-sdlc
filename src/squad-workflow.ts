@@ -267,6 +267,7 @@ export async function draftStage(chat: SquadChat, id: unknown, step: unknown, si
   if (stage.kind === 'plan') return chat.planStage(id, step, signal);
   if (stage.kind === 'verify') return chat.verifyStage(id, step, signal);
   if (stage.kind === 'build') throw new Error(stageHint('build'));
+  await chat.memory.reload();
   const request = chat.stageRequest(id, step);
   const agent = chat.agentFor(stage.role, await chat.directory());
   if (!agent && stage.kind === 'release') {

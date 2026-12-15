@@ -8,9 +8,12 @@ import { showSetupValue } from './project-setup';
 import { roles, type Role } from './squad';
 import { artifactContentLimit, artifactDescriptionLimit, artifactKinds, artifactNameLimit } from './squad-artifacts';
 import { skillDescriptionLimit, skillInstructionsLimit, skillNameLimit } from './squad-customizations';
-import { memoryPathLimit, memoryTagLength, memoryTagLimit, memoryTextLimit } from './squad-memory';
+import { memoryPathLimit, memoryTagLength, memoryTagLimit, memoryTextLimit, prunedLine } from './squad-memory';
 import { formatBytes } from './squad-storage';
 import { templateFromRun, templateLimit, templateNameLimit, templateWhenLimit } from './squad-templates';
+
+/** Said in the descriptions of the tools that write a note. */
+const folderRefusal = 'With xdevAi.memory.folder on, the notes are files in the project that may be committed, so an email address, an absolute path or an account name is refused, with the reason and never the matched text.';
 
 /**
  * Tools that look after the project at Squad control run, after those of squadRunTools in the list: storage and
@@ -83,26 +86,33 @@ export function squadProjectTools(ctx: SquadContext): McpTool[] {
       await needs(delivery().assignRole)(role as Role | 'all', typeof account === 'string' ? account.trim() : '');
       return { roles: await squad.roster() };
     }),
-    squadRunTool('memory_add', `Add a note to the shared Squad memory: a durable fact every worker should know, up to ${memoryTextLimit} characters.`, {
+    squadRunTool('memory_add', `Add a note to the shared Squad memory: a durable fact every worker should know, up to ${memoryTextLimit} characters. ${folderRefusal}`, {
       text: { type: 'string', minLength: 1, maxLength: memoryTextLimit }
     }, async ({ text }) => {
-      if (!await squad.memory.add([String(text)], 'MCP client')) throw new Error(`Enter a new memory note up to ${memoryTextLimit} characters.`);
+      await squad.memory.reload();
+      const { added, refused, pruned } = await squad.memory.addChecked([String(text)], 'MCP client');
+      if (refused.length) throw new Error(refused[0].reason);
+      if (!added) throw new Error(`Enter a new memory note up to ${memoryTextLimit} characters.`);
       await squad.delivery?.refresh?.();
-      return { notes: squad.memory.read().length };
+      return { notes: squad.memory.read().length, ...(pruned ? { removed: pruned, note: prunedLine(pruned) } : {}) };
     }),
-    squadRunTool('memory_edit', 'Change the text of a memory note, pin it so it always comes first, or set where it applies (xdevAi.squad.memorySelection "relevant" uses this): a field left out stays, an empty one clears it. A note with no scope is general and goes to every task.', {
+    squadRunTool('memory_edit', `Change the text of a memory note, pin it so it always comes first, or set where it applies (xdevAi.squad.memorySelection "relevant" uses this): a field left out stays, an empty one clears it. A note with no scope is general and goes to every task. ${folderRefusal}`, {
       id: { type: 'string', maxLength: 64 }, text: { type: 'string', minLength: 1, maxLength: memoryTextLimit }, pinned: { type: 'boolean' },
       repo: { type: 'string', maxLength: 200, description: 'The repository the note is about; the note is left out of tasks in other repositories.' },
       paths: { type: 'array', maxItems: memoryPathLimit, items: { type: 'string', minLength: 1, maxLength: 200 }, description: `Up to ${memoryPathLimit} globs inside the repository, such as src/billing/**. A glob with ".." or an absolute path is refused.` },
       roles: { type: 'array', maxItems: roles.length, items: { type: 'string', enum: [...roles] }, description: 'The roles that get the note; the others do not.' },
       tags: { type: 'array', maxItems: memoryTagLimit, items: { type: 'string', minLength: 1, maxLength: memoryTagLength }, description: `Up to ${memoryTagLimit} words of ${memoryTagLength} characters or fewer that name what the note is about.` }
     }, async ({ id, text, pinned, repo, paths, roles: noteRoles, tags }) => {
+      await squad.memory.reload();
       await squad.memory.edit(id, { text, pinned, repo, paths, roles: noteRoles, tags });
       await squad.delivery?.refresh?.();
       return { done: true };
     }, ['id']),
     squadRunTool('memory_remove', 'Remove a note from the shared Squad memory.', { id: { type: 'string', maxLength: 64 } }, async ({ id }) => {
-      if (!squad.memory.read().some(note => note.id === id)) throw new Error('Unknown memory note id. Call xdev_memory_list.');
+      await squad.memory.reload();
+      // A note the filter holds back is listed by xdev_memory_list, so it can be removed too.
+      const listing = squad.memory.listing();
+      if (![...listing.notes, ...listing.refused.map(item => item.note)].some(note => note.id === id)) throw new Error('Unknown memory note id. Call xdev_memory_list.');
       await squad.memory.remove(id);
       await squad.delivery?.refresh?.();
       return { done: true };
