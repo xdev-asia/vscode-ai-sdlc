@@ -134,11 +134,21 @@ describe('the Terminals page', { skip }, () => {
       page.click(page.button('Accounts'));
       await until(() => page.button('Open terminal'), 'the account with its Open terminal');
     };
+    // The Accounts page loads /api/projects beside the accounts, and the open dialog picks its first project when it opens. Opened
+    // before that load answered, it starts with "No project"; the projects show in its Project list once loaded. Choose it there.
+    const openDialog = async () => {
+      page.click(page.button('Open terminal'));
+      await until(() => page.dialog(), 'the open dialog');
+      const select = await until(() => [...page.dialog().querySelectorAll('select')].find(item => [...item.options].some(option => option.value === workspace)), 'the project in the open dialog');
+      if (select.value !== workspace) {
+        select.value = workspace;
+        select.dispatchEvent(new page.window.Event('change', { bubbles: true }));
+      }
+    };
     await accounts();
 
     // Open: the project's two folders are offered; the second is chosen.
-    page.click(page.button('Open terminal'));
-    await until(() => page.dialog(), 'the open dialog');
+    await openDialog();
     const folder = await until(() => [...page.dialog().querySelectorAll('select')].find(select => [...select.options].some(option => option.value === folders[1])), 'the folder choice');
     folder.value = folders[1];
     folder.dispatchEvent(new page.window.Event('change', { bubbles: true }));
@@ -150,8 +160,7 @@ describe('the Terminals page', { skip }, () => {
     // Bypass in an untrusted project: said so, and not offered.
     page.click(page.button('Accounts'));
     await until(() => page.button('Open terminal'), 'the Accounts page again');
-    page.click(page.button('Open terminal'));
-    await until(() => page.dialog(), 'the open dialog');
+    await openDialog();
     page.click(page.button('Bypass permissions', page.dialog()));
     await until(() => /This project is not trusted/.test(page.dialog().textContent), 'the untrusted warning');
     assert.equal(page.button('Continue', page.dialog()).disabled, true);
@@ -163,8 +172,7 @@ describe('the Terminals page', { skip }, () => {
     page.click(page.button('Terminals'));
     await until(() => page.window.document.querySelector('[role="tab"]'), 'the Terminals page');
     await accounts();
-    page.click(page.button('Open terminal'));
-    await until(() => page.dialog(), 'the open dialog');
+    await openDialog();
     page.click(page.button('Bypass permissions', page.dialog()));
     await until(() => page.button('Continue', page.dialog()) && !page.button('Continue', page.dialog()).disabled, 'bypass offered');
     page.click(page.button('Continue', page.dialog()));

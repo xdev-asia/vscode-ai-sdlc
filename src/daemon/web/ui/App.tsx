@@ -3,7 +3,7 @@ import {
   AppShell, Banner, BrandMark, EmptyState, NavList, ServiceStatus, Spinner, ThemeSwitch, Toaster,
   applyTheme, resolveTheme, systemPrefersDark, watchSystemTheme, type ThemePreference
 } from '@xdev-asia/ui';
-import { browserEnv, connectEvents, createApi, DaemonLink, storageKey, startSession, type EventsState, type SessionStart } from '../session';
+import { browserEnv, connectEvents, createApi, DaemonLink, sessionTexts, storageKey, startSession, type EventsState, type SessionStart } from '../session';
 import { AccountsPage } from './AccountsPage';
 import { ApiContext, Boundary } from './common';
 import { ProjectsPage } from './ProjectsPage';
@@ -51,12 +51,13 @@ const connectionStatus: Record<EventsState, { tone: 'ok' | 'warn' | 'danger' | '
 };
 
 function SignedOut({ start }: { start: Exclude<SessionStart, { status: 'ready' }> }): ReactNode {
+  const texts = sessionTexts(navigator.userAgent);
   return (
     <main className="app-center">
       <EmptyState
         size="center" icon="lock" headingLevel={1}
-        title={start.status === 'unproven' ? 'This port did not prove it is your daemon' : 'Sign in with xdev-ai open'}
-        hint="Run xdev-ai open in a terminal. It opens this page with a one-time code."
+        title={start.status === 'unproven' ? 'This port did not prove it is your daemon' : texts.signInTitle}
+        hint={texts.signInHint}
       />
       {start.status === 'unproven' ? <Banner tone="danger" title="The session was not sent">{start.message}</Banner> : <p className="app-muted">{start.message}</p>}
     </main>
@@ -65,6 +66,7 @@ function SignedOut({ start }: { start: Exclude<SessionStart, { status: 'ready' }
 
 function Shell({ session, onEnded }: { session: Extract<SessionStart, { status: 'ready' }>['session']; onEnded: (start: Exclude<SessionStart, { status: 'ready' }>) => void }): ReactNode {
   const env = useMemo(browserEnv, []);
+  const texts = sessionTexts(env.userAgent);
   const [page, setPage] = useState<Page>('terminals');
   const [navOpen, setNavOpen] = useState(false);
   const [terminal, setTerminal] = useState<string | undefined>(undefined);
@@ -75,23 +77,23 @@ function Shell({ session, onEnded }: { session: Extract<SessionStart, { status: 
   // One link for the API and the events socket: a reconnect or a failed call makes the next call prove the daemon first.
   const link = useMemo(() => new DaemonLink(), []);
   const api = useMemo(
-    () => createApi(env, session, () => onEnded({ status: 'signed-out', message: 'Your session ended. Run xdev-ai open.' }), link),
-    [env, session, onEnded, link]
+    () => createApi(env, session, () => onEnded({ status: 'signed-out', message: texts.sessionEnded }), link),
+    [env, session, onEnded, link, texts]
   );
 
   useEffect(() => {
     const events = connectEvents(env, session, {
       onState(state) {
         setConnection(state);
-        if (state === 'signed-out') onEnded({ status: 'signed-out', message: 'Your session ended. Run xdev-ai open.' });
-        if (state === 'unproven') onEnded({ status: 'unproven', message: 'The program on this port could not prove it is your xDev AI daemon. The session was not sent. Run xdev-ai open.' });
+        if (state === 'signed-out') onEnded({ status: 'signed-out', message: texts.sessionEnded });
+        if (state === 'unproven') onEnded({ status: 'unproven', message: texts.unproven });
       },
       onMessage(message) {
         if (message.channel === 'events') for (const listener of listeners.current) listener(message);
       }
     }, link);
     return () => events.close();
-  }, [env, session, onEnded, link]);
+  }, [env, session, onEnded, link, texts]);
 
   useEffect(() => {
     let live = true;
@@ -107,8 +109,8 @@ function Shell({ session, onEnded }: { session: Extract<SessionStart, { status: 
   const signOut = useCallback(async (everywhere: boolean) => {
     await api.post(everywhere ? '/api/session/end-all' : '/api/session/end');
     env.storage.removeItem(storageKey);
-    onEnded({ status: 'signed-out', message: 'Signed out. Run xdev-ai open to sign in again.' });
-  }, [api, env, onEnded]);
+    onEnded({ status: 'signed-out', message: texts.signedOutByUser });
+  }, [api, env, onEnded, texts]);
 
   const status = connectionStatus[connection];
   const choose = (next: Page) => { setPage(next); setNavOpen(false); };
@@ -130,7 +132,7 @@ function Shell({ session, onEnded }: { session: Extract<SessionStart, { status: 
         ) : page === 'projects' ? (
           <ProjectsPage />
         ) : (
-          <SettingsPage onSignOut={signOut} />
+          <SettingsPage onSignOut={signOut} signInAgain={texts.signInAgain} />
         )}
         </Boundary>
       </AppShell>

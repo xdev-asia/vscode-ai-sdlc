@@ -254,4 +254,60 @@ describe('the page in jsdom', () => {
     assert.equal(page.window.sessionStorage.getItem('xdev.session'), null);
     page.close();
   });
+
+  // Desktop spec section 6, widened by the reviewer on 2026-12-15: every text that names the way back in follows the user agent.
+  const { sessionTexts } = require('../dist/daemon/web/session.js');
+  const agents = {
+    browser: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/150.0 Safari/537.36',
+    desktop: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/150.0 Electron/45.7.0 Safari/537.36 XDevAIDesktop/0.42.0'
+  };
+  for (const [name, userAgent] of Object.entries(agents)) {
+    const desktop = name === 'desktop';
+    const texts = sessionTexts(userAgent);
+    /** In the desktop app no text names the command; in a browser the command is named where the texts are. */
+    const noCommand = page => assert.equal(/xdev-ai open/.test(page.text()), false, `no "xdev-ai open" in: ${page.text()}`);
+
+    test(`${name}: the sign-in screen names ${desktop ? 'the app menu' : 'xdev-ai open'}`, async () => {
+      const page = loadPage(`http://127.0.0.1:${daemon.port}/`, daemon.port, { userAgent });
+      assert.equal(page.window.navigator.userAgent, userAgent);
+      await until(() => page.text().includes(texts.signInTitle), 'the sign-in screen');
+      assert.ok(page.text().includes(texts.signInHint));
+      assert.ok(page.text().includes(texts.signedOut));
+      if (desktop) noCommand(page); else assert.match(page.text(), /Run xdev-ai open in a terminal/);
+      assert.deepEqual(page.errors, []);
+      page.close();
+    });
+
+    test(`${name}: Settings' sign-out texts and the screen after Sign out`, async () => {
+      const signedIn = loadPage(`http://127.0.0.1:${daemon.port}/#code=${await codeFor(daemon.port, key)}`, daemon.port, { userAgent });
+      await until(() => signedIn.button('Settings'), 'the shell');
+      signedIn.click(signedIn.button('Settings'));
+      await until(() => signedIn.button('Sign out'), 'the session section');
+      assert.ok(signedIn.text().includes(`Ends this page's session. ${texts.signInAgain}`));
+      signedIn.click(signedIn.button('Sign out everywhere'));
+      await until(() => signedIn.dialog(), 'the sign-out-everywhere dialog');
+      assert.ok(signedIn.dialog().textContent.includes(texts.signInAgain));
+      if (desktop) noCommand(signedIn);
+      signedIn.click(signedIn.button('Cancel', signedIn.dialog()));
+      await until(() => !signedIn.dialog(), 'the dialog closed');
+      signedIn.click(signedIn.button('Sign out'));
+      await until(() => signedIn.text().includes(texts.signedOutByUser), 'the signed-out screen');
+      assert.ok(signedIn.text().includes(texts.signInTitle));
+      if (desktop) noCommand(signedIn); else assert.match(signedIn.text(), /Signed out\. Run xdev-ai open to sign in again\./);
+      signedIn.close();
+    });
+
+    test(`${name}: a session the daemon ended says so with ${desktop ? 'the app menu' : 'xdev-ai open'}`, async () => {
+      const page = loadPage(`http://127.0.0.1:${daemon.port}/#code=${await codeFor(daemon.port, key)}`, daemon.port, { userAgent, realSockets: true });
+      // Wait for the open /ws socket: the daemon then closes it with 4401 when the session ends, and the page shows that at once.
+      // Ended earlier, the socket's daemon proof (/api/session/verify) fails for the ended id and the page says "did not prove".
+      await until(() => page.sockets[0]?.readyState === 1, 'the events socket open');
+      const { secret } = JSON.parse(page.window.sessionStorage.getItem('xdev.session'));
+      const ended = await page.window.fetch('/api/session/end', { method: 'POST', headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json' }, body: '{}' });
+      assert.equal(ended.ok, true);
+      await until(() => page.text().includes(texts.sessionEnded), 'the ended-session screen');
+      if (desktop) noCommand(page); else assert.match(page.text(), /Your session ended\. Run xdev-ai open\./);
+      page.close();
+    });
+  }
 });

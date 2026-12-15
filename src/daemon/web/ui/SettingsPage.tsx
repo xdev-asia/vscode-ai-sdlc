@@ -88,7 +88,8 @@ function SettingEditor({ view, level, onChange }: { view: SettingView; level: Se
 }
 
 /** Settings at the user level and the chosen project's workspace level (spec part 3.7). */
-export function SettingsPage({ onSignOut }: { onSignOut: (everywhere: boolean) => Promise<void> }): ReactNode {
+/** `signInAgain` is `sessionTexts(userAgent).signInAgain`: the command in a browser, the app menu in the desktop app. */
+export function SettingsPage({ onSignOut, signInAgain }: { onSignOut: (everywhere: boolean) => Promise<void>; signInAgain: string }): ReactNode {
   const api = useApi();
   const projects = useLoad(() => api.get<ProjectsAnswer>('/api/projects'), []);
   const [project, setProject] = useState('');
@@ -193,7 +194,7 @@ export function SettingsPage({ onSignOut }: { onSignOut: (everywhere: boolean) =
       <section className="app-stack" aria-labelledby="settings-session">
         <h2 id="settings-session" className="app-section">Session</h2>
         <SettingRow
-          label="Sign out" description="Ends this page's session. Run xdev-ai open to sign in again."
+          label="Sign out" description={`Ends this page's session. ${signInAgain}`}
           control={<Button onClick={() => { void onSignOut(false); }}>Sign out</Button>}
         />
         <SettingRow
@@ -203,7 +204,7 @@ export function SettingsPage({ onSignOut }: { onSignOut: (everywhere: boolean) =
               variant="danger"
               onClick={() => setConfirm({
                 title: 'Sign out everywhere?',
-                body: <p>Every page signed in to this daemon is signed out and its terminal streams close. Run xdev-ai open to sign in again.</p>,
+                body: <p>Every page signed in to this daemon is signed out and its terminal streams close. {signInAgain}</p>,
                 confirmLabel: 'Sign out everywhere', danger: true,
                 run: () => onSignOut(true)
               })}

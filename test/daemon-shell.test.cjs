@@ -205,3 +205,75 @@ describe('shell session (part 3.10)', () => {
     shell.close();
   });
 });
+
+describe('the way back in names the app menu in the desktop app (desktop spec, section 6)', () => {
+  const { ResourceLoader } = require('jsdom');
+  const { desktopSignedOutMessage, desktopUnprovenMessage, desktopRefusedCodeMessage, signedOutMessage, sessionTexts } = require('../dist/daemon/web/session.js');
+
+  /** A jsdom window whose navigator.userAgent is `userAgent`, and an env over it whose fetch is `fetch`. */
+  function envFor(userAgent, hash, fetch) {
+    const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: `http://127.0.0.1:1/${hash}`, resources: new ResourceLoader({ userAgent }) });
+    const { window } = dom;
+    return {
+      window,
+      env: { location: window.location, history: window.history, storage: window.sessionStorage, crypto: webcrypto, fetch, WebSocket: class {}, userAgent: window.navigator.userAgent }
+    };
+  }
+  const agents = {
+    browser: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/150.0 Safari/537.36',
+    desktop: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/150.0 Electron/45.7.0 Safari/537.36 XDevAIDesktop/0.42.0'
+  };
+  const refuse = async () => ({ ok: false, status: 401, json: async () => ({}) });
+
+  for (const [name, userAgent] of Object.entries(agents)) {
+    const desktop = name === 'desktop';
+    test(`${name}: the signed-out, refused-code, and unproven texts`, async () => {
+      const signedOut = envFor(userAgent, '', () => { throw new Error('no request without a code or a session'); });
+      assert.equal(signedOut.window.navigator.userAgent, userAgent);
+      const first = await startSession(signedOut.env);
+      assert.equal(first.status, 'signed-out');
+      assert.equal(first.message, desktop ? desktopSignedOutMessage : signedOutMessage);
+      assert.equal(/Run xdev-ai open/.test(first.message), !desktop);
+      assert.equal(/Choose Sign in again in the app menu/.test(first.message), desktop);
+      signedOut.window.close();
+
+      const refused = envFor(userAgent, `#code=${'A'.repeat(43)}`, refuse);
+      const second = await startSession(refused.env);
+      assert.equal(second.status, 'signed-out');
+      assert.equal(second.message, desktop ? desktopRefusedCodeMessage : 'The code was not accepted. Run xdev-ai open again.');
+      assert.equal(/Choose Sign in again in the app menu/.test(second.message), desktop);
+      refused.window.close();
+
+      const unproven = envFor(userAgent, '', refuse);
+      unproven.window.sessionStorage.setItem(storageKey, JSON.stringify({ id: 'i', secret: 's' }));
+      const third = await startSession(unproven.env);
+      assert.equal(third.status, 'unproven');
+      assert.equal(third.message, desktop ? desktopUnprovenMessage : unprovenMessage);
+      assert.equal(/Run xdev-ai open/.test(third.message), !desktop);
+      unproven.window.close();
+    });
+  }
+
+  test('no user agent means the browser texts', () => {
+    assert.equal(sessionTexts(undefined).signedOut, signedOutMessage);
+  });
+
+  test('every text names xdev-ai open in a browser and the app menu in the desktop app', () => {
+    const browser = sessionTexts(agents.browser), desktop = sessionTexts(agents.desktop);
+    assert.deepEqual(Object.keys(desktop).sort(), Object.keys(browser).sort());
+    assert.ok(Object.keys(browser).length >= 8);
+    for (const [name, text] of Object.entries(browser)) assert.match(text, /xdev-ai open/, `browser ${name}`);
+    for (const [name, text] of Object.entries(desktop)) {
+      assert.doesNotMatch(text, /xdev-ai open/, `desktop ${name}`);
+      assert.match(text, /app menu/, `desktop ${name}`);
+    }
+  });
+
+  test('the page has no "xdev-ai open" text outside session.ts: every one comes from sessionTexts', () => {
+    const { readdirSync, readFileSync } = require('node:fs');
+    const ui = join(__dirname, '..', 'src', 'daemon', 'web', 'ui');
+    for (const file of readdirSync(ui).filter(name => /\.tsx?$/.test(name))) {
+      assert.doesNotMatch(readFileSync(join(ui, file), 'utf8'), /xdev-ai open/, file);
+    }
+  });
+});

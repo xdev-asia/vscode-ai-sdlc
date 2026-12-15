@@ -9,6 +9,63 @@
 export const storageKey = 'xdev.session';
 export const signedOutMessage = 'Not signed in. Run xdev-ai open.';
 export const unprovenMessage = 'The program on this port could not prove it is your xDev AI daemon. The session was not sent. Run xdev-ai open.';
+export const refusedCodeMessage = 'The code was not accepted. Run xdev-ai open again.';
+
+/** The desktop app adds this to the user agent (docs/specs/2026-12-15-desktop-app-design.md, section 6). */
+export const desktopMarker = 'XDevAIDesktop';
+export const desktopSignedOutMessage = 'Not signed in. Choose Sign in again in the app menu.';
+export const desktopUnprovenMessage = 'The program on this port could not prove it is your xDev AI daemon. The session was not sent. Choose Sign in again in the app menu.';
+export const desktopRefusedCodeMessage = 'The code was not accepted. Choose Sign in again in the app menu.';
+
+/** Every text of the page that names the way back in. */
+export interface SessionTexts {
+  /** Not signed in (no code, no stored session). */
+  signedOut: string;
+  /** The program on the port could not prove it is the daemon. */
+  unproven: string;
+  /** The one-time code was refused. */
+  refusedCode: string;
+  /** The daemon refused the secret while the page was open (a 401, or `/ws` closed with 4401): the session expired or was ended. */
+  sessionEnded: string;
+  /** After the page's own Sign out. */
+  signedOutByUser: string;
+  /** The sign-in screen's title. */
+  signInTitle: string;
+  /** The sign-in screen's hint. */
+  signInHint: string;
+  /** The sentence the Sign out and Sign out everywhere descriptions end with. */
+  signInAgain: string;
+}
+
+const browserTexts: SessionTexts = {
+  signedOut: signedOutMessage,
+  unproven: unprovenMessage,
+  refusedCode: refusedCodeMessage,
+  sessionEnded: 'Your session ended. Run xdev-ai open.',
+  signedOutByUser: 'Signed out. Run xdev-ai open to sign in again.',
+  signInTitle: 'Sign in with xdev-ai open',
+  signInHint: 'Run xdev-ai open in a terminal. It opens this page with a one-time code.',
+  signInAgain: 'Run xdev-ai open to sign in again.'
+};
+
+const desktopTexts: SessionTexts = {
+  signedOut: desktopSignedOutMessage,
+  unproven: desktopUnprovenMessage,
+  refusedCode: desktopRefusedCodeMessage,
+  sessionEnded: 'Your session ended. Choose Sign in again in the app menu.',
+  signedOutByUser: 'Signed out. Choose Sign in again in the app menu to sign in again.',
+  signInTitle: 'Sign in from the app menu',
+  signInHint: 'Choose Sign in again in the app menu. It opens this page with a one-time code.',
+  signInAgain: 'Choose Sign in again in the app menu to sign in again.'
+};
+
+/**
+ * The texts that name the way back in: the command in a browser, the app menu in the desktop app (its user agent has the marker).
+ * Every such text of the page comes from here (spec section 6, widened by the reviewer on 2026-12-15).
+ */
+export function sessionTexts(userAgent?: string): SessionTexts {
+  return userAgent?.includes(desktopMarker) ? desktopTexts : browserTexts;
+}
 
 export interface StoredSession {
   id: string;
@@ -22,11 +79,13 @@ export interface SessionEnv {
   fetch: (path: string, init: { method: string; headers: Record<string, string>; body?: string }) => Promise<Pick<Response, 'ok' | 'status' | 'json'>>;
   crypto: Pick<Crypto, 'getRandomValues' | 'subtle'>;
   WebSocket: new (address: string, protocols?: string | string[]) => WebSocket;
+  /** `navigator.userAgent`; picks the texts of `sessionTexts`. */
+  userAgent?: string;
 }
 
 export function browserEnv(): SessionEnv {
   return {
-    location, history, storage: sessionStorage, crypto, WebSocket,
+    location, history, storage: sessionStorage, crypto, WebSocket, userAgent: navigator.userAgent,
     fetch: (path, init) => fetch(path, init)
   };
 }
@@ -48,7 +107,7 @@ const json = { 'Content-Type': 'application/json' };
 
 async function trade(env: SessionEnv, code: string): Promise<void> {
   const response = await env.fetch('/api/session', { method: 'POST', headers: json, body: JSON.stringify({ code }) });
-  if (!response.ok) throw new Error('The code was not accepted. Run xdev-ai open again.');
+  if (!response.ok) throw new Error(sessionTexts(env.userAgent).refusedCode);
   const answer = await response.json() as { id: string; secret: string };
   env.storage.setItem(storageKey, JSON.stringify({ id: answer.id, secret: answer.secret }));
 }
@@ -99,8 +158,8 @@ export async function startSession(env: SessionEnv): Promise<SessionStart> {
     try { await trade(env, code); } catch (error) { return { status: 'signed-out', message: error instanceof Error ? error.message : String(error) }; }
   }
   const session = readSession(env.storage);
-  if (!session) return { status: 'signed-out', message: signedOutMessage };
-  if (!(await verifyDaemon(env, session))) return { status: 'unproven', message: unprovenMessage };
+  if (!session) return { status: 'signed-out', message: sessionTexts(env.userAgent).signedOut };
+  if (!(await verifyDaemon(env, session))) return { status: 'unproven', message: sessionTexts(env.userAgent).unproven };
   return { status: 'ready', session };
 }
 
@@ -128,7 +187,7 @@ export class DaemonLink {
 export function createApi(env: SessionEnv, session: StoredSession, onUnauthorized: () => void, link: DaemonLink = new DaemonLink()): Api {
   async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
     if (link.unproven) {
-      if (!(await verifyDaemon(env, session))) throw new ApiError(0, unprovenMessage);
+      if (!(await verifyDaemon(env, session))) throw new ApiError(0, sessionTexts(env.userAgent).unproven);
       link.unproven = false;
     }
     let response: Awaited<ReturnType<SessionEnv['fetch']>>;

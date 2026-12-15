@@ -18,9 +18,12 @@ function walk(folder) {
 test('the VSIX does not hold dist/daemon/web/, and holds everything else of dist/ as before', { timeout: 120_000 }, async () => {
   const packed = (await listFiles({ cwd: root, packageManager: PackageManager.None })).map(path => path.split(sep).join('/'));
   assert.deepEqual(packed.filter(path => path.startsWith('dist/daemon/web/')), [], 'the web page belongs to the separate package');
+  // The desktop app's pure modules (src/desktop) are built into dist/desktop for `node --test`; the app bundles them itself (D10).
+  assert.deepEqual(packed.filter(path => path.startsWith('dist/desktop/') || path.startsWith('desktop/')), [], 'the desktop app belongs to its own installer');
   const built = walk(join(root, 'dist'));
   assert.ok(built.some(path => path.startsWith('dist/daemon/web/')), 'the page is built (npm run build)');
-  const expected = built.filter(path => !path.startsWith('dist/daemon/web/')).sort();
+  assert.ok(built.some(path => path.startsWith('dist/desktop/')), 'the desktop modules are built (npm run build)');
+  const expected = built.filter(path => !path.startsWith('dist/daemon/web/') && !path.startsWith('dist/desktop/')).sort();
   assert.ok(expected.includes('dist/extension.js') && expected.includes('dist/daemon/main.js'));
   assert.deepEqual(packed.filter(path => path.startsWith('dist/')).sort(), expected, 'every other file of dist/ is still packed');
   // Nothing outside the files list came in with the change.
