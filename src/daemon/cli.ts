@@ -1,10 +1,10 @@
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { request } from 'node:http';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
-import { keyFile, proof, redact, sameProof, token } from './auth';
-import { chooseDataFolder, daemonFile, defaultPort, type DaemonInfo, type PathEnvironment } from './paths';
+import { keyFile, redact } from './auth';
+import { DaemonStartFailed, ensureDaemon, findDaemon, provenRequest, readInfo } from './daemon-start';
+import { chooseDataFolder, defaultPort, type PathEnvironment } from './paths';
 import { writePrivateFile } from './private-file';
 import { findPtyHost, processAlive, PtyHostClient } from './pty-client';
 import { DaemonSettings, importSettings, userSettingsFile } from './settings';
@@ -43,54 +43,9 @@ Commands:
                                      knowledge use
 `;
 
-class Refused extends Error {}
-
-function post(port: number, path: string, body: unknown, timeoutMs: number): Promise<{ status: number; body: Record<string, unknown> }> {
-  return new Promise((resolve, reject) => {
-    const data = JSON.stringify(body);
-    const req = request({
-      host: '127.0.0.1', port, path, method: 'POST', timeout: timeoutMs,
-      headers: { Host: `127.0.0.1:${port}`, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) },
-    }, response => {
-      const chunks: Buffer[] = [];
-      response.on('data', (chunk: Buffer) => chunks.push(chunk));
-      response.on('end', () => {
-        let parsed: Record<string, unknown> = {};
-        try { parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { /* not JSON */ }
-        resolve({ status: response.statusCode ?? 0, body: parsed });
-      });
-    });
-    req.on('timeout', () => req.destroy(new Error('timed out')));
-    req.on('error', reject);
-    req.end(data);
-  });
-}
-
-function readInfo(data: string): { info: DaemonInfo; key: Buffer } | undefined {
-  const infoPath = join(data, daemonFile), keyPath = join(data, keyFile);
-  if (!existsSync(infoPath) || !existsSync(keyPath)) return undefined;
-  try {
-    const info = JSON.parse(readFileSync(infoPath, 'utf8')) as DaemonInfo;
-    if (!Number.isInteger(info.port) || info.port <= 0 || info.port > 65535) return undefined;
-    return { info, key: readFileSync(keyPath) };
-  } catch { return undefined; }
-}
-
-/**
- * Steps 1 to 3 of part 3.10, then `action`: the daemon proves itself first; only then does the command prove itself
- * and send the request. Throws Refused when the program on the port cannot prove it holds daemon.key.
- */
-export async function provenRequest(port: number, key: Buffer, action: 'code' | 'status' | 'stop', timeoutMs = 5000): Promise<Record<string, unknown>> {
-  const clientChallenge = token();
-  const hello = await post(port, '/local/hello', { challenge: clientChallenge }, timeoutMs);
-  const daemonChallenge = hello.body.challenge;
-  if (hello.status !== 200 || typeof daemonChallenge !== 'string' || !sameProof(hello.body.proof, proof(key, 'daemon', port, clientChallenge, daemonChallenge))) {
-    throw new Refused(`Something else holds port ${port}: it could not prove it is your xDev AI daemon. Nothing was opened. Stop that program, or start the daemon again.`);
-  }
-  const answer = await post(port, `/local/${action}`, { challenge: daemonChallenge, proof: proof(key, 'client', port, daemonChallenge, clientChallenge) }, timeoutMs);
-  if (answer.status !== 200) throw new Error(`The daemon refused ${action}: ${String(answer.body.error ?? answer.status)}`);
-  return answer.body;
-}
+// The start logic (the proof of the daemon, finding it, starting it) lives in daemon-start.ts, so the desktop app can use it without
+// this file; `provenRequest` stays importable from here.
+export { provenRequest };
 
 function option(argv: string[], name: string): string | undefined {
   const index = argv.indexOf(name);
@@ -200,17 +155,6 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   }
   const data = choice.folder;
 
-  async function running(): Promise<{ info: DaemonInfo; key: Buffer; status: Record<string, unknown> } | undefined> {
-    const found = readInfo(data);
-    if (!found) return undefined;
-    try {
-      return { ...found, status: await provenRequest(found.info.port, found.key, 'status', timeoutMs) };
-    } catch (error) {
-      if (error instanceof Refused) throw error;
-      return undefined;
-    }
-  }
-
   async function open(port: number, key: Buffer): Promise<void> {
     const { code } = await provenRequest(port, key, 'code', timeoutMs);
     if (typeof code !== 'string') throw new Error('The daemon gave no code.');
@@ -233,7 +177,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       return 0;
     }
     if (command === 'stop') {
-      const found = await running();
+      const found = await findDaemon(data, timeoutMs);
       if (!found) io.out('The xDev AI daemon is not running.\n');
       else {
         await provenRequest(found.info.port, found.key, 'stop', timeoutMs);
@@ -243,7 +187,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       return 0;
     }
     if (command === 'status') {
-      const found = await running();
+      const found = await findDaemon(data, timeoutMs);
       if (!found) { io.out(`The xDev AI daemon is not running. Data folder: ${data}\n`); return 3; }
       const s = found.status;
       io.out(`The xDev AI daemon runs at http://127.0.0.1:${String(s.port)}/ (process ${String(s.pid)}, version ${String(s.version)}, ${String(s.sessions)} session(s)). Data folder: ${data}\n`);
@@ -256,19 +200,19 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       return 0;
     }
     // start
-    let found = await running();
-    if (!found) {
-      const port = option(argv, '--port');
-      (io.spawnDaemon ?? spawnDaemon)(data, port === undefined ? undefined : Number(port));
-      const deadline = Date.now() + Math.max(timeoutMs, 10_000);
-      while (!found && Date.now() < deadline) {
-        await new Promise(resolve => setTimeout(resolve, 200));
-        found = await running();
-      }
-      if (!found) { io.err(`The daemon did not start. See ${join(data, 'daemon.log')}.\n`); return 1; }
-      io.out(`Started the xDev AI daemon on port ${found.info.port} (data folder ${data}).\n`);
+    const portOption = option(argv, '--port');
+    let ensured: Awaited<ReturnType<typeof ensureDaemon>>;
+    try {
+      ensured = await ensureDaemon({
+        data, port: portOption === undefined ? undefined : Number(portOption), timeoutMs,
+        spawnDaemon: io.spawnDaemon ?? spawnDaemon,
+      });
+    } catch (error) {
+      if (error instanceof DaemonStartFailed) { io.err(`${error.message}\n`); return 1; }
+      throw error;
     }
-    if (!argv.includes('--no-open')) await open(found.info.port, found.key);
+    if (ensured.started) io.out(`Started the xDev AI daemon on port ${ensured.port} (data folder ${data}).\n`);
+    if (!argv.includes('--no-open')) await open(ensured.port, ensured.key);
     return 0;
   } catch (error) {
     io.err(`${redact(String((error as Error)?.message ?? error))}\n`);

@@ -30,11 +30,13 @@ function call(port, method, path, headers, body) {
   });
 }
 
-function loadPage(url, port, { realSockets = false } = {}) {
+function loadPage(url, port, { realSockets = false, userAgent } = {}) {
   const dom = new JSDOM(shellHtml, { url, runScripts: 'outside-only', pretendToBeVisual: true });
   const { window } = dom;
   const sockets = [], errors = [];
   Object.defineProperty(window, 'crypto', { value: webcrypto });
+  // The desktop app's marker (`XDevAIDesktop/<version>`) is read from navigator.userAgent; jsdom's own is kept when none is given.
+  if (userAgent !== undefined) Object.defineProperty(window.navigator, 'userAgent', { value: userAgent });
   window.TextEncoder = TextEncoder;
   window.matchMedia = query => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
   window.ResizeObserver = class { observe() {} disconnect() {} unobserve() {} };
