@@ -266,6 +266,106 @@ test('the owner of a machine approves on the page what it offers, read as text; 
   assert.doesNotMatch(guest.text(), /Chờ bạn duyệt/);
 });
 
+test('"Duyệt tất cả" opens the list the machine made, read as text, and sends one decision with every ref and the password only when a member kind is strong', { timeout: 60_000 }, async t => {
+  const { open, send } = await site(t);
+  const refs = ['plan:aaaaaaaa', 'step:bbbbbbbbbbbbbbbb', 'stage:dddddddd'], now = Date.now();
+  // A stage's `does` is the whole draft: nearly 4,000 characters, with line breaks, and the last words must be on the page.
+  const draft = `# Design\n${'A line of the draft.\n'.repeat(190)}The very last words ${hostile}`;
+  const all = (digit, kinds, items) => ({
+    id: digit.repeat(16), kind: 'all', title: `${items.length} items`, seal: digit.repeat(64),
+    shown: { kinds, items, left: [{ kind: 'plan', title: `Left ${hostile}`, why: `Because ${hostile}` }] }
+  });
+  const soft = all('7', ['plan', 'step', 'stage'], [{ ref: refs[0], kind: 'plan', title: `Plan ${hostile}`, does: `Approves the plan ${hostile}` }, { ref: refs[1], kind: 'step', title: 'Step 2', does: 'Runs step 2' },
+    { ref: refs[2], kind: 'stage', title: 'Design', does: draft }]);
+  const picture = offers => ({
+    v: 1, extension: '0.43.0', project, planTasks: 1, offers,
+    runs: [{ id: 'run-1', title: 'Working', status: 'active', state: 'waiting', step: 0, startedAt: new Date(now - 600_000).toISOString(), steps: [{ role: 'Implement', status: 'pending' }] }]
+  });
+  const single = { id: '1'.repeat(16), kind: 'plan', plan: 'plan-1', title: 'Plan one', seal: '1'.repeat(64), shown: { tasks: [{ role: 'Implement', title: 'Task', repo: '.' }], approver: 'human' } };
+  assert.equal((await send('/api/ingest', picture([single, soft]))).status, 200);
+
+  const page = await open();
+  await page.signIn('admin');
+  const { document } = page, drawer = document.getElementById('drawer');
+  await page.until(() => document.querySelector('.approve-all'), 'the button for all');
+  assert.equal(document.querySelector('.approve-all').textContent, 'Duyệt tất cả (3)');
+  assert.match(page.text(), /Chờ bạn duyệt · 1(?!\d)/, 'the list of the card counts the single offers, not the batch');
+  assert.equal(document.querySelectorAll('#offers .decide').length, 1, 'the single plan keeps its own button');
+
+  const real = page.window.fetch, bodies = [], answers = [];
+  page.window.fetch = async (path, init = {}) => {
+    if (!String(path).startsWith('/api/decide')) return real(path, init);
+    bodies.push(JSON.parse(init.body));
+    const response = await real(path, init);
+    answers.push(await response.clone().json());
+    return response;
+  };
+  document.querySelector('.approve-all').click();
+  await page.until(() => !drawer.hidden && document.getElementById('offer-yes'), 'the list to approve');
+  assert.match(drawer.textContent, /Plan <img/);
+  assert.match(drawer.textContent, /Approves the plan <img/);
+  assert.match(drawer.textContent, /Runs step 2/);
+  assert.ok(draft.length > 3900 && draft.length < 4300);
+  const shownDraft = [...drawer.querySelectorAll('pre.doc')].find(node => node.textContent.startsWith('# Design'));
+  assert.ok(shownDraft, 'a long does is shown in a block that keeps its line breaks');
+  assert.equal(shownDraft.textContent, draft, 'the whole draft, to its last words');
+  assert.match(drawer.textContent, /The very last words <img/);
+  assert.match(drawer.textContent, /Left <img/);
+  assert.match(drawer.textContent, /Because <img/);
+  assert.equal(document.getElementById('offer-password'), null, 'plan and step need no password');
+  assert.equal(drawer.querySelectorAll('#offer-yes').length, 1, 'one confirm button');
+  assert.match(document.getElementById('offer-yes').textContent, /Duyệt tất cả \(3\)/);
+  document.getElementById('offer-yes').click();
+  await page.until(() => /Chờ máy nhận/.test(document.getElementById('offer-state').textContent), 'the decision waiting for the machine');
+  assert.deepEqual(bodies, [{ offer: soft.id, seal: soft.seal, refs }], 'one request with the id, the seal and every listed ref');
+  assert.equal(document.getElementById('offer-yes'), null, 'a yes is sent once');
+
+  // The machine answers; the record of decisions shows its answer.
+  const decided = [{ id: answers[0].decision.id, ok: true, message: '2 approved, 0 refused.' }];
+  assert.equal((await send('/api/ingest', { ...picture([single]), decided })).status, 200);
+  // The page asks again every three seconds while the drawer is open.
+  await wait(3200);
+  await page.until(() => /Máy đã làm.*2 approved, 0 refused\./.test(drawer.textContent), 'the answer of the machine in the drawer');
+  page.document.querySelector('#drawer header .btn').click();
+  await page.go('Audit');
+  await page.until(() => /Quyết định trên web · 1/.test(page.text()), 'the record of decisions');
+  assert.match(page.text(), /Duyệt tất cả/);
+  assert.match(page.text(), /2 approved, 0 refused\./);
+  assert.equal(page.window.pwned, undefined);
+  assert.deepEqual(page.problems, []);
+
+  // A list with a merge: the password field is there.
+  const strong = all('8', ['plan', 'merge'], [{ ref: refs[0], kind: 'plan', title: 'Plan', does: 'Approves it' }, { ref: 'merge:cccccccc', kind: 'merge', title: 'Merge', does: 'Merges it' }]);
+  assert.equal((await send('/api/ingest', picture([strong]))).status, 200);
+  const again = await open();
+  await again.signIn('admin');
+  await again.until(() => again.document.querySelector('.approve-all'), 'the button for the list with a merge');
+  assert.equal(again.document.querySelector('.approve-all').textContent, 'Duyệt tất cả (2)');
+  again.document.querySelector('.approve-all').click();
+  await again.until(() => !again.document.getElementById('drawer').hidden && again.document.getElementById('offer-yes'), 'the list with a merge');
+  assert.ok(again.document.getElementById('offer-password'), 'a merge in the list needs the password field');
+  assert.match(again.document.getElementById('drawer').textContent, /Merge/);
+
+  // A viewer sees no button.
+  const guest = await open();
+  await guest.signIn('guest');
+  await guest.until(() => /run đang mở/.test(guest.text()), 'the overview');
+  assert.equal(guest.document.querySelector('.approve-all'), null);
+});
+
+test('when only a list of approve-all waits, the card counts its items, never 0', { timeout: 60_000 }, async t => {
+  const { open, send } = await site(t);
+  const offer = { id: '7'.repeat(16), kind: 'all', title: '2 items', seal: '7'.repeat(64), shown: { kinds: ['plan', 'step'], left: [], items: [
+    { ref: 'plan:aaaaaaaa', kind: 'plan', title: 'Plan', does: 'Approves it' }, { ref: 'step:bbbbbbbbbbbbbbbb', kind: 'step', title: 'Step', does: 'Runs it' }] } };
+  assert.equal((await send('/api/ingest', { v: 1, extension: '0.43.0', project, planTasks: 1, offers: [offer] })).status, 200);
+  const page = await open();
+  await page.signIn('admin');
+  await page.until(() => page.document.querySelector('.approve-all'), 'the button for all');
+  assert.equal(page.document.querySelector('.approve-all').textContent, 'Duyệt tất cả (2)');
+  assert.match(page.text(), /Chờ bạn duyệt · 2(?!\d)/);
+  assert.doesNotMatch(page.text(), /Chờ bạn duyệt · 0/);
+});
+
 /** What a phone's browser has for notifications: it counts the times the page asks for permission. */
 function phone(state) {
   return window => {

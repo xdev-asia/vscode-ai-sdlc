@@ -556,11 +556,16 @@ const VIEWS = {
 
 /* ---------- Duyệt trên web ---------- */
 /* Máy bật “Approve on the web” gửi những việc đang chờ người. Trang chỉ nhận lời cho đúng việc máy đã gửi; máy kiểm lại rồi mới làm. */
-const OFFER_WORDS = { plan: ['Duyệt', 'Duyệt plan'], step: ['Chạy bước', 'Chạy bước kế'], stage: ['Duyệt', 'Duyệt giai đoạn'], merge: ['Merge', 'Merge run'], push: ['Push', 'Push run'], deploy: ['Deploy', 'Yêu cầu deploy'] };
+const OFFER_WORDS = { plan: ['Duyệt', 'Duyệt plan'], step: ['Chạy bước', 'Chạy bước kế'], stage: ['Duyệt', 'Duyệt giai đoạn'], merge: ['Merge', 'Merge run'], push: ['Push', 'Push run'], deploy: ['Deploy', 'Yêu cầu deploy'], all: ['Duyệt tất cả', 'Duyệt tất cả'] };
 /* Merge, push, deploy dùng tài khoản git của chủ máy: máy chủ hỏi lại mật khẩu khi lần nhập cuối đã hơn 10 phút. */
 const STRONG = ['merge', 'push', 'deploy'];
 const DECISION_WORDS = { waiting: ['Chờ máy nhận', 'info', '…'], taken: ['Máy đang làm', 'info', '▸'], done: ['Máy đã làm', 'good', '✓'], refused: ['Máy từ chối', 'crit', '✕'], expired: ['Hết hạn: máy không nhận trong 10 phút', 'idle', '·'] };
-const offerList = () => (S.offers ?? []).filter(offer => pass(offer.p, offer.m));
+const offerList = () => (S.offers ?? []).filter(offer => offer.kind !== 'all' && pass(offer.p, offer.m));
+/* Danh sách “Duyệt tất cả” máy đã lập: một việc riêng, không phải một dòng của danh sách chờ. */
+const allList = () => (S.offers ?? []).filter(offer => offer.kind === 'all' && pass(offer.p, offer.m));
+const allButton = offer => holding(offer.id) ? decisionState(decisionOf(offer.id))
+  : el('button', { class: 'btn small decide primary approve-all', type: 'button', 'data-offer': offer.id, title: `Máy ${offer.machine} của ${nameOf(offer.m)} · ${projectOf(offer.p)}`,
+    text: `Duyệt tất cả (${offer.shown.items.length})`, onclick: event => { event.stopPropagation(); openOffer(offer); } });
 /* Quyết định mới nhất cho một việc; quyết định bị từ chối hay hết hạn thì người đó duyệt lại được. */
 const decisionOf = id => (S.decisions ?? []).find(item => item.offer === id);
 const holding = id => ['waiting', 'taken', 'done'].includes(decisionOf(id)?.state);
@@ -568,9 +573,10 @@ const decisionState = item => { const [label, kind, glyph] = DECISION_WORDS[item
 const offerButton = offer => holding(offer.id) ? decisionState(decisionOf(offer.id))
   : el('button', { class: `btn small decide ${STRONG.includes(offer.kind) ? '' : 'primary'}`, type: 'button', 'data-offer': offer.id, text: OFFER_WORDS[offer.kind]?.[0] ?? offer.kind, onclick: event => { event.stopPropagation(); openOffer(offer); } });
 function offerCard() {
-  const list = offerList();
-  if (!list.length) return null;
-  return card('', `Chờ bạn duyệt · ${list.length}`, el('span', { class: 'sub', text: 'Máy kiểm lại rồi mới làm' }), el('div', { class: 'rows', id: 'offers' }, list.map(offer => el('div', { class: 'row todorow info' },
+  const list = offerList(), all = allList();
+  if (!list.length && !all.length) return null;
+  // Only a list waits: the number is its items, as on its button, never 0.
+  return card('', `Chờ bạn duyệt · ${list.length || all.reduce((sum, offer) => sum + offer.shown.items.length, 0)}`, el('span', { class: 'acts' }, el('span', { class: 'sub', text: 'Máy kiểm lại rồi mới làm' }), all.map(allButton)), el('div', { class: 'rows', id: 'offers' }, list.map(offer => el('div', { class: 'row todorow info' },
     icon('info', '!'), el('span', {}, `${OFFER_WORDS[offer.kind]?.[1] ?? offer.kind}: ${offer.title}`, el('span', { class: 's', text: `${projectOf(offer.p)} · máy ${offer.machine} của ${nameOf(offer.m)}` })), offerButton(offer)))));
 }
 /* Nút duyệt của một run, trong ngăn chi tiết run. */
@@ -603,13 +609,28 @@ function offerFacts(offer) {
     shown.deploys?.length > 0 && table([['Repo'], ['Từ'], ['Sang']], shown.deploys.map(item => ({ cells: [item.repo, el('code', { text: item.from }), item.to ? el('code', { text: item.to }) : 'deploy khi nhánh này đổi'] })))
   ].flat();
 }
+/* Danh sách “Duyệt tất cả” đúng như máy lập: từng việc và máy sẽ làm gì, rồi những việc còn lại cần bạn và vì sao. Mọi chữ đặt bằng text. */
+function allFacts(offer) {
+  const { items, left } = offer.shown;
+  return [
+    el('dl', { class: 'kv' }, el('dt', { text: 'Việc' }), el('dd', { text: `Duyệt tất cả · ${items.length} việc` }), el('dt', { text: 'Máy' }), el('dd', { text: `${offer.machine} · ${nameOf(offer.m)}` }),
+      el('dt', { text: 'Dự án' }), el('dd', { text: projectOf(offer.p) })),
+    table([['Loại'], ['Việc'], ['Máy sẽ làm']], items.map(item => ({ cells: [OFFER_WORDS[item.kind]?.[1] ?? item.kind, item.title || '–',
+      /* Điều người duyệt sẽ duyệt, đủ như máy gửi (bản nháp của giai đoạn dài tới 8.000 ký tự): xuống dòng giữ nguyên, không cắt. */
+      item.does && (item.does.length > 200 || item.does.includes('\n')) ? el('pre', { class: 'doc', tabindex: 0, text: item.does }) : item.does || '–'] }))),
+    left.length > 0 && el('div', { class: 'note ask', id: 'offer-left' }, el('b', { text: 'Còn lại, cần bạn quyết định riêng (không nằm trong danh sách này)' }),
+      left.map(item => el('div', { text: `${item.kind ? `${item.kind}: ` : ''}${item.title}${item.why ? ` · ${item.why}` : ''}` })))
+  ];
+}
 function offerStatus(id) {
   const item = decisionOf(id);
   if (!item) return [];
   return [el('p', { class: `note ${item.state === 'refused' ? 'bad' : ''}` }, decisionState(item), ` · ${item.byName} · ${ago(mins(item.t))}`, item.result?.message ? ` · ${item.result.message}` : '')];
 }
 function openOffer(offer) {
-  const unchecked = offer.unchecked === true, strong = STRONG.includes(offer.kind), words = OFFER_WORDS[offer.kind] ?? [offer.kind, offer.kind];
+  // Danh sách “Duyệt tất cả” là một quyết định cho cả danh sách: gửi một lần, kèm mọi mã việc; cần mật khẩu nếu có loại nào dùng tài khoản git của chủ máy.
+  const all = offer.kind === 'all', unchecked = !all && offer.unchecked === true, strong = all ? offer.shown.kinds.some(kind => STRONG.includes(kind)) : STRONG.includes(offer.kind);
+  const words = all ? ['Duyệt tất cả', `Duyệt tất cả (${offer.shown.items.length})`] : OFFER_WORDS[offer.kind] ?? [offer.kind, offer.kind];
   const message = el('p', { class: 'msg', role: 'alert' }), state = el('div', { id: 'offer-state' }, offerStatus(offer.id));
   const secret = strong ? el('input', { type: 'password', id: 'offer-password', autocomplete: 'current-password' }) : null;
   const actions = el('div', { style: 'display:flex;gap:8px' });
@@ -617,7 +638,7 @@ function openOffer(offer) {
     message.textContent = '';
     yes.disabled = true;
     try {
-      await api('/api/decide', { offer: offer.id, seal: offer.seal, ...(unchecked ? { unchecked: true } : {}), ...(secret?.value ? { password: secret.value } : {}) });
+      await api('/api/decide', { offer: offer.id, seal: offer.seal, ...(all ? { refs: offer.shown.items.map(item => item.ref) } : {}), ...(unchecked ? { unchecked: true } : {}), ...(secret?.value ? { password: secret.value } : {}) });
       actions.replaceChildren(el('button', { class: 'btn', type: 'button', text: 'Đóng', onclick: closeDrawer }));
       secret?.closest('label')?.remove();
       await refresh(true);
@@ -629,10 +650,12 @@ function openOffer(offer) {
     }
   } });
   actions.append(yes, el('button', { class: 'btn', type: 'button', text: 'Huỷ', onclick: closeDrawer }));
-  showDrawer(false, drawerHead(words[1], offer.title), offerFacts(offer),
+  showDrawer(all, drawerHead(words[1], all ? `${offer.machine} · ${projectOf(offer.p)}` : offer.title), all ? allFacts(offer) : offerFacts(offer),
     unchecked && el('div', { class: 'note bad', id: 'offer-unchecked' }, el('b', { text: offer.check?.state === 'failed' ? 'Kiểm tra của run này thất bại.' : 'Run này chưa được kiểm tra.' }),
       (offer.check?.reasons ?? []).map(reason => el('div', { text: reason })), el('div', { text: `Bấm “Vẫn ${words[0].toLowerCase()}” là bạn vẫn đi tiếp; máy ghi lại như khi bấm “${offer.kind === 'merge' ? 'Merge' : 'Push'} Anyway” trong VS Code.` })),
-    el('p', { class: 'note', text: `Máy ${offer.machine} kiểm lại rồi mới làm, như nút trong VS Code: việc đã đổi sau khi bạn mở, đã quá 10 phút, hoặc máy không cho phép loại việc này thì máy từ chối.${strong ? ' Merge, push và deploy dùng tài khoản git của chủ máy.' : ''}` }),
+    el('p', { class: 'note', text: all
+      ? `Một quyết định cho cả danh sách. Máy ${offer.machine} kiểm lại từng việc theo cùng luật với nút Duyệt tất cả trong VS Code và công cụ MCP: việc nào đã đổi sau khi bạn mở, đã quá 10 phút, hoặc máy không cho phép thì máy bỏ qua và báo lại.${strong ? ' Danh sách có merge, nên cần chủ máy và mật khẩu của bạn; merge dùng tài khoản git của chủ máy.' : ''}`
+      : `Máy ${offer.machine} kiểm lại rồi mới làm, như nút trong VS Code: việc đã đổi sau khi bạn mở, đã quá 10 phút, hoặc máy không cho phép loại việc này thì máy từ chối.${strong ? ' Merge, push và deploy dùng tài khoản git của chủ máy.' : ''}` }),
     secret && el('label', { class: 'field' }, el('span', { text: 'Mật khẩu của bạn (cần khi lần nhập cuối đã hơn 10 phút)' }), secret),
     actions, message, state);
   shown = { offer: offer.id, state };
@@ -643,7 +666,7 @@ function decisionCard() {
   const list = (S.decisions ?? []).filter(item => (F.member === 'all' || F.member === item.m) && mins(item.t) <= F.range * 1440);
   return card('', `Quyết định trên web · ${list.length}`, el('span', { class: 'sub', text: 'Ai duyệt gì, lúc nào, từ đâu, và máy trả lời gì' }),
     table([['Lúc'], ['Ai'], ['Việc'], ['Máy'], ['Từ địa chỉ'], ['Kết quả']], list.slice(0, 400).map(item => ({ cells: [ago(mins(item.t)), two(item.byName, item.by),
-      two(`${OFFER_WORDS[item.kind]?.[1] ?? item.kind}${item.unchecked ? ' · khi chưa kiểm' : ''}`, item.title), item.machine, el('code', { text: item.from ?? '–' }),
+      two(`${OFFER_WORDS[item.kind]?.[1] ?? item.kind}${item.refs ? ` · ${item.refs.length} việc` : ''}${item.unchecked ? ' · khi chưa kiểm' : ''}`, item.title), item.machine, el('code', { text: item.from ?? '–' }),
       el('span', {}, decisionState(item), item.result?.message ? ` · ${item.result.message}` : '')] })), 'Chưa có quyết định nào trên web trong phạm vi lọc này.'));
 }
 

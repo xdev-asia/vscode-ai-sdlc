@@ -125,6 +125,7 @@ With approvals on, a computer sends what waits for a person and what it would ta
 - Every yes shows a notice on the computer and is written to its audit log with source `web` and the person's name. On the site, **Audit** shows Admins and Leads every decision: who, what, when, from which address, and what the computer answered. A Member sees where the decisions on its own machines stand on the buttons and in the dialog, not in **Audit**.
 - A decision that no computer picks up within 10 minutes expires; the person may then say yes again.
 - A server from before this change ignores the offers; a computer from before it never sends any, so the page shows no button for it.
+- **Duyệt tất cả (N)** appears in **Chờ bạn duyệt** when the computer offers one list (an offer of kind `all` with up to 20 items, each a `plan`, `step`, `stage`, or `merge` with a ref such as `plan:1a2b3c4d`). It opens the items, what the computer would do for each, and what the list leaves out and why; one confirm sends one `POST /api/decide` with the offer's id, its seal, and every listed ref. The right of **every** kind in the list is needed (so a Lead or an Admin may say yes to a list of plans, steps, and stages, and only the owner to a list with a merge), the password rule applies when a merge is in it, a ref that is not one of the offer's items is refused with 400, and the computer checks every item again through the same rules as the Squad board and `xdev_squad_approve_all`.
 
 ## On a phone
 

@@ -29,10 +29,17 @@ const CHECK_ACTIONS = ['merge', 'push'];
 const checkActions = raw => Array.isArray(raw) && raw.length >= 1 && raw.length <= CHECK_ACTIONS.length && raw.every(item => CHECK_ACTIONS.includes(item)) && new Set(raw).size === raw.length
   ? CHECK_ACTIONS.filter(action => raw.includes(action)) : undefined;
 const staleMs = 15 * 60_000;
-/** What a machine can offer a person to say yes to on the web. */
-const OFFER_KINDS = ['plan', 'step', 'stage', 'merge', 'push', 'deploy'];
+/** What a machine can offer a person to say yes to on the web: 'all' is one yes for a list, read by `readAllOffer`. */
+const OFFER_KINDS = ['plan', 'step', 'stage', 'merge', 'push', 'deploy', 'all'];
 /** What a Lead or an Admin may say yes to on another person's machine: a merge, a push, and a deploy use the owner's git sign-in. */
 const LEAD_KINDS = ['plan', 'step', 'stage'];
+/** The offer of approve-all: one yes for a list. It is read as an offer, but a person's yes to it is checked kind by kind, and it is not a kind of its own. */
+const ALL_KIND = 'all';
+/** What a list of approve-all may hold: a push and a deploy are never in it. */
+const ALL_MEMBERS = ['plan', 'step', 'stage', 'merge'];
+/** A thing in a list of approve-all: its kind, and the first 8 or 16 hex digits of what it is (as the machine names it). */
+const refPattern = /^(plan|step|stage|merge):[0-9a-f]{8}([0-9a-f]{8})?$/;
+const allLimits = { items: 20, left: 20 };
 /** A decision that no machine fetched within this long is dropped, so a yes does not fire the next morning. */
 const decisionMs = 10 * 60_000;
 /** A string of exactly `size` lower-case hex digits: the id of an offer or a decision (16), a seal (64). */
@@ -98,7 +105,10 @@ function readDeploys(raw) {
  * about (a plan, a run, or a workflow) by a string id; without one, or with an id or a seal of another shape, it is left out.
  */
 function readOffer(raw) {
-  if (!isHex(raw.id, 16) || !isHex(raw.seal, 64) || !OFFER_KINDS.includes(raw.kind)) return undefined;
+  if (!raw || typeof raw !== 'object') return undefined;
+  if (!isHex(raw.id, 16) || !isHex(raw.seal, 64)) return undefined;
+  if (raw.kind === ALL_KIND) return readAllOffer(raw);
+  if (!OFFER_KINDS.includes(raw.kind)) return undefined;
   const subject = raw.kind === 'plan' ? 'plan' : raw.kind === 'stage' ? 'workflow' : 'run';
   if (!isId(raw[subject])) return undefined;
   const object = value => value && typeof value === 'object' && !Array.isArray(value) ? value : undefined;
@@ -124,10 +134,42 @@ function readOffer(raw) {
   };
 }
 
+/**
+ * The offer of approve-all: a list of up to 20 things the machine would approve with one yes. It names no plan, run, or
+ * workflow. It is left out when the kinds are not plan, step, stage, or merge (a push and a deploy are never in a list), when
+ * an item has a ref or a kind that is not of those, when an item is of a kind the offer does not name, or when a ref is twice.
+ */
+function readAllOffer(raw) {
+  const given = raw.shown && typeof raw.shown === 'object' && !Array.isArray(raw.shown) ? raw.shown : undefined;
+  if (!given || !Array.isArray(given.kinds) || !Array.isArray(given.items)) return undefined;
+  const kinds = given.kinds;
+  if (!kinds.length || kinds.length > ALL_MEMBERS.length || !kinds.every(kind => ALL_MEMBERS.includes(kind)) || new Set(kinds).size !== kinds.length) return undefined;
+  if (!given.items.length || given.items.length > allLimits.items) return undefined;
+  const items = [];
+  for (const item of given.items) {
+    if (!item || typeof item !== 'object' || Array.isArray(item) || typeof item.ref !== 'string' || !refPattern.test(item.ref)) return undefined;
+    if (!ALL_MEMBERS.includes(item.kind) || !kinds.includes(item.kind) || item.ref.split(':')[0] !== item.kind || items.some(other => other.ref === item.ref)) return undefined;
+    items.push({ ref: item.ref, kind: item.kind, title: line(item.title, 200), does: text(item.does, 8000) });
+  }
+  return {
+    id: raw.id, kind: ALL_KIND, seal: raw.seal, title: line(raw.title, 160) || 'Duyệt tất cả', unchecked: false,
+    shown: {
+      kinds: ALL_MEMBERS.filter(kind => kinds.includes(kind)), items,
+      left: list(given.left, allLimits.left).map(item => ({ kind: line(item.kind, 30), title: line(item.title, 200), why: line(item.why, 300) })).filter(item => item.title || item.why)
+    }
+  };
+}
+
 /** Whether a person may say yes to an offer of `kind` on a machine of `owner`: the owner to every kind, a Lead or an Admin to a plan, a step, or a stage. */
 function mayDecide(user, owner, kind) {
   return user.role !== 'Viewer' && (owner === user.username || ((user.role === 'Admin' || user.role === 'Lead') && LEAD_KINDS.includes(kind)));
 }
+
+/** The kinds a yes to this offer is a yes to: the kinds of a list for approve-all, the one kind of any other offer. */
+const offerKinds = offer => offer.kind === ALL_KIND ? offer.shown.kinds : [offer.kind];
+
+/** Whether a person may say yes to this offer: for every kind it is a yes to. */
+const mayDecideOffer = (user, owner, offer) => offerKinds(offer).every(kind => mayDecide(user, owner, kind));
 
 function dayOf(time) {
   const date = new Date(time);
@@ -516,10 +558,12 @@ class Store {
   }
 
   /** Records a yes. The machine that made the offer fetches it; `id` is made by the caller. */
-  decide(id, user, { entry, offer }, { from, unchecked }) {
+  decide(id, user, { entry, offer }, { from, unchecked, refs }) {
     const decision = {
       id, offer: offer.id, seal: offer.seal, kind: offer.kind, p: entry.p, m: entry.m, machine: entry.machine, w: entry.w,
       ...(offer.run ? { run: offer.run } : {}), ...(offer.plan ? { plan: offer.plan } : {}), ...(offer.workflow ? { workflow: offer.workflow } : {}),
+      // Only a yes to a list keeps the refs the person said yes to; any other offer's yes ignores them.
+      ...(offer.kind === ALL_KIND && Array.isArray(refs) ? { refs: [...refs] } : {}),
       title: offer.title, by: user.username, byName: user.name, from, t: this.now(), unchecked: offer.unchecked === true && unchecked === true, state: 'waiting'
     };
     this.decisions.push(decision);
@@ -539,7 +583,10 @@ class Store {
       decision.taken = now;
       this.save();
     }
-    return open.map(decision => ({ id: decision.id, offer: decision.offer, kind: decision.kind, seal: decision.seal, unchecked: decision.unchecked, by: decision.byName, user: decision.by, age: now - decision.t }));
+    return open.map(decision => ({
+      id: decision.id, offer: decision.offer, kind: decision.kind, seal: decision.seal, unchecked: decision.unchecked, by: decision.byName, user: decision.by, age: now - decision.t,
+      ...(decision.kind === ALL_KIND && decision.refs ? { refs: decision.refs } : {})
+    }));
   }
 
   /** How many machines sent something in the last quarter of an hour. */
@@ -705,9 +752,10 @@ class Store {
     this.expire(now);
     const lead = user.role === 'Admin' || user.role === 'Lead';
     const live = entry => entry.w === user.w && scope.project(entry.p) && machines.has(entry.machine) && now - (this.machines.get(entry.machine)?.last ?? 0) <= staleMs;
-    const keyOf = (item, subject) => `${item.p}/${item.m}/${subject.run ?? subject.workflow ?? subject.plan}`;
+    // A list of approve-all is about no one run, workflow or plan: its key is its own id, which no other offer's key is.
+    const keyOf = (item, subject) => subject.kind === ALL_KIND ? subject.offer ?? subject.id : `${item.p}/${item.m}/${subject.run ?? subject.workflow ?? subject.plan}`;
     return {
-      offers: user.role === 'Viewer' ? [] : [...this.offers.values()].filter(live).flatMap(entry => entry.list.filter(offer => mayDecide(user, entry.m, offer.kind))
+      offers: user.role === 'Viewer' ? [] : [...this.offers.values()].filter(live).flatMap(entry => entry.list.filter(offer => mayDecideOffer(user, entry.m, offer))
         .map(offer => ({ ...offer, key: keyOf(entry, offer), p: entry.p, m: entry.m, machine: label(entry.machine), at: entry.at }))),
       decisions: user.role === 'Viewer' ? [] : this.decisions.filter(decision => decision.w === user.w && scope.project(decision.p) && (lead || decision.m === user.username))
         .slice(-limits.served.decisions).reverse()
@@ -736,4 +784,4 @@ class Store {
   }
 }
 
-module.exports = { Store, PayloadError, readPayload, dayOf, limits, mayDecide, isHex, staleMs };
+module.exports = { Store, PayloadError, readPayload, dayOf, limits, mayDecide, mayDecideOffer, offerKinds, refPattern, allLimits, isHex, staleMs };

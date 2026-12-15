@@ -1445,6 +1445,125 @@ test('merge, push, and deploy need a password typed in the last ten minutes, and
   assert.equal((await linh('/api/decide', { offer: fresh.id, seal: fresh.seal, password })).status, 429);
 });
 
+/** The offer of approve-all the machine makes: no plan, run or workflow, a list of items, and what the list leaves out. */
+function allOf(digit, kinds, items, extra = {}) {
+  return {
+    id: digit.repeat(16), kind: 'all', title: `${items.length} items`, seal: digit.repeat(64),
+    shown: { kinds, items: items.map(([ref, title]) => ({ ref, kind: ref.split(':')[0], title, does: `Approves ${title}` })), left: [{ kind: 'plan', title: 'Plan with a finding', why: 'a finding needs you' }] },
+    ...extra
+  };
+}
+const refA = 'plan:aaaaaaaa', refB = 'step:bbbbbbbbbbbbbbbb', refC = 'merge:cccccccc';
+
+test('an offer of approve-all is read strictly: a bad ref, kind or size leaves it out, and the payload still stands', () => {
+  const now = Date.parse('2026-12-16T08:00:00Z');
+  const read = offers => readPayload({ ...picture(now, projectA), offers }, now).offers;
+  const good = read([allOf('7', ['plan', 'step'], [[refA, 'Plan <b>A</b>'], [refB, 'Step\nB']])]);
+  assert.equal(good.length, 1);
+  assert.deepEqual([good[0].kind, good[0].id, good[0].seal, good[0].unchecked], ['all', '7'.repeat(16), '7'.repeat(64), false], 'it names no plan, run or workflow');
+  assert.deepEqual(good[0].shown.kinds, ['plan', 'step']);
+  assert.deepEqual(good[0].shown.items.map(item => [item.ref, item.kind, item.title, item.does]), [[refA, 'plan', 'Plan <b>A</b>', 'Approves Plan <b>A</b>'], [refB, 'step', 'Step B', 'Approves Step\nB']]);
+  assert.deepEqual(good[0].shown.left, [{ kind: 'plan', title: 'Plan with a finding', why: 'a finding needs you' }]);
+  assert.equal(read([allOf('7', ['plan', 'stage', 'merge'], [['stage:dddddddd', 'S'], [refC, 'M']])])[0].shown.items.length, 2, 'a merge may be in the batch; a push and a deploy may not');
+  const many = Array.from({ length: 21 }, (_, index) => [`plan:${index.toString(16).padStart(8, '0')}`, `P${index}`]);
+  assert.deepEqual(read([allOf('7', ['plan'], many)]), [], 'more than 20 items');
+  assert.equal(read([allOf('7', ['plan'], many.slice(0, 20))])[0].shown.items.length, 20);
+  const bad = [
+    allOf('7', ['plan'], [['plan:AAAAAAAA', 'x']]), allOf('7', ['plan'], [['plan:aaaaaaa', 'x']]), allOf('7', ['plan'], [['plan:aaaaaaaaa', 'x']]), allOf('7', ['plan'], [['push:aaaaaaaa', 'x']]),
+    allOf('7', ['plan'], [['deploy:aaaaaaaa', 'x']]), allOf('7', ['plan'], [['plan:aaaaaaaa/../x', 'x']]), allOf('7', ['plan', 'push'], [[refA, 'x']]), allOf('7', ['deploy'], [[refA, 'x']]),
+    allOf('7', ['plan', 'all'], [[refA, 'x']]), allOf('7', [], [[refA, 'x']]), allOf('7', ['plan'], []), allOf('7', ['step'], [[refA, 'x']]), allOf('7', ['plan'], [[refA, 'x'], [refA, 'y']]),
+    allOf('7', 'plan', [[refA, 'x']]), allOf('7', [['plan']], [[refA, 'x']]), { ...allOf('7', ['plan'], [[refA, 'x']]), shown: undefined }, { ...allOf('7', ['plan'], [[refA, 'x']]), seal: 'short' },
+    { ...allOf('7', ['plan'], [[refA, 'x']]), shown: { kinds: ['plan'], items: [{ ref: [refA], kind: 'plan', title: 'x', does: 'y' }] } }
+  ];
+  assert.deepEqual(read(bad), []);
+  const huge = read([allOf('7', ['plan'], [[refA, 't'.repeat(5000)]], { shown: { kinds: ['plan'], items: [{ ref: refA, kind: 'plan', title: 't'.repeat(5000), does: 'd'.repeat(5000), brief: 'never kept' }], left: Array.from({ length: 50 }, () => ({ kind: 'plan', title: 'l'.repeat(900), why: 'w'.repeat(900) })) } })]);
+  assert.ok(huge[0].shown.items[0].title.length <= 200 && huge[0].shown.items[0].does.length <= 8000 && huge[0].shown.left.length <= 20 && huge[0].shown.left.every(item => item.title.length <= 200 && item.why.length <= 300));
+  assert.ok(!JSON.stringify(huge).includes('never kept'));
+  assert.deepEqual(read([offerOf('1', 'plan'), { ...allOf('7', ['plan'], [['x', 'x']]) }]).map(offer => offer.kind), ['plan'], 'a bad offer leaves the others');
+});
+
+test('a stage draft in an approve-all item is kept whole, with its line breaks, up to the 8,000 characters of a single stage offer', () => {
+  const now = Date.parse('2026-12-16T08:00:00Z');
+  const draft = `# Design\n${'A line of the draft.\n'.repeat(190)}The very last words.`;
+  assert.ok(draft.length > 3900 && draft.length < 4100);
+  const [offer] = readPayload({ ...picture(now, projectA), offers: [allOf('7', ['stage'], [['stage:dddddddd', 'Design']], { shown: { kinds: ['stage'], left: [], items: [{ ref: 'stage:dddddddd', kind: 'stage', title: 'Design', does: draft }] } })] }, now).offers;
+  assert.equal(offer.shown.items[0].does, draft);
+  const long = readPayload({ ...picture(now, projectA), offers: [allOf('7', ['stage'], [], { shown: { kinds: ['stage'], left: [], items: [{ ref: 'stage:dddddddd', kind: 'stage', title: 'Design', does: 'x'.repeat(9000) }] } })] }, now).offers[0];
+  assert.equal(long.shown.items[0].does.length, 8000);
+});
+
+test('the offer of approve-all, first among 31 single offers, is among the 30 the site keeps', () => {
+  const now = Date.parse('2026-12-16T08:00:00Z');
+  const singles = Array.from({ length: 31 }, (_, index) => offerOf('1', 'plan', { id: index.toString(16).padStart(16, 'a'), seal: index.toString(16).padStart(64, 'a') }));
+  const kept = readPayload({ ...picture(now, projectA), offers: [allOf('7', ['plan'], [[refA, 'Plan A']]), ...singles] }, now).offers;
+  assert.equal(kept.length, 30);
+  assert.equal(kept[0].kind, 'all');
+});
+
+test('approve-all is one decision: a right for every kind of the list, the password for a strong kind, and refs that are on the list', async t => {
+  const { clock, admin, addUser, addMachine } = await withAdmin(t);
+  const linh = await addUser('linh', 'Member'), khoa = await addUser('khoa', 'Member'), lead = await addUser('lan', 'Lead'), guest = await addUser('guest', 'Viewer');
+  const pc = await addMachine('linh'), other = await addMachine('khoa');
+  assert.equal((await other.send('/api/ingest', picture(clock.now, projectA))).status, 200, 'khoa sees the project through their own machine');
+  const soft = allOf('7', ['plan', 'step'], [[refA, 'Plan A'], [refB, 'Step B']]), strong = allOf('8', ['plan', 'merge'], [[refA, 'Plan A'], [refC, 'Merge C']]);
+  const single = offerOf('1', 'plan');
+  const send = (offers, extra = {}) => pc.send('/api/ingest', picture(clock.now, projectA, { offers, ...extra }));
+  assert.equal((await send([single, soft, strong])).status, 200);
+  const ids = async page => ((await page('/api/state')).data.offers ?? []).map(item => item.id[0]);
+  assert.deepEqual(await ids(linh), ['1', '7', '8'], 'the owner presses every kind');
+  assert.deepEqual(await ids(lead), ['1', '7'], 'a lead sees a batch of plan, step and stage only');
+  assert.deepEqual(await ids(admin), ['1', '7']);
+  assert.deepEqual(await ids(khoa), []);
+  assert.deepEqual(await ids(guest), []);
+  const seen = (await linh('/api/state')).data.offers.find(item => item.id === soft.id);
+  assert.deepEqual([seen.kind, seen.shown.items.map(item => item.ref), seen.shown.left.length, seen.key], ['all', [refA, refB], 1, soft.id]);
+
+  const decide = (page, offer, body = {}) => page('/api/decide', { offer: offer.id, seal: offer.seal, ...body });
+  // The right: a guest, another member, and a lead for a batch with a merge.
+  assert.equal((await decide(guest, soft, { refs: [refA] })).status, 403);
+  assert.equal((await decide(khoa, soft, { refs: [refA] })).status, 403);
+  assert.equal((await decide(lead, strong, { refs: [refA] })).status, 403, 'one merge in the list keeps the batch with the owner');
+  assert.equal((await decide(admin, strong, { refs: [refA] })).status, 403);
+  assert.equal((await decide(linh, { ...soft, seal: 'f'.repeat(64) }, { refs: [refA] })).status, 409, 'a seal that is not the machine\'s');
+  // The refs: 1 to 20, of the form, each on the list.
+  const refused = async refs => (await decide(linh, soft, refs === undefined ? {} : { refs })).status;
+  for (const refs of [undefined, [], 'plan:aaaaaaaa', { 0: refA }, [refA, 7], [[refA]], ['plan:zzzzzzzz'], ['plan:aaaaaaaa '], [refC], ['step:bbbbbbbb'], Array.from({ length: 21 }, () => refA)]) {
+    assert.equal(await refused(refs), 400, JSON.stringify(refs));
+  }
+  assert.deepEqual((await linh('/api/state')).data.decisions, [], 'a refused request leaves no decision');
+
+  // A list without a strong kind needs no password; a lead says yes to it, and the decision keeps its refs.
+  clock.now += 11 * 60_000;
+  await send([single, soft, strong]);
+  const yes = await decide(lead, soft, { refs: [refB, refA, refA] });
+  assert.equal(yes.status, 200, 'no password for plan and step');
+  assert.equal((await decide(linh, soft, { refs: [refA] })).status, 409, 'one decision per offer');
+  const asked = (await pc.send(`/api/machine/decisions?project=${projectA}`)).data.decisions;
+  assert.deepEqual(asked, [{ id: yes.data.decision.id, offer: soft.id, kind: 'all', seal: soft.seal, unchecked: false, by: 'LAN', user: 'lan', age: 0, refs: [refB, refA] }]);
+
+  // A list with a merge asks for the password after ten minutes, like a merge does.
+  const noPassword = await decide(linh, strong, { refs: [refA, refC] });
+  assert.equal(noPassword.status, 401);
+  assert.equal(noPassword.data.again, true);
+  assert.equal((await decide(linh, strong, { refs: [refA, refC], password: 'not the password' })).status, 401);
+  assert.equal((await decide(linh, strong, { refs: [refB], password })).status, 400, 'a ref that is not on this list, with the right password');
+  const merged = await decide(linh, strong, { refs: [refA, refC], password });
+  assert.equal(merged.status, 200);
+  assert.equal((await decide(linh, strong, { refs: [refA], password })).status, 409);
+
+  // The record keeps the refs of an all decision, and the answer of the machine.
+  assert.equal((await send([single], { decided: [{ id: merged.data.decision.id, ok: true, message: '2 approved.' }] })).status, 200);
+  const record = (await linh('/api/state')).data.decisions;
+  assert.deepEqual(record.map(item => [item.kind, item.state, item.refs, item.result?.message, item.key]), [['all', 'done', [refA, refC], '2 approved.', strong.id], ['all', 'taken', [refB, refA], undefined, soft.id]]);
+
+  // A single offer ignores refs and batch fields: the decision has none.
+  const one = await decide(linh, single, { refs: ['nonsense', 7], batch: true, items: [refA] });
+  assert.equal(one.status, 200);
+  const next = (await pc.send(`/api/machine/decisions?project=${projectA}`)).data.decisions.find(item => item.id === one.data.decision.id);
+  assert.deepEqual(Object.keys(next).sort(), ['age', 'by', 'id', 'kind', 'offer', 'seal', 'unchecked', 'user']);
+  assert.equal((await linh('/api/state')).data.decisions.find(item => item.id === one.data.decision.id).refs, undefined);
+});
+
 test('a decision waits ten minutes; the record of decisions is kept with the audit and survives a restart', async t => {
   const site = await withAdmin(t), { clock, addUser, addMachine } = site;
   const linh = await addUser('linh', 'Member'), pc = await addMachine('linh');

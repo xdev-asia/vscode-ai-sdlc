@@ -6,9 +6,11 @@
 
 - **The Squad board has an Approve all (N) button.** It shows in the header only while something waits that approve-all can approve (plans, stages and step starts by default; `xdevAi.squad.approveAllKinds` names the kinds, and `[]` turns it off). A click shows one VS Code dialog with the whole list, as the MCP tool does, and Cancel changes nothing and writes one `approve_all` entry with ok false; after a yes each item goes through the code its own button uses, with the same rules as `xdev_squad_approve_all` (an item that changed since the list, a Release stage and a push are not approved), and the board's status line gives the summary. The page sends only the click, no refs or seals, so what is approved is the list the dialog showed. The audit log has the same `approve_all` and `approve_all_<kind>` entries as the MCP tool, with surface `vscode`.
 
+- **The operations web has "Duyệt tất cả (N)".** It shows in **Chờ bạn duyệt** for the kinds that are in both `xdevAi.squad.approveAllKinds` and the kinds agreed to on that computer (`xdevAi.observe.approvalKinds`). It opens the list the computer made (each item and what it would do, and what the list leaves out and why), and one confirm sends one decision for the whole list. The computer checks every item again through the same rules as the board and the MCP tool, and the answer shows in the decision record. A merge, push or deploy right and the password rule apply per member kind: a Lead or an Admin may say yes to a list of plans, steps and stages, and a list with a merge needs the machine's owner and a recent password.
+
 ### Changed
 
-- **`xdevAi.squad.approveAllKinds` also sets the kinds of the Squad board's Approve all button.** The operations web does not use it yet.
+- **`xdevAi.squad.approveAllKinds` also sets the kinds of the Squad board's Approve all button and of the operations web's "Duyệt tất cả (N)"** (together with the kinds the computer agreed to).
 
 - **A confirmation that waits for `xdev_confirm` (a merge, a stage approval) is closed when an approve-all batch already approved the same thing.** Its notice in VS Code closes, one `confirm_superseded` entry is written to the audit log, and `xdev_confirm` answers `done: false` with the reason that it was approved in an approve-all batch, so answering it later does nothing twice. A batch item that was changed, refused, failed or skipped closes nothing.
 
