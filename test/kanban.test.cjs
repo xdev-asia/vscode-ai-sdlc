@@ -261,3 +261,43 @@ test('the card of a run that went ahead unchecked says whether it was merged or 
   assert.equal($$('[data-id="step:push:0"] .badge')[1].textContent, 'pushed unchecked');
   assert.equal($$('[data-id="step:both:0"] .badge')[1].textContent, 'merged and pushed unchecked');
 });
+
+test('the Approve all button is in the header, hidden until the board says something waits, and sends only its type', () => {
+  const { post, sent, $ } = mount();
+  const button = $('#approve-all');
+  assert.equal(button.tagName, 'BUTTON');
+  assert.equal(button.type, 'button');
+  assert.equal(button.textContent, 'Approve all');
+  assert.equal(button.hidden, true);
+  assert.ok($('.top').contains(button), 'the button is in the header');
+
+  const empty = kanbanBoard({ busyRuns: [], runs: [] });
+  post({ type: 'board', board: empty });
+  assert.equal(button.hidden, true, 'a board with no approveAll stays hidden');
+  post({ type: 'board', board: { ...empty, approveAll: { count: 0 } } });
+  assert.equal(button.hidden, true, 'a count of 0 hides it');
+  post({ type: 'board', board: { ...empty, approveAll: { count: 3 } } });
+  assert.equal(button.hidden, false);
+  assert.equal(button.textContent, 'Approve all (3)');
+  post({ type: 'board', board: { ...empty, approveAll: { count: 1 } } });
+  assert.equal(button.textContent, 'Approve all (1)');
+
+  button.click();
+  assert.deepEqual(sent.at(-1), { type: 'approveAll' }, 'the page sends no refs and no seals');
+  assert.equal(button.disabled, true, 'disabled from the click until the reply');
+  button.click();
+  assert.equal(sent.filter(message => message.type === 'approveAll').length, 1, 'a second click opens no second dialog');
+  post({ type: 'moved', text: 'Approved 1 plan.' });
+  assert.equal($('#status').textContent, 'Approved 1 plan.');
+  assert.equal(button.disabled, false, 'the reply enables it');
+  button.click();
+  assert.equal(button.disabled, true);
+  post({ type: 'board', board: { ...empty, approveAll: { count: 1 } } });
+  assert.equal(button.disabled, false, 'the next board enables it');
+  button.click();
+  post({ type: 'moved', error: 'No.' });
+  assert.equal(button.disabled, false, 'an error reply enables it too');
+
+  post({ type: 'board', board: empty });
+  assert.equal(button.hidden, true, 'a board without approveAll hides it again');
+});

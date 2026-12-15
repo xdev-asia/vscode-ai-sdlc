@@ -65,7 +65,7 @@ const { join, sep } = require('node:path');
  * as the workflow of the window, `pick` is what the folder dialog answers, and `profiles` are the terminal accounts. Any
  * other field goes on the run's worktree.
  */
-function squadWithRun(t, answer = () => undefined, settings = {}, { workflow, pick, profiles = [], ...treeFields } = {}) {
+function squadWithRun(t, answer = () => undefined, settings = {}, { workflow, plan, pick, profiles = [], ...treeFields } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'xdev-squad-view-'));
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   const origin = join(root, 'origin.git');
@@ -91,7 +91,7 @@ function squadWithRun(t, answer = () => undefined, settings = {}, { workflow, pi
     id: 'r1', request: 'Add a file', prompt: 'Add a file', time: 1, finished: 2, status: 'done', costUsd: 0, sessions: [],
     steps: [{ role: 'Implement', brief: 'Add NEW.md', profile: 'alex', kind: 'claude', accountId: 'claude:1', revision: 'r', status: 'done', tests: '', ended: 2 }],
     trees: [{ target: '.', repo, path: repo, branch: 'xdev/squad/1', base, source: 'main', commit, files: 1, stat: ' NEW.md | 1 +', ...treeFields }]
-  }], ...(workflow ? { workflow } : {}) } };
+  }], ...(workflow ? { workflow } : {}), ...(plan ? { plan } : {}) } };
   const disposable = { dispose() {} };
   const dialogs = [];
   const errors = [];
@@ -102,7 +102,7 @@ function squadWithRun(t, answer = () => undefined, settings = {}, { workflow, pi
     window: {
       registerWebviewViewProvider(_id, view) { api.provider = view; return disposable; },
       onDidChangeWindowState: () => disposable,
-      async showWarningMessage(title, options, ...labels) { dialogs.push({ title, detail: options?.detail, labels }); return answer({ title, labels }); },
+      async showWarningMessage(title, options, ...labels) { dialogs.push({ title, detail: options?.detail, modal: options?.modal, labels }); return answer({ title, labels }); },
       async showInformationMessage(text) { infos.push(text); }, async showErrorMessage(text) { errors.push(text); },
       async showOpenDialog(options) { dialogs.push({ title: options.title, open: options }); return pick; }
     },
@@ -111,7 +111,8 @@ function squadWithRun(t, answer = () => undefined, settings = {}, { workflow, pi
       getConfiguration() { return { get: (key, fallback) => key in settings ? settings[key] : fallback, inspect: () => undefined }; }
     },
     lm: { registerTool: () => disposable },
-    Uri: { joinPath: (...parts) => ({ path: parts.join('/') }) }
+    Uri: { joinPath: (...parts) => ({ path: parts.join('/') }) },
+    ViewColumn: { Active: 1, Beside: 2 }
   };
   const originalLoad = Module._load;
   t.mock.method(Module, '_load', function (name, ...args) {
@@ -567,4 +568,167 @@ test('Clean up leaves out a run whose service cannot be stopped and says why, cl
   assert.equal(existsSync(other), false, 'the folder after the refused run was removed');
   assert.equal(view.storage, undefined, 'the report is measured again');
   assert.ok(chat.run('r1'));
+});
+
+/* ---------- Approve all on the Squad Board ---------- */
+
+/** Opens the Squad Board of `harness` with a panel that records what the extension posts, and returns what the page's button sends. */
+function openBoard(t, harness) {
+  const posted = [];
+  const disposable = { dispose() {} };
+  const panel = {
+    visible: true, reveal() {}, dispose() {}, onDidDispose: () => disposable,
+    webview: { cspSource: 'test', asWebviewUri: uri => uri, html: '', postMessage: async message => { posted.push(message); return true; }, onDidReceiveMessage(handler) { panel.receive = handler; return disposable; } }
+  };
+  harness.api.window.createWebviewPanel = () => panel;
+  harness.view.openBoard();
+  t.after(() => { clearInterval(harness.view.watchTimer); });
+  const last = type => posted.findLast(message => message.type === type);
+  /** What the page does: posts `message`, and waits for the answer `moved` that follows. */
+  const click = async (message = { type: 'approveAll' }) => {
+    const before = posted.filter(item => item.type === 'moved').length;
+    panel.receive(message);
+    await settle(() => posted.filter(item => item.type === 'moved').length > before, 'the board to answer');
+    return last('moved');
+  };
+  return { posted, last, click };
+}
+
+test('the board says how many items Approve all covers, and none when the setting is off', { timeout: 60_000 }, async t => {
+  const workflow = { id: 'wf-1', brief: 'Add a file', version: 2, time: 1, approved: [], draft: 'REQ-1: NEW.md exists' };
+  const settings = {};
+  const harness = squadWithRun(t, ({ labels }) => labels[0], settings, { workflow });
+  const { last } = openBoard(t, harness);
+  harness.view.postBoard();
+  assert.deepEqual(last('board').board.approveAll, { count: 1 });
+  settings.approveAllKinds = ['plan'];
+  harness.view.postBoard();
+  assert.deepEqual(last('board').board.approveAll, { count: 0 }, 'a stage is not in the kinds of the setting');
+  settings.approveAllKinds = [];
+  harness.view.postBoard();
+  assert.deepEqual(last('board').board.approveAll, { count: 0 }, 'off');
+});
+
+test('the board button shows one dialog with the whole list and, after a yes, approves what the dialog showed and tells the squad', { timeout: 60_000 }, async t => {
+  const workflow = { id: 'wf-1', brief: 'Add a file', version: 2, time: 1, approved: [], draft: 'REQ-1: NEW.md exists' };
+  const harness = squadWithRun(t, ({ labels }) => labels[0], {}, { workflow });
+  const { chat, audit, dialogs, repo } = harness;
+  // git names the person in the first folder of the workspace: here the repository, whose user.name is Test.
+  chat.host.folder = () => repo;
+  const core = require('../dist/squad-approve-all.js');
+  const batch = t.mock.method(core, 'approveBatch');
+  const applied = [];
+  chat.onBatchApplied(results => applied.push(results));
+  const { click } = openBoard(t, harness);
+
+  // The page sends refs and seals too: they are ignored. What is approved is what the extension listed.
+  const reply = await click({ type: 'approveAll', refs: ['stage:00000000'], seals: ['forged'] });
+  assert.equal(dialogs.length, 1, 'one dialog');
+  assert.equal(dialogs[0].title, 'Approve all (1)?');
+  assert.equal(dialogs[0].modal, true);
+  assert.deepEqual(dialogs[0].labels, ['Approve all (1)']);
+  const [, id, refs, origin, , expect] = batch.mock.calls[0].arguments;
+  assert.equal(batch.mock.callCount(), 1);
+  assert.match(dialogs[0].detail, new RegExp(`^Approve all\\? Snapshot ${id}, valid for 10 minutes\\.\\n1\\. stage:[0-9a-f]{8}  Approve the Requirements stage`));
+  assert.match(dialogs[0].detail, /\nTo approve all: count 1, kinds stage\.$/);
+  assert.equal(refs.length, 1);
+  assert.ok(dialogs[0].detail.includes(refs[0]), 'the refs are those of the list in the dialog');
+  assert.notEqual(refs[0], 'stage:00000000');
+  assert.deepEqual(origin, { from: 'vscode', via: 'approve-all' });
+  assert.deepEqual(expect, { count: 1, kinds: ['stage'] });
+
+  assert.equal(reply.error, undefined);
+  assert.match(reply.text, /^Approved 1 stage\./);
+  assert.deepEqual(chat.snapshot().workflow.log.map(record => [record.stage, record.from, record.via]), [['Requirements', 'vscode', 'approve-all']]);
+  assert.deepEqual(audit.map(entry => [entry.source, entry.action, entry.ok]), [['user', 'approve_all', true], ['user', 'approve_all_stage', true]]);
+  assert.equal(audit[0].details.surface, 'vscode');
+  assert.equal(applied.length, 1, 'the squad hears of the batch once');
+  assert.deepEqual(applied[0].map(item => [item.kind, item.state, item.workflowId]), [['stage', 'done', 'wf-1']]);
+});
+
+test('Cancel in the board dialog calls no squad method and writes one approve_all entry with ok false', { timeout: 60_000 }, async t => {
+  const workflow = { id: 'wf-1', brief: 'Add a file', version: 2, time: 1, approved: [], draft: 'REQ-1: NEW.md exists' };
+  const harness = squadWithRun(t, () => undefined, {}, { workflow });
+  const { chat, audit, dialogs } = harness;
+  const core = require('../dist/squad-approve-all.js');
+  const batch = t.mock.method(core, 'approveBatch');
+  const calls = ['approve', 'runStep', 'approveStage', 'batchApplied'].map(name => t.mock.method(chat, name));
+  const { click } = openBoard(t, harness);
+  const reply = await click();
+  assert.equal(dialogs.length, 1);
+  assert.equal(batch.mock.callCount(), 1, 'the core refuses the no, so that the refusal is on record');
+  assert.deepEqual(calls.map(call => call.mock.callCount()), [0, 0, 0, 0]);
+  assert.deepEqual(audit.map(entry => [entry.source, entry.action, entry.ok]), [['user', 'approve_all', false]]);
+  assert.deepEqual({ ...audit[0].details, snapshot: undefined }, { snapshot: undefined, surface: 'vscode', count: 1, kinds: ['stage'] });
+  assert.match(audit[0].details.snapshot, /^[0-9a-f]{8}$/);
+  assert.match(audit[0].error, /Declined/);
+  assert.equal(chat.snapshot().workflow.approved.length, 0, 'the stage still waits');
+  assert.equal(reply.error, undefined);
+  assert.equal(reply.text, 'Not approved. Nothing was done.');
+});
+
+test('the board button says so when nothing waits, and names the setting when Approve all is off; neither shows a dialog', { timeout: 60_000 }, async t => {
+  const settings = {};
+  // No workflow and a finished run: nothing waits for a yes.
+  const harness = squadWithRun(t, ({ labels }) => labels[0], settings);
+  const { audit, dialogs } = harness;
+  const { click } = openBoard(t, harness);
+  assert.equal((await click()).text, 'Nothing waits for approval.');
+  settings.approveAllKinds = [];
+  const off = await click();
+  assert.match(off.text, /Approve all is off: xdevAi\.squad\.approveAllKinds/);
+  assert.equal(off.error, undefined);
+  assert.deepEqual(dialogs, []);
+  assert.deepEqual(audit, []);
+});
+
+const job = { role: 'Implement', brief: 'Add NEW.md', profile: 'alex', kind: 'claude', accountId: 'claude:1', revision: 'r' };
+
+test('a board batch where the plan is refused skips the stage of its workflow and says so', { timeout: 60_000 }, async t => {
+  const workflow = { id: 'wf-1', brief: 'Add a file', version: 2, time: 1, approved: [], draft: 'REQ-1: NEW.md exists', planId: 'p1' };
+  const harness = squadWithRun(t, ({ labels }) => labels[0], {}, { workflow, plan: { id: 'p1', prompt: 'Add a file', jobs: [job] } });
+  const { chat, audit, dialogs, repo } = harness;
+  chat.host.folder = () => repo;
+  const approve = t.mock.method(chat, 'approve', async () => { throw new Error('Choose a repository first.'); });
+  const stage = t.mock.method(chat, 'approveStage');
+  const { click } = openBoard(t, harness);
+  const reply = await click();
+  assert.match(dialogs[0].detail, /\n1\. plan:[0-9a-f]{8} {2}[^\n]*\n2\. stage:[0-9a-f]{8} {2}/);
+  assert.equal(approve.mock.callCount(), 1);
+  assert.equal(stage.mock.callCount(), 0, 'the stage is not approved after its plan was not');
+  assert.equal(reply.error, undefined);
+  assert.equal(reply.text, 'Nothing was approved. 1 refused: “Choose a repository first.”, 1 skipped.');
+  assert.deepEqual(audit.map(entry => [entry.action, entry.ok, entry.details.state]), [['approve_all', true, undefined], ['approve_all_plan', false, 'refused'], ['approve_all_stage', false, 'skipped']]);
+});
+
+test('a board batch where the draft changed while the dialog was open approves nothing of it and says it changed', { timeout: 60_000 }, async t => {
+  const workflow = { id: 'wf-1', brief: 'Add a file', version: 2, time: 1, approved: [], draft: 'REQ-1: NEW.md exists' };
+  const harness = squadWithRun(t, ({ labels }) => {
+    // The draft is rewritten while the dialog is open.
+    const source = harness.chat.pendingSource.bind(harness.chat);
+    harness.chat.pendingSource = () => ({ ...source(), workflow: { ...workflow, draft: 'REQ-1: something else' } });
+    return labels[0];
+  }, {}, { workflow });
+  const { chat, audit, repo } = harness;
+  chat.host.folder = () => repo;
+  const stage = t.mock.method(chat, 'approveStage');
+  const { click } = openBoard(t, harness);
+  const reply = await click();
+  assert.equal(stage.mock.callCount(), 0);
+  assert.equal(reply.text, 'Nothing was approved. 1 changed.');
+  assert.deepEqual(audit.map(entry => [entry.action, entry.ok, entry.details.state]), [['approve_all', true, undefined], ['approve_all_stage', false, 'changed']]);
+});
+
+test('the board answers with a fallback text that fits the message when something that is not an Error is thrown', { timeout: 60_000 }, async t => {
+  squadWithRun(t);
+  const { receiveBoardMessage } = require('../dist/squad-messages.js');
+  const posted = [];
+  const panel = { webview: { postMessage: async message => { posted.push(message); return true; } } };
+  const view = { postBoard() {}, async approveAll() { throw 'no'; }, async moveCard() { throw 'no'; }, async requestFromTeamCard() { throw 'no'; } };
+  for (const [message, text] of [
+    [{ type: 'approveAll' }, 'Could not approve all.'], [{ type: 'move', id: 'x', to: 'done' }, 'Could not move the task.'], [{ type: 'teamRequest', id: 'x' }, 'The board could not do that.']
+  ]) {
+    await receiveBoardMessage(view, panel, message);
+    assert.equal(posted.at(-1).error, text, message.type);
+  }
 });

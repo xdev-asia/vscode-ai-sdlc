@@ -33,6 +33,7 @@ import { detectCommands, gitHost, parseSetupValue, presetChanges, setupField, se
 import { gitIn, TeamBranch } from './team-git';
 import { TeamSync, type TeammateApprovals } from './team-sync';
 import { findCard, kanbanBoard, kanbanMove, kanbanPage, remainingSteps, type KanbanColumn } from './kanban';
+import { approveAllKinds, approveBatch, batchText, pendingApprovals, type BatchKind } from './squad-approve-all';
 import { buildIndex, CodegraphIndexes, CodegraphPauses, hasCodegraph, indexFolders, indexState, refreshIndex, workspaceRepositories } from './squad-codegraph';
 import { knowledgeLine } from './knowledge-command';
 import { sessionIdPattern } from './squad-codex';
@@ -1356,9 +1357,59 @@ class SquadView implements vscode.WebviewViewProvider, vscode.Disposable {
     const snapshot = this.teamChat.snapshot();
     void this.board.webview.postMessage({
       type: 'board',
-      board: kanbanBoard({ runs: snapshot.runs, plan: snapshot.plan, busyRuns: snapshot.busyRuns, workflow: snapshot.workflow }),
+      board: { ...kanbanBoard({ runs: snapshot.runs, plan: snapshot.plan, busyRuns: snapshot.busyRuns, workflow: snapshot.workflow }), approveAll: { count: this.approveAllCount() } },
       team: this.team?.view()
     });
+  }
+
+  /** The kinds xdevAi.squad.approveAllKinds allows now. */
+  private kindsOn(): BatchKind[] {
+    return approveAllKinds(vscode.workspace.getConfiguration('xdevAi.squad').get<unknown>('approveAllKinds'));
+  }
+
+  /** How many items the Approve all button would list: 0 when the setting is off, or when the list cannot be made. */
+  private approveAllCount(): number {
+    try {
+      return pendingApprovals(this.teamChat.pendingSource(), this.kindsOn()).items.length;
+    } catch {
+      return 0;
+    }
+  }
+
+  /**
+   * The Approve all button of the board: lists what waits (the rules of the MCP tool), asks once in a VS Code dialog with
+   * the whole list, and after the yes approves that snapshot, each item through the code its own button uses. The page sends
+   * no refs and no seals; what is approved is what the dialog showed. Returns the summary for the board's status line.
+   */
+  async approveAll(): Promise<string> {
+    if (!this.kindsOn().length) return 'Approve all is off: xdevAi.squad.approveAllKinds names no kind. Turn a kind on in that setting.';
+    const list = pendingApprovals(this.teamChat.pendingSource(), this.kindsOn());
+    if (!list.items.length) return 'Nothing waits for approval.';
+    const store = this.teamChat.approveSnapshots;
+    // The snapshot is put first so that the text carries its id: the dialog shows what the call will be held to.
+    const snapshot = store.put(list);
+    const label = `Approve all (${list.items.length})`;
+    const detail = batchText(list);
+    let declined = false;
+    const result = await approveBatch({
+      squad: this.teamChat, store, read: () => this.teamChat.pendingSource(),
+      // Read at the apply, so a kind taken out of the setting meanwhile is not approved.
+      kinds: () => this.kindsOn(),
+      // The dialog is the yes. A no (Cancel or closing it) is refused by the core: one approve_all entry with ok false, nothing carried out.
+      confirm: async () => {
+        const answer = await vscode.window.showWarningMessage(`${label}?`, { modal: true, detail }, label);
+        declined = answer !== label;
+        return !declined;
+      },
+      audit: { record: (...entry) => this.audit?.record(...entry) }
+    }, snapshot, list.snapshot.items.map(item => item.ref), { from: 'vscode', via: 'approve-all' }, undefined, {
+      count: list.items.length, kinds: [...new Set(list.items.map(item => item.kind))]
+    });
+    if (declined) return 'Not approved. Nothing was done.';
+    if (result.refused !== undefined) throw new Error(result.refused);
+    // A confirmation that waits for the yes of something the batch approved is closed, so that answering it later does nothing twice.
+    this.teamChat.batchApplied(result.results);
+    return result.text;
   }
 
   private poolTermsAsking = false;

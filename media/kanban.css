@@ -47,6 +47,9 @@ h2 { font-size: 13px; font-weight: 600; display: flex; justify-content: space-be
 .moves { display: flex; flex-wrap: wrap; gap: 4px 8px; }
 button.link { background: none; border: 0; padding: 0; color: var(--vscode-textLink-foreground); cursor: pointer; font: inherit; font-size: 12px; text-align: left; }
 button.link:hover { text-decoration: underline; }
+button.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); border: 0; border-radius: 2px; padding: 4px 12px; cursor: pointer; font: inherit; font-size: 12px; }
+button.primary:hover { background: var(--vscode-button-hoverBackground); }
+button.primary:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
 
 .team { margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--border); }
 .team-head h1 { font-size: 15px; }

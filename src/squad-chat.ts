@@ -8,7 +8,7 @@ import { roles, SquadStore, type Role } from './squad';
 import { SquadCustomizations, type Skill } from './squad-customizations';
 import { taskSkillRule, taskSkills } from './default-skills';
 import type { SquadArtifacts } from './squad-artifacts';
-import { ApproveSnapshots, offerSourceOf, type PendingSource } from './squad-approve-all';
+import { ApproveSnapshots, offerSourceOf, type ItemResult, type PendingSource } from './squad-approve-all';
 import type { DeployProgress } from './deploy-link';
 import { repoName, shownCheck, type RunCheck } from './run-check';
 import { memoryCharsOf, prunedLine, refusedLine, SquadMemory, type MemoryQuery, type SquadMemoryOptions } from './squad-memory';
@@ -617,6 +617,29 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
   /** What approve-all lists from: the offers' source (as the operations web builds it, without push and deploy targets) and the run slots. @internal */
   pendingSource(): PendingSource {
     return { ...offerSourceOf(this), maxParallel: this.options().maxParallel, working: this.runsWorking() };
+  }
+
+  /**
+   * Who hears of the results of an approve-all batch, from any surface (the MCP tool, the board button). Used by the MCP
+   * server to close a confirmation that waits for the yes of something the batch approved. @internal
+   */
+  private readonly batchListeners = new Set<(results: readonly ItemResult[]) => void>();
+
+  /** Calls `listener` after every approve-all batch with its results; returns the function that stops it. @internal */
+  onBatchApplied(listener: (results: readonly ItemResult[]) => void): () => void {
+    this.batchListeners.add(listener);
+    return () => { this.batchListeners.delete(listener); };
+  }
+
+  /** Tells the listeners what a batch did. A listener that throws does not stop the others or the batch's answer. @internal */
+  batchApplied(results: readonly ItemResult[]): void {
+    for (const listener of [...this.batchListeners]) {
+      try {
+        listener(results);
+      } catch {
+        // The batch is done; a listener's trouble is its own.
+      }
+    }
   }
 
   /** A step of this run may start: the run is idle and fewer runs than the limit are working. @internal */

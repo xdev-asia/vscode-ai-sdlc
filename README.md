@@ -149,6 +149,8 @@ Run **xDev AI: Open Squad Board**, or click the board button on the Squad view. 
 
 Columns that a task cannot move to are not drop targets, and the board says why. Stopping, skipping, and finishing ask first. **Open in Squad** shows the run in **Chat → Worker runs**.
 
+When plans, stages, or steps wait for your yes, the header shows **Approve all (N)**: one VS Code dialog lists everything it would approve, and after your yes each item goes through the code its own button uses, with the same rules and the same kinds (`xdevAi.squad.approveAllKinds`) as the MCP tool `xdev_squad_approve_all`; the page sends nothing but the click.
+
 **Watch a task.** Click a task (or focus it and press Enter) to open its live view beside the board. While the step works, the view lists each file its worker reads or edits and each command it runs, as it happens, with the time the step has worked. When the step has ended, the view shows what the worker did in its last session and the step's result. **Close** or Escape closes it. A worker runs without a terminal, so the view is a log of its actions (the last 300), not a terminal. A step that works in another VS Code window shows no live log here.
 
 ### Set up a project from the Squad view
