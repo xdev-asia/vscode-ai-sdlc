@@ -13,6 +13,8 @@ import {
 } from './mcp-control';
 import { accountManageTools, accountReadTools } from './mcp-accounts';
 import { checkSettingValue, lockedSetting, settingTarget, type SettingSchema } from './mcp-settings';
+import { memoryFolderKey } from './memory-folder';
+import { saveMemoryFolder } from './squad-settings';
 import {
   accountControlLevels, confirmModes, confirmTool, mcpContext, squadControlLevels, type AccountHost, type ApiProfileRequest, type ConfirmationRequest
 } from './mcp-shared';
@@ -237,8 +239,13 @@ export function registerXdevMcp(
     setting(key, value) {
       const checked = checkSettingValue(settingSchemas, key, value);
       const config = vscode.workspace.getConfiguration();
-      const target = settingTarget(settingSchemas[key], Boolean(vscode.workspace.workspaceFolders?.length)) === 'workspace'
-        ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+      const folderOpen = Boolean(vscode.workspace.workspaceFolders?.length);
+      const target = settingTarget(settingSchemas[key], folderOpen, key) === 'workspace' ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+      // Saved to the project only: in the user's settings the value would be ignored. checkSettingValue refused a bad path (D2).
+      if (key === memoryFolderKey) {
+        if (!folderOpen) throw new Error('Open a folder first: this setting is saved to the project, never to the user\'s settings.');
+        return { from: config.get(key), apply: () => saveMemoryFolder(checked) };
+      }
       return { from: config.get(key), apply: async () => { await config.update(key, checked, target); } };
     },
     openTerminals: terminals?.openTerminals,

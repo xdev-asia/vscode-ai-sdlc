@@ -222,13 +222,14 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     if (command === 'import-settings') {
       const file = argv[1];
       if (!file || file.startsWith('--')) { io.err(`import-settings needs the VS Code settings.json to copy from.\n${usage}`); return 2; }
-      const { copied, declined, invalid } =await importSettings(file, new DaemonSettings({ dataFolder: data }), async (key, value) => {
+      const { copied, declined, invalid, refused } = await importSettings(file, new DaemonSettings({ dataFolder: data }), async (key, value) => {
         if (!io.confirm) return false;
         return io.confirm(`${key} = ${JSON.stringify(value)}\nThis setting names a program to run or decides what MCP clients may do. Copy it? [y/N] `);
       });
       io.out(`Copied ${copied.length} setting(s) into ${join(data, userSettingsFile)}.\n`);
       if (declined.length) io.out(`Not copied (needs a yes${io.confirm ? '' : ', and nothing here can ask'}): ${declined.join(', ')}\n`);
       if (invalid.length) io.out(`Skipped (the value does not fit the setting): ${invalid.join(', ')}\n`);
+      for (const { key, reason } of refused) io.out(`Not copied: ${key}. ${reason}\n`);
       return 0;
     }
     if (command === 'stop') {

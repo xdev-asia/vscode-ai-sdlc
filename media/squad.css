@@ -467,4 +467,5 @@ button.link:hover { color: var(--vscode-textLink-activeForeground, var(--accent)
 .setup-field textarea { resize: vertical; font-family: var(--vscode-editor-font-family, monospace); }
 .setup-boolean input { justify-self: start; }
 .setup-scope:empty { display: none; }
+.setup-scope:is(.ignored, .refused) { color: var(--vscode-errorForeground); }
 @media (max-width: 420px) { .setup-field { grid-template-columns: 1fr auto; } .setup-field > :is(input, select, textarea) { grid-column: 1 / -1; grid-row: 2; } .setup-field > small.subtle { grid-column: 1 / -1; } }

@@ -103,15 +103,28 @@ export function sameValue(a: unknown, b: unknown): boolean {
 
 export type SettingLevelName = 'user' | 'workspace';
 
-/** Where a setting may be written: a `machine` or `application` setting only at the user level, as VS Code reads it (part 3.7). */
-export function levelAllowed(view: Pick<SettingView, 'scope'>, level: SettingLevelName): boolean {
-  return level === 'user' || (view.scope !== 'machine' && view.scope !== 'application');
+/**
+ * Where a setting may be written: a `machine` or `application` setting only at the user level, as VS Code reads it (part 3.7);
+ * a project-only setting (`xdevAi.memory.folder`) only at the workspace level.
+ */
+export function levelAllowed(view: Pick<SettingView, 'scope' | 'projectOnly'>, level: SettingLevelName): boolean {
+  if (level === 'user') return !view.projectOnly;
+  return view.scope !== 'machine' && view.scope !== 'application';
 }
 
-/** The value in force at a level: the level's own, else (workspace only) the user's, else the default. */
-export function effectiveValue(view: Pick<SettingView, 'user' | 'workspace' | 'default'>, level: SettingLevelName): unknown {
+/**
+ * The value in force at a level: the level's own, else (workspace only) the user's, else the default. A project-only setting
+ * never takes the user's value: it is ignored.
+ */
+export function effectiveValue(view: Pick<SettingView, 'user' | 'workspace' | 'default' | 'projectOnly'>, level: SettingLevelName): unknown {
   if (level === 'workspace' && view.workspace !== undefined) return view.workspace;
-  return view.user !== undefined ? view.user : view.default;
+  return view.user !== undefined && !view.projectOnly ? view.user : view.default;
+}
+
+/** What the page says beside a project-only setting at the user level: it is set in a project, and a user value is ignored. */
+export function projectOnlyText(view: Pick<SettingView, 'user' | 'default'>): string {
+  const ignored = view.user !== undefined && !sameValue(view.user, view.default) ? ` The user value ${displayValue(view.user)} is ignored.` : '';
+  return `Set at the workspace level of a project.${ignored}`;
 }
 
 /** `package.json` writes Markdown in `markdownDescription`; the page shows it as plain text. */

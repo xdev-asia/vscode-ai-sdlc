@@ -6,6 +6,7 @@ import * as vscode from 'vscode';
 import type { Role } from './squad';
 import { approvalSettings, continueLimit, limitActions, poolModes, type SquadOptions } from './squad-chat';
 import { memoryCharsOf } from './squad-memory';
+import { memoryFolderKey, memoryFolderSaveLevel, readMemoryFolderSetting, type MemoryFolderSetting } from './memory-folder';
 import { fixRoundLimit, handoffModes, memorySelectionModes, stablePromptModes, stepCheckModes, templateModes } from './squad-types';
 import { allEnvFiles, envFilesFor, loadEnv } from './squad-env';
 import { readMcpGrants, readProjectMcp, workerMcp, type McpGrant } from './squad-mcp';
@@ -110,6 +111,39 @@ export function takeoverHandoffOption(): Pick<SquadOptions, 'takeoverHandoff'> {
 export function memoryOptions(): Pick<SquadOptions, 'memorySelection' | 'memoryChars'> {
   const mode = squadSetting<string>('memorySelection', 'recent');
   return { memorySelection: memorySelectionModes.find(candidate => candidate === mode) ?? 'recent', memoryChars: memoryCharsOf(squadSetting<unknown>('memoryChars', 3_000)) };
+}
+
+/**
+ * xdevAi.memory.folder for a workspace folder (the project folder when none is given), as the project set it, for
+ * `resolveMemoryFolder` (a value that is not text is returned as it is, so the resolver refuses it); '' when it is off.
+ * Only the workspace folder's and the workspace's values count: a value in the user's settings is ignored, because VS Code cannot
+ * forbid one, and so is any value in an untrusted workspace.
+ * No caller yet besides the tests: the (A) store of spec 2026-12-15 (Rollout part 3) reads the folder through it.
+ */
+export function memoryFolder(folderUri?: vscode.Uri): unknown {
+  return memoryFolderSetting(folderUri).value;
+}
+
+/** What `memoryFolder` decided, with where the value is from and why a value that is set is not used. */
+export function memoryFolderSetting(folderUri?: vscode.Uri): MemoryFolderSetting {
+  const config = vscode.workspace.getConfiguration('xdevAi.memory', folderUri ?? vscode.workspace.workspaceFolders?.[0]?.uri);
+  return readMemoryFolderSetting(config.inspect('folder'), vscode.workspace.isTrusted);
+}
+
+/**
+ * Saves xdevAi.memory.folder (a value already checked) where Squad → Project reads it: the first folder's own settings when its
+ * value is there in a multi-root workspace, else the workspace (`.vscode/settings.json` or the `.code-workspace` file). Never the
+ * user's settings, where it would be ignored.
+ */
+export async function saveMemoryFolder(value: unknown): Promise<void> {
+  const folder = vscode.workspace.workspaceFolders?.[0];
+  if (!folder) throw new Error('Open a folder first: this setting is saved to the project, never to the user\'s settings.');
+  const inspected = vscode.workspace.getConfiguration('xdevAi.memory', folder.uri).inspect('folder');
+  if (memoryFolderSaveLevel(inspected, vscode.workspace.workspaceFile !== undefined) === 'workspaceFolder') {
+    await vscode.workspace.getConfiguration(undefined, folder.uri).update(memoryFolderKey, value, vscode.ConfigurationTarget.WorkspaceFolder);
+  } else {
+    await vscode.workspace.getConfiguration().update(memoryFolderKey, value, vscode.ConfigurationTarget.Workspace);
+  }
 }
 
 /** xdevAi.squad.templates ('off' unless set to 'suggest', a window setting): 'suggest' adds a plan template to Lead's input, so it adds Lead input tokens. */

@@ -12,6 +12,7 @@ import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, stat
 import { dirname, join } from 'node:path';
 import { applyEdits, modify, parse, type ParseError } from 'jsonc-parser';
 import { checkSettingValue, lockedSetting, type SettingSchema } from '../mcp-settings';
+import { memoryFolderKey, memoryFolderUserLevelRefusal } from '../memory-folder';
 
 export const userSettingsFile = 'settings.json';
 
@@ -40,6 +41,8 @@ export interface SettingView {
   default?: unknown;
   /** The `description` of package.json, or its `markdownDescription` (Markdown source). */
   description?: string;
+  /** Read from the project only (`xdevAi.memory.folder`): the user level is not written, and a value there is ignored. */
+  projectOnly?: boolean;
   /** Names a program to run, MCP, observe, or knowledge: the page should say what changing it means. */
   locked: boolean;
   user?: unknown;
@@ -114,6 +117,17 @@ export class DaemonSettings {
     return (workspace !== undefined ? workspace : user !== undefined ? user : fallback) as T | undefined;
   }
 
+  /**
+   * `xdevAi.memory.folder` of a project, as its workspace level holds it, for `resolveMemoryFolder`; '' when not set. A value that
+   * is not text is returned as it is, so the resolver refuses it with "must be text" instead of treating it as off. A value in
+   * the user's `settings.json` is ignored (spec 2026-12-15, D1), because the project decides. Whether the project is trusted is
+   * the caller's to check.
+   */
+  memoryFolder(project?: string): unknown {
+    const { workspace } = this.inspect(memoryFolderKey, project);
+    return workspace === undefined ? '' : workspace;
+  }
+
   /** Each level's own value. `project` is a folder, or a `.code-workspace` file. */
   inspect(key: string, project?: string): { default?: unknown; user?: unknown; workspace?: unknown } {
     const info = this.scopes.get(key);
@@ -150,6 +164,7 @@ export class DaemonSettings {
         ...(minimum === undefined ? {} : { minimum }), ...(maximum === undefined ? {} : { maximum }),
         ...(info.default === undefined ? {} : { default: info.default }), ...(description === undefined ? {} : { description }),
         locked: lockedSetting(key),
+        ...(key === memoryFolderKey ? { projectOnly: true } : {}),
         ...(user[key] === undefined ? {} : { user: user[key] }),
         ...(this.workspaceAllowed(key) && workspace[key] !== undefined ? { workspace: workspace[key] } : {}),
       });
@@ -167,6 +182,7 @@ export class DaemonSettings {
     if (!validSettingKey(key) || !this.scopes.has(key)) throw new SettingsError(400, 'key must be an xdevAi.* setting of package.json.');
     if (level !== 'user' && level !== 'workspace') throw new SettingsError(400, 'level must be user or workspace.');
     if (!('value' in body)) throw new SettingsError(400, 'value is required; null puts the default back.');
+    if (level === 'user' && key === memoryFolderKey && body.value !== null) throw new SettingsError(400, memoryFolderUserLevelRefusal);
     if (level === 'workspace') {
       if (!project) throw new SettingsError(400, 'The workspace level needs a project.');
       if (!this.workspaceAllowed(key)) throw new SettingsError(400, `${key} is read from the user level only (scope ${this.scopes.get(key)!.scope}).`);
@@ -179,10 +195,12 @@ export class DaemonSettings {
 
   /**
    * Writes a value at the user level, or at the workspace level of `project`, keeping the comments and the other keys of the
-   * file; `undefined` removes the key. A `machine` or `application` setting has no workspace level.
+   * file; `undefined` removes the key. A `machine` or `application` setting has no workspace level. `xdevAi.memory.folder` has no
+   * user level: a value is refused there, and only removing one (`undefined`) is done.
    */
   async set(key: string, value: unknown, level: SettingLevel = 'user', project?: string): Promise<void> {
     if (!validSettingKey(key)) throw new SettingsError(400, 'Only xdevAi.* settings can be written.');
+    if (level === 'user' && key === memoryFolderKey && value !== undefined) throw new SettingsError(400, memoryFolderUserLevelRefusal);
     if (level === 'user') return this.write(this.file, [key], value);
     if (!project) throw new SettingsError(400, 'The workspace level needs a project.');
     if (!this.workspaceAllowed(key)) throw new SettingsError(400, `${key} is read from the user level only.`);
@@ -246,6 +264,8 @@ export interface ImportResult {
   declined: string[];
   /** Keys whose value does not fit the setting's schema in package.json, or that it does not list; not copied. */
   invalid: string[];
+  /** Keys that are never written at the user level (`xdevAi.memory.folder`), with the reason; not copied. */
+  refused: { key: string; reason: string }[];
 }
 
 /**
@@ -259,9 +279,11 @@ export async function importSettings(
   try { text = readFileSync(file, 'utf8'); } catch (error) { throw new Error(`Could not read ${file}: ${(error as Error).message}`); }
   const { value, object } = parseLevel(text);
   if (!object) throw new Error(`${file} is not a VS Code settings file (a JSON object).`);
-  const result: ImportResult = { copied: [], declined: [], invalid: [] };
+  const result: ImportResult = { copied: [], declined: [], invalid: [], refused: [] };
   for (const key of Object.keys(value)) {
     if (!validSettingKey(key)) continue;
+    // The import writes the user level, where a project setting would be ignored (spec 2026-12-15, D1).
+    if (key === memoryFolderKey) { result.refused.push({ key, reason: memoryFolderUserLevelRefusal }); continue; }
     // A value that does not fit the schema (or a key package.json does not list) is skipped before anyone is asked about it.
     let checked: unknown;
     try { checked = target.check(key, value[key]); } catch { result.invalid.push(key); continue; }

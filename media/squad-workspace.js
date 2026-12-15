@@ -438,6 +438,7 @@ function mountSquadWorkspace(vscode) {
         } else {
           control = element('input');
           control.type = field.type === 'number' ? 'number' : 'text';
+          if (field.placeholder) control.placeholder = field.placeholder;
           if (field.min !== undefined) control.min = String(field.min);
           if (field.max !== undefined) control.max = String(field.max);
         }
@@ -465,7 +466,7 @@ function mountSquadWorkspace(vscode) {
         } else control.value = field.value ?? '';
       }
       const scope = control.parentElement.querySelector('.setup-scope');
-      scope.textContent = field.scope === 'default' ? '' : field.scope;
+      scope.textContent = field.scopeLabel ?? (field.scope === 'default' ? '' : field.scope);
       scope.className = `setup-scope scope ${field.scope}`;
     }
   }

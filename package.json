@@ -1319,6 +1319,12 @@
           "scope": "application",
           "markdownDescription": "The most characters of memory notes one step, Lead turn or workflow stage receives (500 to 12,000). A note that does not fit is skipped, never cut. Raising it adds input tokens to every step, so it is set only in user settings, not by a workspace."
         },
+        "xdevAi.memory.folder": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "**Not used yet.** The folder, inside the project folder, where Squad memory notes and Claude Code's memory for this project will be kept, so they can be committed and reviewed; nothing is stored there until that part ships, and an empty value keeps today's behaviour. Set it in **Squad → Project**, which saves it to the project's `.vscode/settings.json`: **a value in your user settings is ignored**. A relative path with `/`, such as `docs/memory`, at most 200 characters. No folder name may start with a dot (so not `.`, `..`, `.git`, `.vscode`, `.claude` or `.xdev`), a symbolic link or junction on the path is refused, and the path must stay inside the project folder. Ignored in an untrusted workspace."
+        },
         "xdevAi.squad.templates": {
           "type": "string",
           "enum": [
