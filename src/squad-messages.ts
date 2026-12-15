@@ -9,7 +9,7 @@ import { checksStopped, runTitle, type RunRecord, type RunTree, type SquadChat, 
 import { mcpControl } from './mcp-control';
 import { artifactContentLimit, artifactKinds, artifactLink, type SquadArtifacts } from './squad-artifacts';
 import type { TeamSync } from './team-sync';
-import { memoryTextLimit, prunedLine } from './squad-memory';
+import { memoryTextLimit, movedLine, prunedLine, type MoveResult } from './squad-memory';
 import { templateNameLimit, templateRefusal, templateWhenLimit } from './squad-templates';
 import { approval, workspaceFolder } from './squad-settings';
 import { repoName } from './run-check';
@@ -275,6 +275,17 @@ export async function receiveViewMessage(view: MessageView, input: unknown): Pro
   }
 }
 
+/**
+ * Moves the notes that are only in the editor's storage into the project folder (all, or the `ids` given) and says what happened:
+ * how many moved and what the notes that stay local contain, never the matched text. Throws, with the reason, when the folder is
+ * not the store. Used by the Move buttons, the command and the offer.
+ */
+export async function moveMemoryNotes(squad: SquadChat, ids?: string[]): Promise<MoveResult> {
+  const result = await squad.memory.move(ids);
+  void vscode.window.showInformationMessage(movedLine(result));
+  return result;
+}
+
 async function updateWorkflowOrCustomizations(view: MessageView, message: Record<string, unknown>): Promise<void> {
   const squad = view.teamChat;
   const { id, step } = message;
@@ -342,14 +353,34 @@ async function updateWorkflowOrCustomizations(view: MessageView, message: Record
       if (prunedText) void vscode.window.showInformationMessage(prunedText);
       return;
     }
+    // A note that is only in the Memento (the folder is the store and the note has no file yet) is changed there.
     case 'pinMemory':
-      await squad.memory.edit(id, { pinned: message.pinned });
+      if (squad.memory.isLocal(id)) await squad.memory.editLocal(id, { pinned: message.pinned });
+      else await squad.memory.edit(id, { pinned: message.pinned });
       return;
     case 'editMemory':
-      await squad.memory.edit(id, { text: message.text });
+      if (squad.memory.isLocal(id)) await squad.memory.editLocal(id, { text: message.text });
+      else await squad.memory.edit(id, { text: message.text });
       return;
-    case 'removeMemory':
+    case 'moveMemory':
+      await moveMemoryNotes(squad, Array.isArray(message.ids) ? message.ids.filter((item): item is string => typeof item === 'string') : undefined);
+      return;
+    case 'removeMemory': {
+      const local = squad.memory.localState().find(note => note.id === id);
+      if (local) {
+        // A note only in the editor's storage has no file and no other copy: ask first.
+        const remove = 'Delete Note';
+        if (await vscode.window.showWarningMessage('Delete this local memory note?', {
+          modal: true, detail: `“${local.text.slice(0, 120)}” is only in the editor's storage, not in the project folder. It cannot be brought back.`
+        }, remove) === remove) await squad.memory.removeLocal(id);
+        return;
+      }
       await squad.memory.remove(id);
+      return;
+    }
+    case 'dismissGone':
+      // Hides the line; nothing is deleted or restored.
+      squad.memory.dismissGone();
       return;
     case 'openArtifact': {
       const artifact = await view.requireArtifacts().read(id);

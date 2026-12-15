@@ -43,7 +43,7 @@ import { mergeSkills, readSyncFolder, syncProfileSkills, writeSyncFolder } from 
 import { defaultSkills } from './default-skills';
 import { DeployWatches } from './deploy-link';
 import { squadHost } from './squad-host';
-import { receiveBoardMessage, receiveViewMessage } from './squad-messages';
+import { moveMemoryNotes, receiveBoardMessage, receiveViewMessage } from './squad-messages';
 import {
   approval, cleanupDays, codegraphIndexMode, codegraphRefreshMinutes, commandsFor, commitOptions, deployFor, deployTargets, droppedCommands, droppedSetupCommands, folderCommands, glabApi,
   mcpGrants, memoryFolder, memoryFolderSetting, minFreeBytes, saveMemoryFolder, ownBase, readDeployTargets, repositoryBases, repositoryCommands, repositoryPath, setupEntries, squadSetting,
@@ -53,6 +53,10 @@ import {
 export type { DeployTarget } from './squad-settings';
 
 const viewId = 'xdevAi.squad';
+/** Workspace-state keys: the ids of the folder notes this window saw (for the "gone" line), and the Memento notes left there by "Start empty". */
+const seenKey = 'squadMemory.seen.v1';
+const startEmptyKey = 'squadMemory.startEmpty.v1';
+
 type SquadTab = 'chat' | 'workflow' | 'customizations' | 'memory' | 'project' | 'mcp';
 
 /**
@@ -131,6 +135,15 @@ export function registerSquad(
     vscode.commands.registerCommand('xdevAi.sdlc.exportEvidence', () => view.exportEvidence()),
     vscode.commands.registerCommand('xdevAi.squad.customizations', () => view.open('customizations')),
     vscode.commands.registerCommand('xdevAi.squad.memory', () => view.open('memory')),
+    vscode.commands.registerCommand('xdevAi.squad.memoryMove', async () => {
+      try {
+        await moveMemoryNotes(view.teamChat);
+        await view.refresh();
+      } catch (error) {
+        // With the folder off or refused, the message says why.
+        void vscode.window.showErrorMessage(error instanceof Error ? error.message : 'Could not move the Squad memory.');
+      }
+    }),
     vscode.commands.registerCommand('xdevAi.squad.project', () => view.open('project')),
     vscode.commands.registerCommand('xdevAi.squad.mcp', () => view.open('mcp')),
     onMcpChanged(() => void view.refresh()),
@@ -263,8 +276,27 @@ class SquadView implements vscode.WebviewViewProvider, vscode.Disposable {
     const host = squadHost(this, { profiles, worktrees: this.worktrees, worktreeRoot, usage });
     const artifacts = new SquadArtifacts(key ? join(context.globalStorageUri.fsPath, 'squad-artifacts', key)
       : join((context.storageUri ?? context.globalStorageUri).fsPath, 'squad-artifacts'));
+    // What this window saw and chose about the memory folder is kept in the workspace state, which is per window and machine: an
+    // id seen and no longer there is a note that was lost here, and ids of "Start empty" are not asked about again.
+    const local = context.workspaceState;
+    this.startEmpty = {
+      get: () => local.get<string[]>(startEmptyKey) ?? [],
+      set: ids => void local.update?.(startEmptyKey, ids)
+    };
     this.teamChat = new SquadChat(state, accounts, this.store, () => void this.refresh(), host, artifacts, {
-      folder: () => this.memoryFolder(), accountNames: () => this.accountNames()
+      folder: () => this.memoryFolder(), accountNames: () => this.accountNames(),
+      // The seen ids belong to the folder they were seen in: another folder has other notes, so none of them is gone there.
+      seen: {
+        get: () => {
+          const kept = local.get<{ folder: string; ids: string[] }>(seenKey);
+          const resolution = this.memoryFolder();
+          return resolution.status === 'ok' && kept && !Array.isArray(kept) && kept.folder === resolution.folder ? kept.ids : [];
+        },
+        set: ids => {
+          const resolution = this.memoryFolder();
+          if (resolution.status === 'ok') void local.update?.(seenKey, { folder: resolution.folder, ids });
+        }
+      }
     });
     // Runs whose work is merged or pushed are cleaned up after xdevAi.squad.cleanupAfterDays.
     const prune = () => {
@@ -334,7 +366,11 @@ class SquadView implements vscode.WebviewViewProvider, vscode.Disposable {
         this.memoryWarned.add(problem);
         void vscode.window.showWarningMessage(`${memoryFolderKey} is not used: ${problem}. Squad memory stays in the editor's storage.`);
       }
-      if (resolution.status !== 'ok' || problem) return;
+      // With the folder off or unusable nothing is seen: turning it on again starts a new list, so files removed meanwhile are not "gone".
+      if (resolution.status !== 'ok' || problem) {
+        if (this.context.workspaceState.get(seenKey) !== undefined) void this.context.workspaceState.update?.(seenKey, undefined);
+        return;
+      }
       const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(join(resolution.folder, 'squad'), '*.md'));
       const reload = () => void this.teamChat.memory.reload().then(() => this.refresh(), () => undefined);
       // A pull of ten files is ten events and one reload.
@@ -342,9 +378,61 @@ class SquadView implements vscode.WebviewViewProvider, vscode.Disposable {
       const changed = () => burst.call();
       const listeners = [watcher, watcher.onDidCreate(changed), watcher.onDidChange(changed), watcher.onDidDelete(changed)];
       this.memoryWatch = { dispose: () => { burst.dispose(); for (const item of listeners) item.dispose(); } };
-      reload();
+      this.memoryStarted = this.startMemory();
     } catch {
       // Watching is a convenience: every turn, step and memory tool reads the folder again anyway.
+    }
+  }
+
+  /** What the offer remembers: the ids the person chose to leave in the Memento ("Start empty"). */
+  private readonly startEmpty: { get(): string[]; set(ids: string[]): void };
+  private moveOffered = false;
+  /** Settles when the folder was read for the first time after `watchMemory` and the offer to move notes was answered. @internal */
+  memoryStarted: Promise<void> = Promise.resolve();
+
+  private async startMemory(): Promise<void> {
+    try {
+      await this.teamChat.memory.reload();
+      await this.offerMove();
+    } catch {
+      // The offer is made again at the next start; the Memory view and the command still move the notes.
+    }
+    await this.refresh().catch(() => undefined);
+  }
+
+  /** The notes of the Memento that have no file, and that the person did not choose to leave there. */
+  private unmoved(): number {
+    const left = new Set(this.startEmpty.get());
+    return this.teamChat.memory.localOnly().filter(note => !left.has(note.id)).length;
+  }
+
+  /**
+   * The offer of part 2 of the spec of 2026-12-15: when the folder is usable and the Memento holds notes that have no file, one
+   * modal question, once per start of the window. Move runs the notes through the filter; Start empty leaves them in the Memento and
+   * the offer stops for those ids; Not now (or closing the question) remembers nothing, and the reminder stays until they are moved.
+   */
+  private async offerMove(): Promise<void> {
+    const resolution = this.memoryFolder();
+    if (this.moveOffered || resolution.status !== 'ok') return;
+    const left = new Set(this.startEmpty.get());
+    const ids = this.teamChat.memory.localOnly().map(note => note.id).filter(id => !left.has(id));
+    if (!ids.length) return;
+    this.moveOffered = true;
+    const move = 'Move';
+    const empty = 'Start empty';
+    const answer = await vscode.window.showInformationMessage(
+      `Move ${ids.length} note${ids.length === 1 ? '' : 's'} into ${resolution.relative}?`,
+      {
+        modal: true,
+        detail: `Squad memory is now kept as files in ${resolution.relative}/squad, which are meant to be committed. Move copies your notes there after the check for email addresses, absolute paths and account names; a note that fails stays here, with the reason. Start empty leaves them in the editor's storage and stops asking. Start empty is remembered for this workspace on this machine. Not now keeps nothing and asks again at the next start. Until they are moved, these notes are not given to workers.`
+      },
+      move, empty, 'Not now'
+    );
+    if (answer === move) {
+      // Only the notes the question counted: the ones left by Start empty before are not moved by this yes.
+      await moveMemoryNotes(this.teamChat, ids).catch(error => void vscode.window.showErrorMessage(error instanceof Error ? error.message : 'Could not move the Squad memory.'));
+    } else if (answer === empty) {
+      this.startEmpty.set([...new Set([...this.startEmpty.get(), ...ids])]);
     }
   }
 
@@ -519,7 +607,7 @@ class SquadView implements vscode.WebviewViewProvider, vscode.Disposable {
       mcpAvailable: projectServers.filter(name => !grants.some(grant => grant.name === name)),
       disk: { free, minimum: minFreeBytes() },
       runs: { count: this.teamChat.snapshot().runs.length, limit: 10 },
-      memory: { notes: this.teamChat.memory.read().length, limit: 200 },
+      memory: { notes: this.teamChat.memory.read().length, limit: 200, unmoved: this.unmoved() },
       storage: this.storage,
       storageBusy: this.storageBusy,
       setup: await this.projectSetup()
@@ -1525,6 +1613,8 @@ class SquadView implements vscode.WebviewViewProvider, vscode.Disposable {
         mcp: mcpControl()?.state(),
         artifacts: await this.teamChat.artifacts?.list() ?? [],
         memory: this.teamChat.memory.read(),
+        // Notes only in the editor's storage while the folder is the store, those lost from the folder, and how many the reminder counts.
+        memoryState: { local: this.teamChat.memory.localState(), gone: this.teamChat.memory.goneCount(), unmoved: this.unmoved() },
         sync: {
           folder: this.syncFolderPath() ?? '',
           profiles: squadSetting('syncSkillsToProfiles', true),

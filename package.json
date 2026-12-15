@@ -122,6 +122,11 @@
         "category": "xDev AI"
       },
       {
+        "command": "xdevAi.squad.memoryMove",
+        "title": "Move Squad Memory into the Project Folder",
+        "category": "xDev AI"
+      },
+      {
         "command": "xdevAi.squad.syncSkills",
         "title": "Sync Squad Skills and Memory",
         "category": "xDev AI"

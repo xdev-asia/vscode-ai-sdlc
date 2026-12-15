@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import type { Memento } from './host-types';
 import { checkMemoryText, memoryRefusal } from './memory-filter';
-import { FolderBackend, noteForFile, nodeMemoryFolderFs, type DuplicateNote, type MemoryFolderResolution, type NotePatch, type NotRead, type StoredNote } from './memory-folder';
+import { FolderBackend, duplicateKey, noteForFile, nodeMemoryFolderFs, type DuplicateNote, type MemoryFolderResolution, type NotePatch, type NotRead, type StoredNote } from './memory-folder';
 import { roles, type Role } from './squad';
 
 export interface MemoryNote {
@@ -54,6 +54,20 @@ const minWord = 4;
 export function memoryCharsOf(value: unknown): number {
   const number = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN;
   return Number.isFinite(number) ? Math.max(memoryCharsMin, Math.min(memoryCharsMax, Math.floor(number))) : contextLimit;
+}
+
+/** Finds the folder note a Memento note already has: the same id (or `from`), or the same words and scope, as the backend's duplicate rule. */
+function copyFinder(present: readonly StoredNote[]): (note: MemoryNote) => StoredNote | undefined {
+  const byId = new Map<string, StoredNote>();
+  const byKey = new Map<string, StoredNote>();
+  for (const note of present) {
+    byId.set(note.id, note);
+    if (note.from) byId.set(note.from, note);
+    const key = duplicateKey(note);
+    // A pinned copy is the one a pin should go to; an unpinned one is the one housekeeping keeps otherwise.
+    if (!byKey.has(key) || (note.pinned && !byKey.get(key)!.pinned)) byKey.set(key, note);
+  }
+  return note => byId.get(note.id) ?? byKey.get(duplicateKey(note));
 }
 
 function normalize(text: string): string {
@@ -297,6 +311,18 @@ export interface SquadMemoryOptions {
   folder?: () => MemoryFolderResolution;
   /** What names an account on this machine, for the filter. Asked only when a folder is the store. */
   accountNames?: () => Promise<readonly string[]>;
+  /**
+   * The ids of the folder notes this machine has seen, kept where it survives a restart (workspace state): a seen id whose file
+   * is gone, and that `remove()` did not delete, counts as gone (`goneCount()`), so a lost untracked file is noticed.
+   */
+  seen?: { get(): string[]; set(ids: string[]): void };
+}
+
+/** What `move()` did: how many notes became files, those the filter refused (the kind and position, never the text), and how many already had a file. */
+export interface MoveResult {
+  moved: number;
+  refused: { id: string; reason: string }[];
+  skipped: number;
 }
 
 /** What `listing()` gives: the notes a step may get, the notes of a folder the filter holds back, and the files that are not notes. */
@@ -360,6 +386,21 @@ export function refusedLine(refused: readonly { reason: string }[]): string | un
 export function prunedLine(pruned: number): string | undefined {
   if (!pruned) return undefined;
   return pruned === 1 ? `1 old note was removed to stay within ${noteLimit}` : `${pruned} old notes were removed to stay within ${noteLimit}`;
+}
+
+/**
+ * What Move reports: "Moved 3 notes; 2 stay local: an email address". The kinds the filter found, never the matched text; the
+ * per-note reason with its position is in the Memory view.
+ */
+export function movedLine(result: MoveResult): string {
+  const plural = (count: number, one: string, many: string) => (count === 1 ? one : many);
+  if (!result.moved && !result.refused.length && !result.skipped) return 'No local notes to move.';
+  const found = [...new Set(result.refused.map(item => refusalWords(item.reason)))].join(', ');
+  return [
+    `Moved ${result.moved} ${plural(result.moved, 'note', 'notes')}`,
+    result.refused.length ? `; ${result.refused.length} ${plural(result.refused.length, 'stays', 'stay')} local: ${found}` : '',
+    result.skipped ? `${result.refused.length ? ',' : ';'} ${result.skipped} already ${plural(result.skipped, 'has', 'have')} a file` : ''
+  ].join('');
 }
 
 /** Runs `run` once, `ms` after the last `call()`: a pull of ten files is ten file events and one reload. `dispose` drops a call that is waiting. */
@@ -473,6 +514,175 @@ export class SquadMemory {
     if (!backend) return;
     await this.loadNames();
     backend.reload();
+    this.markSeen(backend);
+  }
+
+  /** Adds the ids of the notes now in the folder to the seen store; an id that left it stays there, which is what makes it gone. */
+  private markSeen(backend: FolderBackend): void {
+    const seen = this.options.seen;
+    if (!seen) return;
+    const known = seen.get();
+    const added = backend.read().map(note => note.id).filter(id => !known.includes(id));
+    if (added.length) seen.set([...known, ...added]);
+  }
+
+  private forget(ids: readonly string[]): void {
+    const seen = this.options.seen;
+    if (!seen || !ids.length) return;
+    const known = seen.get();
+    if (known.some(id => ids.includes(id))) seen.set(known.filter(id => !ids.includes(id)));
+  }
+
+  /**
+   * How many notes this machine saw in the folder whose file is gone now, though no `remove()` here deleted it (a branch switch,
+   * a stash, a bad merge). Counted as of the last `reload()`; 0 with the folder off. A file that comes back is no longer counted.
+   */
+  goneCount(): number {
+    const backend = this.backend();
+    if (!backend || !this.options.seen) return 0;
+    return this.goneIds(backend).length;
+  }
+
+  /**
+   * The notes of the Memento that have no file: no note of the folder has their id, in `id` or `from`. Pinned first, then newest
+   * first. Empty with the folder off. The Memento is read as it is: it is never cleared, and the filter has not seen these notes.
+   */
+  localOnly(): MemoryNote[] {
+    const backend = this.backend();
+    if (!backend) return [];
+    const copies = copyFinder(backend.read());
+    return this.mementoNotes(note => !copies(note));
+  }
+
+  /** The seen ids that have no file now: the notes this machine saw in the folder and lost. */
+  private goneIds(backend: FolderBackend): string[] {
+    const present = new Set<string>();
+    for (const note of backend.read()) { present.add(note.id); if (note.from) present.add(note.from); }
+    return (this.options.seen?.get() ?? []).filter(id => !present.has(id));
+  }
+
+  /** Hides the "gone" line: the gone ids leave the seen list. Deletes and restores nothing. */
+  dismissGone(): void {
+    const backend = this.backend();
+    if (backend) this.forget(this.goneIds(backend));
+  }
+
+  /** Why a note could not become a file (the filter, a control character, the length of its text), or undefined. One check for `move` and the list. */
+  private problemOf(note: MemoryNote, names: readonly string[]): string | undefined {
+    const reason = refusalOf({ text: note.text, source: String(note.source ?? '').slice(0, 40), repo: note.repo, paths: note.paths, tags: note.tags }, names);
+    if (reason) return reason;
+    try {
+      noteForFile({ text: note.text });
+      return undefined;
+    } catch (error) {
+      return error instanceof Error ? error.message : 'This memory note cannot be saved.';
+    }
+  }
+
+  /** Deletes a note that is only in the Memento (the folder is the store and it has no file). The folder is never touched. */
+  removeLocal(id: unknown): Promise<number> {
+    const backend = this.backend();
+    return this.enqueue(async () => {
+      if (!backend || typeof id !== 'string' || !this.localOnly().some(note => note.id === id)) throw new Error('This memory note is no longer available.');
+      const notes = (this.storage.get<MemoryNote[]>(storageKey) ?? []).filter(note => note.id !== id);
+      await this.storage.update(storageKey, structuredClone(notes));
+      return 0;
+    });
+  }
+
+  /** Whether `id` is a note that is only in the Memento: it goes to `editLocal`, not to `edit`. */
+  isLocal(id: unknown): boolean {
+    return typeof id === 'string' && this.localOnly().some(note => note.id === id);
+  }
+
+  /**
+   * What the Memory view lists as "local, not moved": each local-only note with the reason the filter would refuse it now (what
+   * `move()` would say: the kind and the position, never the matched text), pinned first. A note that passes has no `reason`.
+   * The account names are the ones the last `reload()` or write knew.
+   */
+  localState(): { id: string; text: string; pinned: boolean; reason?: string }[] {
+    return this.localOnly().map(note => {
+      const reason = this.problemOf(note, this.names);
+      return { id: note.id, text: note.text, pinned: note.pinned, ...(reason ? { reason } : {}) };
+    });
+  }
+
+  /** Copies of the Memento notes that pass `keep`, pinned first, then newest first. */
+  private mementoNotes(keep: (note: MemoryNote) => boolean): MemoryNote[] {
+    return (this.storage.get<MemoryNote[]>(storageKey) ?? []).filter(keep)
+      .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.time - a.time)
+      .map(note => structuredClone(note));
+  }
+
+  /**
+   * Writes the local-only notes (those of `ids`, or all) as files, each through the filter with the account names. A note that
+   * passes keeps its id, pin, time and scope; one the filter refuses is not written and is returned with its reason; one that has a
+   * file already (by id, or by the same text, which the next write would delete as a duplicate) is skipped. The Memento is not changed.
+   * Throws when the folder is not the store.
+   */
+  move(ids?: readonly string[]): Promise<MoveResult> {
+    const backend = this.backend();
+    if (!backend) {
+      const resolution = this.options.folder?.();
+      const why = this.folderProblem()
+        ?? (resolution?.status === 'refused' ? resolution.reason : resolution?.status === 'off' ? (resolution.reason ?? 'no memory folder is set') : 'no memory folder is set');
+      return Promise.reject(new Error(`Memory notes were not moved: ${why.replace(/\.+$/, '')}.`));
+    }
+    return this.enqueue(async () => {
+      this.guard(backend);
+      const names = await this.loadNames();
+      const result: MoveResult = { moved: 0, refused: [], skipped: 0 };
+      // Named ids that already have a file are counted as skipped; all notes are the local-only ones.
+      const wanted = ids ? new Set(ids) : undefined;
+      // A pinned note whose words a file already has is "in the folder", but its pin must not be lost: the folder copy gets it.
+      for (const local of this.mementoNotes(note => note.pinned && (!wanted || wanted.has(note.id)))) {
+        const copy = copyFinder(backend.read())(local);
+        if (copy && copy.id !== local.id && copy.from !== local.id && !copy.pinned) await backend.edit(copy.id, { pinned: true });
+      }
+      for (const local of wanted ? this.mementoNotes(note => wanted.has(note.id)) : this.localOnly()) {
+        if (copyFinder(backend.read())(local)) {
+          result.skipped++;
+          continue;
+        }
+        const reason = this.problemOf(local, names);
+        if (reason) {
+          result.refused.push({ id: local.id, reason });
+          continue;
+        }
+        try {
+          await backend.add({ id: local.id, text: local.text, source: local.source, pinned: local.pinned, time: local.time, repo: local.repo, paths: local.paths, roles: local.roles, tags: local.tags });
+        } catch (error) {
+          // A text a file cannot hold (a control character): the person rewords it, as for a refusal.
+          if (error instanceof Error && /control character|1 to \d+ characters/.test(error.message)) { result.refused.push({ id: local.id, reason: error.message }); continue; }
+          throw error;
+        }
+        result.moved++;
+      }
+      return result;
+    });
+  }
+
+  /**
+   * Changes a note that is only in the Memento while the folder is the store: `text` (checked by the limits of a note and, with
+   * the folder on, by the filter) or `pinned`. A note that has a file is changed with `edit` instead.
+   */
+  editLocal(id: unknown, input: { text?: unknown; pinned?: unknown }): Promise<number> {
+    const backend = this.backend();
+    return this.enqueue(async () => {
+      if (backend) this.guard(backend);
+      const { text } = editFields({ text: input.text });
+      const notes = structuredClone(this.storage.get<MemoryNote[]>(storageKey) ?? []);
+      const target = notes.find(note => note.id === id);
+      if (!target || (backend && !this.localOnly().some(note => note.id === id))) throw new Error('This memory note is no longer available.');
+      if (backend && text !== undefined) {
+        const reason = refusalOf({ text }, await this.loadNames());
+        if (reason) throw new Error(reason);
+      }
+      if (text !== undefined) target.text = text;
+      if (typeof input.pinned === 'boolean') target.pinned = input.pinned;
+      await this.storage.update(storageKey, notes);
+      return 0;
+    });
   }
 
   /** The notes, the ones the filter holds back with the reason, the files that are not notes, and the duplicates. */
@@ -526,7 +736,13 @@ export class SquadMemory {
         await backend.add({ text, source, ...(repo ? { repo } : {}), ...(paths.length ? { paths } : {}) });
         result.added++;
       }
-      if (result.added && backend.read().length > noteLimit) result.pruned = backend.prune(noteLimit);
+      if (result.added && backend.read().length > noteLimit) {
+        const before = backend.read().map(note => note.id);
+        result.pruned = backend.prune(noteLimit);
+        // Pruned files are removed by us, not lost.
+        const left = new Set(backend.read().map(note => note.id));
+        this.forget(before.filter(id => !left.has(id)));
+      }
       return result;
     });
   }
@@ -597,7 +813,18 @@ export class SquadMemory {
 
   remove(id: unknown): Promise<number> {
     const backend = this.backend();
-    if (backend) return this.enqueue(async () => { this.guard(backend); if (typeof id === 'string') await backend.remove(id); return 0; });
+    if (backend) {
+      return this.enqueue(async () => {
+        this.guard(backend);
+        if (typeof id === 'string') {
+          const own = backend.read().find(note => note.id === id || note.from === id);
+          await backend.remove(id);
+          // A removal here is not a loss: the id is no longer seen.
+          this.forget([own?.id ?? id]);
+        }
+        return 0;
+      });
+    }
     return this.update(notes => notes.splice(0, notes.length, ...notes.filter(note => note.id !== id))).then(() => 0);
   }
 
@@ -688,7 +915,11 @@ export class SquadMemory {
 
   /** One write at a time in this window; a failed write does not stop the next. */
   private enqueue<T>(task: () => Promise<T>): Promise<T> {
-    const pending = this.writes.then(task);
+    // A duplicate file that housekeeping deleted during the task was removed by us, so its id is not "gone".
+    const pending = this.writes.then(task).finally(() => {
+      const backend = this.backend();
+      if (backend) this.forget(backend.takeDeleted());
+    });
     this.writes = pending.then(() => undefined, () => undefined);
     return pending;
   }

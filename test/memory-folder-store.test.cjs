@@ -1236,3 +1236,352 @@ test('edit and remove reach a note whose id was regenerated, by the id it came w
   assert.equal(await backend.remove('lib-1'), true);
   assert.deepEqual(readdirSync(squad), []);
 });
+
+// ---- h. Migration from the Memento (part 4, store part): localOnly, move, editLocal and the "gone" count (checks 10 and 26)
+
+/** A SquadMemory over <temp>/docs/memory with notes in the stand-in Memento, and a `seen` store as workspace state would be. */
+function migration(t, { local = [], names = [], resolution, seen = [] } = {}) {
+  const root = temp(t);
+  const folder = join(root, 'docs', 'memory');
+  const storage = memento();
+  storage.values.set(storageKey, local);
+  const seenState = { ids: [...seen], sets: 0 };
+  const memory = new SquadMemory(storage, {
+    folder: () => resolution ?? { status: 'ok', folder, relative: 'docs/memory' },
+    accountNames: async () => names,
+    seen: { get: () => seenState.ids, set: ids => { seenState.ids = [...ids]; seenState.sets++; } }
+  });
+  return { root, folder, squad: join(folder, 'squad'), storage, memory, seen: seenState };
+}
+const withEmail = text => `${text} jo@corp.com`;
+const localIds = memory => memory.localOnly().map(item => item.id);
+
+test('localOnly lists the Memento notes that have no file, by id or by `from`; none with the folder off (check 10)', async t => {
+  const local = [note('One local note'), note('Two local note'), note('Three local note')];
+  const { squad, memory, storage } = migration(t, { local });
+  assert.equal(memory.localOnly().length, 3);
+  // A file with the id of one note, and one that carries another note's id as `from`, take those two out of the list.
+  await new FolderBackend(squad).add({ id: local[0].id, text: 'One local note' });
+  await new FolderBackend(squad).add({ id: 'old-id', text: 'Came from sync' });
+  storage.values.set(storageKey, [...local, note('Came from sync', { id: 'old-id' })]);
+  await memory.reload();
+  assert.deepEqual(localIds(memory), [local[2].id, local[1].id]);
+  assert.deepEqual(Object.keys(memory.localOnly()[0]).sort(), ['id', 'pinned', 'source', 'text', 'time']);
+
+  const off = migration(t, { local, resolution: { status: 'off' } });
+  assert.deepEqual(off.memory.localOnly(), []);
+  const none = new SquadMemory(memento());
+  assert.deepEqual(none.localOnly(), []);
+});
+
+test('localOnly lists pinned notes first, then the newest first', t => {
+  const a = note('Old', { time: 1000 }), b = note('Newer', { time: 3000 }), c = note('Pinned old', { time: 500, pinned: true });
+  const { memory } = migration(t, { local: [a, b, c] });
+  assert.deepEqual(localIds(memory), [c.id, b.id, a.id]);
+});
+
+test('a teammate: squad/ holds 4 files, the Memento 2 notes with other ids: both are listed (spec point 1)', async t => {
+  const { squad, memory, storage } = migration(t, { local: [note('My own first'), note('My own second')] });
+  for (const text of ['Team one', 'Team two', 'Team three', 'Team four']) await new FolderBackend(squad).add({ text });
+  assert.equal(readdirSync(squad).length, 4);
+  assert.equal(memory.localOnly().length, 2);
+  assert.deepEqual(memory.read().map(item => item.text).sort(), ['Team four', 'Team one', 'Team three', 'Team two']);
+  assert.equal(storage.values.get(storageKey).length, 2);
+});
+
+test('move: the notes that pass become files with their id, pin, time and scope; the Memento is unchanged (check 10)', async t => {
+  const local = [
+    note('Tax is rounded in cents', { time: 1700000001000, pinned: true, repo: 'api', paths: ['src/billing/**'], roles: ['Implement'], tags: ['tax'] }),
+    note('The mail is on the wiki'),
+    note('Use the retry helper', { time: 1700000002000 })
+  ];
+  const { squad, memory, storage } = migration(t, { local });
+  const before = JSON.stringify(storage.values.get(storageKey));
+  assert.deepEqual(await memory.move(), { moved: 3, refused: [], skipped: 0 });
+  assert.equal(readdirSync(squad).length, 3);
+  assert.equal(JSON.stringify(storage.values.get(storageKey)), before);
+  const written = memory.read().find(item => item.id === local[0].id);
+  assert.deepEqual(written, local[0]);
+  assert.deepEqual(memory.read().map(item => item.id).sort(), local.map(item => item.id).sort());
+  assert.deepEqual(memory.localOnly(), []);
+  // The same call again moves nothing.
+  assert.deepEqual(await memory.move(), { moved: 0, refused: [], skipped: 0 });
+  assert.equal(readdirSync(squad).length, 3);
+});
+
+test('check 10: 5 notes, one pinned, 2 with an email (one is the pinned one): 3 files, 2 refused, the pinned one first', async t => {
+  const pinnedBad = note(withEmail('Pinned: ask'), { pinned: true, time: 1700000000100 });
+  const bad = note(withEmail('Second: ask'), { time: 1700000009000 });
+  const good = [note('Good one', { time: 1700000003000 }), note('Good two', { time: 1700000004000 }), note('Good three', { time: 1700000005000 })];
+  const { squad, memory, storage } = migration(t, { local: [bad, ...good, pinnedBad] });
+  const before = JSON.stringify(storage.values.get(storageKey));
+  const result = await memory.move();
+  assert.equal(result.moved, 3);
+  assert.equal(result.skipped, 0);
+  assert.deepEqual(result.refused.map(item => item.id), [pinnedBad.id, bad.id]);
+  for (const item of result.refused) {
+    assert.deepEqual(Object.keys(item).sort(), ['id', 'reason']);
+    assert.match(item.reason, /^This memory note was not saved: it contains an email address \(character \d+\)/);
+    assert.equal(item.reason.includes('jo@corp.com'), false, 'the matched text is never in the reason');
+  }
+  assert.equal(readdirSync(squad).length, 3);
+  for (const name of readdirSync(squad)) assert.equal(readFileSync(join(squad, name), 'utf8').includes('jo@corp.com'), false);
+  assert.equal(JSON.stringify(storage.values.get(storageKey)), before, 'the Memento keeps all 5');
+  assert.deepEqual(localIds(memory), [pinnedBad.id, bad.id], 'the refused two stay local');
+});
+
+test('move runs the filter with the account names, on the source, repo, paths and tags too', async t => {
+  const local = [
+    note('Ask Duy Work about it'),
+    note('Clean note, bad source', { source: 'C:/Users/duy/x' }),
+    note('Clean note, bad repo', { repo: 'ssh://corp.com/jo@corp.com' }),
+    note('Clean note, bad tag', { tags: ['jo@corp.com'] }),
+    note('Clean note')
+  ];
+  const { squad, memory } = migration(t, { local, names: ['Duy Work'] });
+  const result = await memory.move();
+  assert.equal(result.moved, 1);
+  assert.equal(result.refused.length, 4);
+  assert.deepEqual(readdirSync(squad).length, 1);
+  const byId = new Map(result.refused.map(item => [item.id, item.reason]));
+  assert.match(byId.get(local[0].id), /the name of an account on this machine \(character 5\)/);
+  assert.match(byId.get(local[3].id), /an email address/);
+  for (const reason of byId.values()) assert.equal(/Duy Work|jo@corp|C:\/Users/.test(reason), false);
+});
+
+test('move(ids) takes only those notes; an id that is not local-only is not an error, and one with a file is skipped', async t => {
+  const local = [note('First local'), note('Second local'), note('Third local')];
+  const { squad, memory } = migration(t, { local });
+  await new FolderBackend(squad).add({ id: local[2].id, text: 'Third local words, in a file' });
+  const result = await memory.move([local[0].id, local[2].id, 'no-such-id']);
+  assert.deepEqual(result, { moved: 1, refused: [], skipped: 1 });
+  assert.deepEqual(readdirSync(squad).length, 2);
+  assert.deepEqual(localIds(memory), [local[1].id]);
+  // A note with the same text as a file, under another id, is skipped too: the next write would delete its file as a duplicate.
+  const twin = migration(t, { local: [note('Same words here')] });
+  await new FolderBackend(twin.squad).add({ text: 'same   words HERE' });
+  assert.deepEqual(twin.memory.localOnly(), [], 'it counts as in the folder: not local');
+  assert.deepEqual(await twin.memory.move(), { moved: 0, refused: [], skipped: 0 });
+  assert.deepEqual(await twin.memory.move([twin.storage.values.get(storageKey)[0].id]), { moved: 0, refused: [], skipped: 1 });
+  assert.equal(readdirSync(twin.squad).length, 1);
+});
+
+test('a move keeps the old id of a note whose id is not UUID-shaped as `from`, and the note is no longer local-only', async t => {
+  const { memory } = migration(t, { local: [note('From sync', { id: 'lib-9' })] });
+  assert.deepEqual(await memory.move(), { moved: 1, refused: [], skipped: 0 });
+  const [written] = memory.read();
+  assert.match(written.id, uuidShaped);
+  assert.deepEqual(memory.localOnly(), []);
+  assert.deepEqual(await memory.move(), { moved: 0, refused: [], skipped: 0 });
+});
+
+test('editLocal changes the Memento note: pinned and text; a new text goes through the filter; then move writes that note only (check 10)', async t => {
+  const local = [note('Keep as it is'), note('Will be changed')];
+  const { squad, memory, storage } = migration(t, { local });
+  await memory.editLocal(local[1].id, { pinned: true });
+  assert.equal(storage.values.get(storageKey)[1].pinned, true);
+  await assert.rejects(memory.editLocal(local[1].id, { text: withEmail('Now with') }), error => {
+    assert.match(error.message, /^This memory note was not saved: it contains an email address/);
+    assert.equal(error.message.includes('jo@corp.com'), false);
+    return true;
+  });
+  assert.equal(storage.values.get(storageKey)[1].text, 'Will be changed');
+  await assert.rejects(memory.editLocal(local[1].id, { text: '   ' }), /1 to 300 characters/);
+  await assert.rejects(memory.editLocal('no-such-id', { pinned: true }), /no longer available/);
+  await memory.editLocal(local[1].id, { text: '  Now   reworded ' });
+  assert.equal(storage.values.get(storageKey)[1].text, 'Now reworded');
+  assert.equal(fs.existsSync(squad), false, 'nothing was written');
+
+  assert.deepEqual(await memory.move([local[1].id]), { moved: 1, refused: [], skipped: 0 });
+  assert.deepEqual(memory.read().map(item => [item.id, item.text, item.pinned]), [[local[1].id, 'Now reworded', true]]);
+  assert.equal(readdirSync(squad).length, 1);
+  assert.deepEqual(localIds(memory), [local[0].id]);
+  // A note that has a file is no longer a local one: it is edited through edit().
+  await assert.rejects(memory.editLocal(local[1].id, { pinned: false }), /no longer available/);
+});
+
+test('with the folder off or refused, move throws a clear error that names the problem and writes nothing', async t => {
+  const local = [note('Stays put')];
+  for (const resolution of [{ status: 'off' }, { status: 'refused', reason: 'it is a symbolic link' }]) {
+    const { root, memory, storage } = migration(t, { local, resolution });
+    await assert.rejects(memory.move(), error => {
+      assert.match(error.message, /^Memory notes were not moved: /);
+      if (resolution.status === 'refused') assert.match(error.message, /symbolic link/);
+      return true;
+    });
+    assert.deepEqual(readdirSync(root), []);
+    assert.equal(storage.values.get(storageKey).length, 1);
+  }
+  // `squad` is a link: folderProblem() says so and move names it.
+  const linked = migration(t, { local });
+  const target = temp(t);
+  mkdirSync(linked.folder, { recursive: true });
+  symlinkSync(target, linked.squad, 'junction');
+  assert.match(linked.memory.folderProblem(), /symbolic link or a junction/);
+  await assert.rejects(linked.memory.move(), new RegExp(`Memory notes were not moved: ${linked.memory.folderProblem()}`));
+  assert.deepEqual(readdirSync(target), []);
+});
+
+test('gone (check 26): a seen id with no file counts, a file that comes back drops it, a branch switch that adds files does not', async t => {
+  const { squad, memory, seen } = migration(t);
+  assert.equal(memory.goneCount(), 0);
+  const backend = new FolderBackend(squad);
+  const first = (await backend.add({ text: 'First shared note' })).note;
+  const second = (await backend.add({ text: 'Second shared note' })).note;
+  await memory.reload();
+  assert.deepEqual(seen.ids.sort(), [first.id, second.id].sort());
+  assert.equal(memory.goneCount(), 0);
+
+  // A branch switch brings a third file: not gone, and it is seen from now on.
+  const third = (await backend.add({ text: 'Third shared note' })).note;
+  await memory.reload();
+  assert.equal(memory.goneCount(), 0);
+  assert.equal(seen.ids.includes(third.id), true);
+
+  // A file that disappears (a branch switch, a stash, a bad merge) without remove(): gone.
+  const path = join(squad, noteFileName(second));
+  const content = readFileSync(path, 'utf8');
+  unlinkSync(path);
+  await memory.reload();
+  assert.equal(memory.goneCount(), 1);
+  await memory.reload();
+  assert.equal(memory.goneCount(), 1, 'it stays gone over a second reload');
+  assert.equal(memory.read().length, 2);
+
+  // The file is found again: no longer gone.
+  writeFileSync(path, content);
+  await memory.reload();
+  assert.equal(memory.goneCount(), 0);
+});
+
+test('gone: remove() of a note, also of one no reload has seen, never counts it; the count survives a new SquadMemory over the same state', async t => {
+  const { squad, memory, seen, folder } = migration(t);
+  const backend = new FolderBackend(squad);
+  const kept = (await backend.add({ text: 'Kept note' })).note;
+  const removed = (await backend.add({ text: 'Removed note' })).note;
+  const unseen = (await backend.add({ text: 'Never reloaded' })).note;
+  await memory.reload();
+  await memory.remove(removed.id);
+  await memory.remove(unseen.id);
+  await memory.reload();
+  assert.equal(memory.goneCount(), 0);
+  assert.equal(seen.ids.includes(removed.id), false);
+  assert.deepEqual(memory.read().map(item => item.id), [kept.id]);
+
+  // The file of the kept note is lost; another window's SquadMemory with the same workspace state counts it.
+  unlinkSync(join(squad, noteFileName(kept)));
+  const other = new SquadMemory(memento(), {
+    folder: () => ({ status: 'ok', folder, relative: 'docs/memory' }),
+    seen: { get: () => seen.ids, set: ids => { seen.ids = [...ids]; } }
+  });
+  await other.reload();
+  assert.equal(other.goneCount(), 1);
+  // With the folder off it is 0, and nothing is asked of the seen store.
+  assert.equal(new SquadMemory(memento(), { seen: { get: () => ['x'], set: () => { throw new Error('no'); } } }).goneCount(), 0);
+});
+
+/* ---------- Review of part 4: one rule for "has a file", gone and Dismiss, Delete of a local note, one check for the reason ---------- */
+
+test('a Memento note whose text and scope a file already has is in the folder: not local, and its pin is kept on the folder copy', async t => {
+  const same = note('Shared fact about the API', { pinned: true });
+  const scoped = note('Scoped fact about the API', { repo: 'web' });
+  const other = note('Another fact for later');
+  const { squad, memory, storage } = migration(t, { local: [same, scoped, other] });
+  const backend = new FolderBackend(squad);
+  const copy = (await backend.add({ text: '  shared FACT about the api ' })).note;
+  await backend.add({ text: 'Scoped fact about the API', repo: 'api' });
+  await memory.reload();
+  assert.deepEqual(localIds(memory).sort(), [scoped.id, other.id].sort(), 'the same text in another scope is another note');
+  assert.equal(memory.isLocal(same.id), false);
+  assert.equal(memory.localState().some(item => item.id === same.id), false);
+  const result = await memory.move();
+  assert.deepEqual([result.moved, result.refused.length], [2, 0]);
+  assert.equal(memory.read().find(item => item.id === copy.id).pinned, true, 'the pin of the local note is not lost');
+  assert.equal(storage.values.get(storageKey).length, 3, 'the Memento is not changed');
+  assert.deepEqual(memory.localOnly(), []);
+});
+
+test('move(ids) of a note that has a copy by text skips it and still pins the folder copy', async t => {
+  const same = note('Pinned locally and filed', { pinned: true });
+  const { squad, memory } = migration(t, { local: [same] });
+  const copy = (await new FolderBackend(squad).add({ text: 'Pinned locally and filed' })).note;
+  await memory.reload();
+  const result = await memory.move([same.id]);
+  assert.deepEqual([result.moved, result.skipped], [0, 1]);
+  assert.equal(memory.read().find(item => item.id === copy.id).pinned, true);
+});
+
+test('gone: a file that housekeeping removes as a duplicate is forgotten, not counted', async t => {
+  const { squad, memory, seen } = migration(t);
+  const later = (await new FolderBackend(squad).add({ text: 'Same words', time: 1700000002000 })).note;
+  await memory.reload();
+  assert.equal(seen.ids.includes(later.id), true);
+  // A file with the same words and an earlier time arrives; the next write removes the later one as a duplicate.
+  const earlier = (await new FolderBackend(squad).add({ text: 'Same words', time: 1700000001000 })).note;
+  await memory.reload();
+  await memory.addChecked(['A different note'], 'You');
+  await memory.reload();
+  assert.equal(memory.read().some(item => item.id === later.id), false);
+  assert.equal(memory.read().some(item => item.id === earlier.id), true);
+  assert.equal(memory.goneCount(), 0);
+  assert.equal(seen.ids.includes(later.id), false);
+});
+
+test('dismissGone drops the gone ids from the seen list and deletes and restores nothing', async t => {
+  const { squad, memory, seen } = migration(t);
+  const backend = new FolderBackend(squad);
+  const kept = (await backend.add({ text: 'Kept note' })).note;
+  const lost = (await backend.add({ text: 'Lost note' })).note;
+  await memory.reload();
+  unlinkSync(join(squad, noteFileName(lost)));
+  await memory.reload();
+  assert.equal(memory.goneCount(), 1);
+  memory.dismissGone();
+  assert.equal(memory.goneCount(), 0);
+  assert.deepEqual(seen.ids, [kept.id]);
+  assert.deepEqual(readdirSync(squad), [noteFileName(kept)]);
+});
+
+test('removeLocal deletes a Memento-only note after nothing else: the file notes and other local notes stay; a note with a file is refused', async t => {
+  const gone = note('Delete me');
+  const stay = note('Keep me');
+  const { squad, memory, storage } = migration(t, { local: [gone, stay] });
+  const filed = (await new FolderBackend(squad).add({ text: 'Filed note' })).note;
+  await memory.reload();
+  await memory.removeLocal(gone.id);
+  assert.deepEqual(storage.values.get(storageKey).map(item => item.id), [stay.id]);
+  assert.deepEqual(localIds(memory), [stay.id]);
+  await assert.rejects(memory.removeLocal(filed.id), /no longer available/);
+  await assert.rejects(memory.removeLocal('nothing'), /no longer available/);
+  assert.equal(memory.read().length, 1);
+});
+
+test('localState gives a reason for every note move() would refuse: a control character and an over-long text included', async t => {
+  const control = note('Has a control \u0001 character');
+  const long = note('x'.repeat(301));
+  const fine = note('Fine note here');
+  const { memory } = migration(t, { local: [control, long, fine] });
+  await memory.reload();
+  const state = memory.localState();
+  const result = await memory.move();
+  assert.deepEqual(state.filter(item => item.reason).map(item => item.id).sort(), result.refused.map(item => item.id).sort());
+  assert.equal(result.refused.length, 2);
+  assert.equal(state.find(item => item.id === fine.id).reason, undefined);
+});
+
+test('the not-moved message does not end in two periods', async t => {
+  const { memory } = migration(t, { resolution: { status: 'refused', reason: 'it ends with a dot.' } });
+  await assert.rejects(memory.move(), error => error.message === 'Memory notes were not moved: it ends with a dot.');
+  const off = migration(t, { resolution: { status: 'off' } });
+  await assert.rejects(off.memory.move(), error => error.message === 'Memory notes were not moved: no memory folder is set.');
+});
+
+test('gone: the notes pruned to stay within 200 are not counted as gone', async t => {
+  const { squad, memory } = migration(t);
+  const backend = new FolderBackend(squad);
+  for (let index = 0; index < 200; index++) await backend.add({ text: `Shared note number ${index}`, time: 1700000000000 + index });
+  await memory.reload();
+  assert.equal(await memory.addChecked(['One more note'], 'Implement').then(result => result.pruned), 1);
+  await memory.reload();
+  assert.equal(memory.goneCount(), 0);
+});
