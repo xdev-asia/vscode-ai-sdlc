@@ -1842,6 +1842,8 @@
     "prepack": "npm run build",
     "test:load": "node e2e/run-daemon-load.cjs",
     "pack:web": "node scripts/pack-web.cjs",
+    "desktop:stage": "node scripts/desktop-stage.cjs",
+    "desktop:pack": "node scripts/desktop-stage.cjs && npm --prefix desktop run pack",
     "package": "vsce package --no-dependencies"
   },
   "dependencies": {

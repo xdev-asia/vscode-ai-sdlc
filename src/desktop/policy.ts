@@ -78,15 +78,18 @@ export function externalUrl(url: string): boolean {
 }
 
 /**
- * The permission names of Electron's permission handlers that the window knows about. **[Unverified]** The names are from memory
- * of Electron's documentation for `setPermissionRequestHandler` and `setPermissionCheckHandler`, not checked against the Electron
- * in use; the next plan checks them. `permissionAllowed` refuses a name that is not in this list as well.
+ * The permission names of Electron's permission handlers (`setPermissionRequestHandler` and `setPermissionCheckHandler`), as the
+ * `permission` parameter type of `desktop/node_modules/electron/electron.d.ts` (Electron 45.7.0) lists them. `permissionAllowed`
+ * refuses a name that is not in this list as well.
  */
 export const electronPermissions: readonly string[] = [
-  'clipboard-read', 'clipboard-sanitized-write', 'display-capture', 'fullscreen', 'geolocation', 'idle-detection', 'media',
-  'mediaKeySystem', 'midi', 'midiSysex', 'notifications', 'pointerLock', 'keyboardLock', 'openExternal', 'speaker-selection',
-  'storage-access', 'top-level-storage-access', 'window-management', 'unknown', 'fileSystem', 'hid', 'serial', 'usb',
-  'clipboard-write', 'deprecated-sync-clipboard-read'
+  'ar', 'automatic-fullscreen', 'background-fetch', 'background-sync', 'captured-surface-control', 'clipboard-read',
+  'clipboard-sanitized-write', 'deprecated-sync-clipboard-read', 'display-capture', 'fileSystem', 'fullscreen', 'geolocation',
+  'geolocation-approximate', 'hand-tracking', 'hid', 'idle-detection', 'keyboardLock', 'local-fonts', 'local-network',
+  'local-network-access', 'loopback-network', 'media', 'mediaKeySystem', 'midi', 'midiSysex', 'nfc', 'notifications',
+  'openExternal', 'payment-handler', 'periodic-background-sync', 'persistent-storage', 'pointerLock', 'screen-wake-lock', 'sensors',
+  'serial', 'smart-card', 'speaker-selection', 'storage-access', 'system-wake-lock', 'top-level-storage-access', 'usb', 'vr',
+  'web-app-installation', 'web-printing', 'window-management', 'unknown'
 ];
 
 /**
@@ -99,4 +102,34 @@ export const allowedPermissions: ReadonlySet<string> = new Set<string>();
 /** For `setPermissionRequestHandler` and `setPermissionCheckHandler`: refuses every permission the table does not allow. */
 export function permissionAllowed(permission: string): boolean {
   return allowedPermissions.has(permission);
+}
+
+/**
+ * The file name a save dialog starts with for a download the page started (spec section 4, *Downloads*): the name the page suggested, with
+ * any folder part, characters Windows refuses, control characters, and leading dots removed, at most 120 characters, or `download` when
+ * nothing is left. The user still chooses where it goes.
+ */
+export function downloadFileName(suggested: string): string {
+  const base = String(suggested).split(/[\\/]/).pop() ?? '';
+  const clean = base.replace(/[\u0000-\u001f<>:"|?*]/g, '_').replace(/^[.\s]+/, '').replace(/[.\s]+$/, '').slice(0, 120);
+  return clean || 'download';
+}
+
+/**
+ * Counts a refused navigation once. One navigation can raise `will-frame-navigate`, `will-navigate`, and `will-redirect` for the same URL,
+ * so a refusal of the URL that was refused less than `windowMs` ago is not counted again.
+ */
+export function createRefusalCounter(windowMs = 1000): { note(url: string, now?: number): void; count(): number } {
+  let total = 0;
+  let lastUrl: string | undefined;
+  let lastAt = 0;
+  return {
+    note(url: string, now: number = Date.now()): void {
+      if (url === lastUrl && now - lastAt < windowMs) return;
+      lastUrl = url;
+      lastAt = now;
+      total++;
+    },
+    count: () => total
+  };
 }

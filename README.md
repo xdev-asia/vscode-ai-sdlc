@@ -22,6 +22,19 @@ The extension runs on the machine that hosts the workspace. For remote workspace
 
 The extension ID changed to `xdev-asia.xdev-ai` in v0.2.1. If you installed the v0.2.0 preview (`xdev.xdev-ai`), disable it before using the new version, then add your API profiles and sign in to each Claude Code account again in the new extension.
 
+## Desktop app (preview)
+
+The desktop app is a window over the xDev AI page, signed in, with no browser tab and no Node.js on your computer. It is a preview. Download the installer from the `v<version>` release on [GitHub Releases](https://github.com/xdev-asia/vscode-ai-sdlc/releases) (a release that has no installer has no desktop app yet):
+
+- **Windows x64:** `xDev-AI-Setup-<version>-x64.exe`.
+- **macOS, Apple silicon (arm64):** `xDev-AI-<version>-arm64.dmg`. Open it and drag xDev AI to Applications.
+
+The release also lists `SHA256SUMS`. There is no Linux, Windows arm64, or Intel Mac installer yet.
+
+- **Unsigned.** The installers are not signed. On Windows, SmartScreen warns: choose **More info**, then **Run anyway**. On macOS, Gatekeeper refuses the first start: open **System Settings → Privacy & Security** and choose **Open Anyway** for xDev AI.
+- **Terminals' `PATH` on macOS.** When the app starts the daemon, it reads `PATH` once from your login shell, so terminals find tools such as `claude` and `git`. A daemon that was already running keeps the `PATH` it was started with.
+- **Updating stops the terminals.** Before you install a new version, choose **Stop daemon and terminals** in the app's menu, then install.
+
 ## Manage AI accounts
 
 Open **xDev AI** in the Activity Bar. The sidebar contains **Terminal Accounts** and **API Profiles**. To move a view to the right, run **View: Move View** from the Command Palette, select the view, and choose **New Secondary Side Bar Entry**.
