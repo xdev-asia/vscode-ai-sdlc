@@ -19,6 +19,27 @@ function result(extra) {
   });
 }
 
+test('25: the arguments of no role, mode or settings name xdev_squad_approve_all in a rule or a tool', () => {
+  for (const role of ['Lead', 'Implement', 'Review', 'Tests']) {
+    for (const mode of role === 'Lead' ? ['plan', 'work'] : ['work', 'plan']) {
+      for (const extra of [{}, { model: 'sonnet' }, { effort: 'high' }]) {
+        let args;
+        try {
+          args = workerArguments({ role, mode, prompt: 'p', system: 's', settings: { ...settings, ...extra } }, { system: '/tmp/x/system.md' });
+        } catch {
+          continue;
+        }
+        assert.ok(!args.some(arg => /approve_all|pending_approvals|mcp__xdev_ai/.test(arg)), `${role} ${mode}`);
+      }
+    }
+  }
+  for (const role of ['Lead', 'Implement', 'Review', 'Tests']) {
+    for (const mode of ['plan', 'work']) {
+      for (const commands of [['npm test'], ['*']]) assert.ok(!JSON.stringify(workerTools(role, mode, commands, true, true)).includes('approve_all'), `${role} ${mode}`);
+    }
+  }
+});
+
 test('worker arguments restrict tools by role and cap spending', () => {
   const args = workerArguments({ role: 'Implement', mode: 'work', prompt: 'Do it', system: 'You are Implement', settings: { ...settings, model: 'sonnet' } }, { system: '/tmp/x/system.md' });
   const value = flag => args[args.indexOf(flag) + 1];
@@ -80,6 +101,20 @@ test('worker environment points at the profile and drops other credentials', () 
   assert.equal(env.PATH, '/bin');
   assert.equal(env.ANTHROPIC_API_KEY, undefined);
   assert.equal(env.CLAUDECODE, undefined);
+});
+
+test('a worker never gets a review token: its code does not ask the MCP control for one', t => {
+  const { setMcpControl } = require('../dist/mcp-control.js');
+  const calls = [];
+  const never = name => () => { calls.push(name); throw new Error(`${name} must not be called by worker code`); };
+  setMcpControl({ reviewEnvironment: never('reviewEnvironment'), dropReview: never('dropReview'), environment: never('environment') });
+  t.after(() => setMcpControl(undefined));
+  const env = workerEnvironment(profile, { PATH: '/bin' }, 'linux', '/run/shim');
+  assert.equal(env.XDEV_AI_MCP_TOKEN, undefined);
+  assert.equal(env.XDEV_AI_MCP_URL, undefined);
+  assert.deepEqual(calls, []);
+  const source = readFileSync(require.resolve('../dist/squad-worker.js'), 'utf8');
+  assert.doesNotMatch(source, /reviewEnvironment|dropReview|mcp-control|mcpControl/);
 });
 
 test('a Review summary keeps 6,000 characters, other roles 2,000, and a gate reason 4,000', () => {

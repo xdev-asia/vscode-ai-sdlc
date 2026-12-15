@@ -55,6 +55,35 @@ export function approveAllKinds(value: unknown): BatchKind[] {
   return Array.isArray(value) ? [...new Set(value.filter(isBatchKind))] : [...defaultBatchKinds];
 }
 
+/** What the offers and the list need of the squad: the stand-in of a test has the same three members. */
+export type OfferSquad = Pick<SquadChat, 'snapshot' | 'currentStep'> & {
+  host?: { settings(role: 'Implement'): { allowedCommands?: readonly string[] } };
+  defaultBudget?(): number | undefined;
+};
+
+/** The commands the Implement worker may run, as the plan's workers are given them; absent when the window has no worker host. */
+export function implementCommandsOf(squad: OfferSquad): string[] | undefined {
+  try {
+    const found = squad.host?.settings('Implement').allowedCommands;
+    return found ? [...found] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * What `observeOffers` reads of a window, apart from the kinds and the push and deploy targets. The operations web and
+ * approve-all both build their offers from this one function, so the same state gives the same offers and seals.
+ */
+export function offerSourceOf(squad: OfferSquad, snapshot: ReturnType<OfferSquad['snapshot']> = squad.snapshot()): Omit<OfferSource, 'kinds' | 'pushes' | 'deploys'> {
+  return {
+    runs: snapshot.runs, busyRuns: snapshot.busyRuns, currentStep: run => squad.currentStep(run), workflow: snapshot.workflow,
+    plan: snapshot.plan, approver: snapshot.approver,
+    // A changed list of the commands workers may run changes what a yes to a plan means, so it changes the plan's seal.
+    allowedCommands: implementCommandsOf(squad), defaultBudgetUsd: squad.defaultBudget?.()
+  };
+}
+
 export interface PendingSource extends Omit<OfferSource, 'kinds'> {
   kinds?: readonly ApprovalKind[];
   /** The most runs that may work at once (xdevAi.squad.maxParallelRuns), and how many work now. */
@@ -428,6 +457,11 @@ export interface BatchDeps {
   audit: { record(source: AuditSource, action: string, ok: boolean, details?: Record<string, unknown>, error?: unknown): Promise<void> | void };
   /** The decision of the operations web that carries this batch out. */
   decision?: string;
+  /**
+   * The reviewer's yes, asked after every whole-call check passed and before anything is written or carried out: a VS Code
+   * dialog with the list. A no (or a failure to ask) refuses the whole call, which writes the one `approve_all` entry with ok false.
+   */
+  confirm?(items: readonly ApproveRef[], snapshot: ApproveSnapshot): boolean | Promise<boolean>;
 }
 
 export type BatchOrigin = GateOrigin & { via: 'approve-all' };
@@ -501,6 +535,17 @@ export async function approveBatch(
 
   deps.store.running = true;
   try {
+    if (deps.confirm) {
+      // Another batch is refused while this one waits for its yes.
+      let yes = false, failure: string | undefined;
+      try {
+        yes = await deps.confirm(chosen, snapshot);
+      } catch (error) {
+        failure = messageOf(error);
+      }
+      if (failure !== undefined) return refuse(`The confirmation could not be asked (${failure}). Nothing was done.`);
+      if (!yes) return refuse('Declined. Nothing was done.');
+    }
     try {
       await deps.audit.record(source, 'approve_all', true, {
         snapshot: snapshot.id, surface: origin.from, count: chosen.length, kinds, ...(deps.decision ? { decision: deps.decision } : {})

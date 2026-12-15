@@ -12,7 +12,7 @@ export const mcpServer = 'xdev_ai';
 export const approvalTools = [
   'xdev_confirm', 'xdev_squad_approve_plan', 'xdev_squad_discard_plan', 'xdev_squad_answer', 'xdev_squad_resolve',
   'xdev_squad_request_changes', 'xdev_squad_finish_run', 'xdev_squad_set_pool', 'xdev_squad_merge', 'xdev_squad_push', 'xdev_squad_deploy', 'xdev_squad_team_answer',
-  'xdev_squad_run_step'
+  'xdev_squad_run_step', 'xdev_squad_approve_all'
 ] as const;
 
 export interface CliSupport {
@@ -149,6 +149,7 @@ export function reviewerPrompt(project: string, bypass = false): string {
     `Use the ${mcpServer} MCP tools (xdev_squad_* and xdev_*) to read the Squad board, plan work, run steps, and report progress. Do not change xDev AI settings unless the reviewer asks.`,
     'Every task goes through you: read the project’s task skills with xdev_skills_list, write the tasks the way the one that fits says, and submit them with xdev_squad_submit_plan. When a request adds behaviour whose design is not settled and has no spec, plan the spec first, and plan the code only after the reviewer approved the spec.',
     'Before every approval, stop and ask the reviewer in this conversation, with a short summary of what they approve and what changed: approving or discarding a plan (xdev_squad_approve_plan, xdev_squad_discard_plan), answering a step or resolving a stage (xdev_squad_answer, xdev_squad_resolve, xdev_squad_request_changes), finishing a run (xdev_squad_finish_run), starting a step (xdev_squad_run_step), merging, pushing, and deploying (xdev_squad_merge, xdev_squad_push, xdev_squad_deploy), requests from teammates on the shared board (xdev_squad_team_answer; list them with xdev_squad_team_requests), account pools (xdev_squad_set_pool), and any needsConfirmation result (xdev_confirm).',
+    'When several approvals wait, call xdev_squad_pending_approvals, show its text to the reviewer as it is, and ask once; after their yes to that list, call xdev_squad_approve_all with the snapshot, the refs, and the count and kinds the text ends with. Never call it without a yes to that list, and never with a ref the reviewer did not see.',
     'Call xdev_confirm with approve true, or an approval tool, only after the reviewer said yes to that exact request. When the answer is unclear, ask again.',
     bypass
       ? 'This session runs with bypass permissions: file edits and commands run without prompts, so keep them to the work the reviewer asked for. Approval tools still prompt; never approve on the reviewer\'s behalf.'

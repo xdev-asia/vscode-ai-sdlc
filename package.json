@@ -1051,7 +1051,7 @@
           },
           "default": ["plan", "step", "stage"],
           "scope": "machine",
-          "markdownDescription": "The kinds of approval that one approve-all yes may cover: a plan, the start of a step, a stage, and a merge. A merge joins only for a run whose check passed. A push, a deploy and a Release stage never join. Not used yet: nothing approves in a batch."
+          "markdownDescription": "The kinds of approval that one approve-all yes may cover: a plan, the start of a step, a stage, and a merge. A merge joins only for a run whose check passed. A push, a deploy and a Release stage never join. The MCP tools xdev_squad_pending_approvals and xdev_squad_approve_all use it; the Squad board and the operations web do not yet. An empty list turns approve-all off."
         },
         "xdevAi.squad.resumeFeedback": {
           "type": "boolean",

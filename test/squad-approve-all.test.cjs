@@ -716,3 +716,63 @@ test('a step shows its effort, and the default budget is part of its seal', () =
   assert.notEqual(other.items[0].seal, list.items[0].seal);
   assert.equal(other.items[0].ref, list.items[0].ref);
 });
+
+test('the confirm hook is asked after every whole-call check and before anything is written; a no or a failure refuses with one entry', async () => {
+  const asks = [];
+  const w = world();
+  w.deps.confirm = (items, snapshot) => { asks.push([items.map(item => item.kind), snapshot.id]); return true; };
+  // A refused call asks nobody.
+  const { list, id } = w.take();
+  const refs = list.items.map(item => item.ref);
+  await w.go(id, [...refs, 'merge:00000000']);
+  await w.go('00000000', refs);
+  assert.deepEqual(asks, []);
+  assert.equal(w.audited.length, 2);
+  // A mismatch of count is a whole-call check too.
+  const mismatched = w.take();
+  await w.go(mismatched.id, mismatched.list.items.map(item => item.ref), asked, undefined, { count: 1 });
+  assert.deepEqual(asks, []);
+  // A yes is asked once with the items the call names, before the intent is written.
+  const yes = w.take();
+  w.deps.audit = { record: (...args) => { w.audited.push([asks.length, ...args]); return Promise.resolve(); } };
+  w.audited.length = 0;
+  const done = await w.go(yes.id, yes.list.items.map(item => item.ref));
+  assert.deepEqual(asks, [[['plan', 'stage', 'step', 'step'], yes.id]]);
+  assert.equal(w.audited[0][0], 1, 'the entry is written after the yes');
+  assert.equal(done.summary.approved + done.summary.started, 4);
+
+  for (const answer of [() => false, () => { throw new Error('no window'); }]) {
+    const n = world();
+    n.deps.confirm = answer;
+    const result = await n.all();
+    assert.ok(result.refused);
+    assert.deepEqual(n.calls, []);
+    assert.deepEqual(n.audited.map(entry => [entry[1], entry[2]]), [['approve_all', false]]);
+    assert.equal(n.store.running, false, 'the batch lock is released');
+  }
+});
+
+test('offerSourceOf builds from the snapshot it is given and reads the squad no second time', () => {
+  const { offerSourceOf } = require('../dist/squad-approve-all.js');
+  let reads = 0;
+  const first = { runs: [{ id: 'a' }], busyRuns: [], workflow: undefined, plan: undefined, approver: 'human' };
+  const squad = { snapshot: () => { reads++; return { ...first, runs: [{ id: 'later' }] }; }, currentStep: () => 0 };
+  const source = offerSourceOf(squad, first);
+  assert.equal(reads, 0);
+  assert.deepEqual(source.runs, [{ id: 'a' }]);
+  assert.equal(offerSourceOf(squad).runs[0].id, 'later');
+  assert.equal(reads, 1);
+});
+
+test('while a batch waits for its yes, another is refused', async () => {
+  const w = world();
+  let release;
+  w.deps.confirm = () => new Promise(resolve => { release = resolve; });
+  const one = w.take(), two = w.take();
+  const first = w.go(one.id, one.list.items.map(item => item.ref));
+  await ticks();
+  const second = await w.go(two.id, two.list.items.map(item => item.ref));
+  assert.match(second.refused, /Another approve-all is running/);
+  release(true);
+  assert.equal((await first).refused, undefined);
+});

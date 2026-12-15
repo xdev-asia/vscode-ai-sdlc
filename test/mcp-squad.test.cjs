@@ -90,7 +90,7 @@ test('an MCP client leads Squad: it hands tasks to accounts, runs the steps, and
   const names = () => xdevMcpTools(chat, accounts, list, host).map(tool => tool.name).filter(name => name.startsWith('xdev_squad'));
   assert.deepEqual(names(), []);
   squadLevel = 'read';
-  assert.deepEqual(names(), ['xdev_squad_status', 'xdev_squad_run', 'xdev_squad_team_requests', 'xdev_squad_team_board', 'xdev_squad_wait', 'xdev_squad_session', 'xdev_squad_step_activity', 'xdev_squad_chats', 'xdev_squad_worktrees', 'xdev_squad_storage', 'xdev_squad_templates', 'xdev_squad_mcp_servers', 'xdev_squad_workspace_commands', 'xdev_squad_service_commands']);
+  assert.deepEqual(names(), ['xdev_squad_status', 'xdev_squad_run', 'xdev_squad_team_requests', 'xdev_squad_team_board', 'xdev_squad_wait', 'xdev_squad_session', 'xdev_squad_step_activity', 'xdev_squad_chats', 'xdev_squad_worktrees', 'xdev_squad_storage', 'xdev_squad_templates', 'xdev_squad_mcp_servers', 'xdev_squad_workspace_commands', 'xdev_squad_service_commands', 'xdev_squad_pending_approvals']);
   squadLevel = 'run';
   const call = caller(xdevMcpTools(chat, accounts, list, host));
 
@@ -2091,4 +2091,40 @@ test('a step and a run carry their token counts and cache hit rate, and one from
   const groups = overview.usage.groups.map(group => [group.role, group.tokens, group.counts, group.cacheHitRate, group.stepsWithCounts]).sort((x, y) => x[0].localeCompare(y[0]));
   assert.deepEqual(groups, [['Implement', 43_912, undefined, undefined, 0], ['Review', 500, undefined, undefined, 0]]);
   assert.deepEqual(overview.usage.accounts, []);
+});
+
+test('24: an existing tool returns the same result and writes the same audit entries with the review token as without it', { timeout: 20_000 }, async t => {
+  const xdevMcpTools = loadTools(t);
+  const outcomes = [];
+  for (const review of [false, true]) {
+    const { chat, accounts, profiles } = await squadWith();
+    const audited = [];
+    const host = {
+      level: () => 'manage', squadLevel: () => 'run', confirm: async () => false,
+      audit: (action, ok, details, error) => audited.push([action, ok, details, error?.message])
+    };
+    const tools = xdevMcpTools(chat, accounts, { list: async () => profiles }, host);
+    const signal = new AbortController().signal;
+    const seen = [];
+    // A read tool, a squadRunTool, and a manageTool, each with a result or an error.
+    for (const [name, args] of [
+      ['xdev_squad_status', {}], ['xdev_squad_run', { runId: 'nope' }], ['xdev_squad_run_step', { runId: 'nope' }],
+      ['xdev_account_set_note', { id: 'claude:nope', note: 'x' }], ['xdev_squad_discard_plan', {}]
+    ]) {
+      const tool = tools.find(candidate => candidate.name === name);
+      assert.ok(tool, name);
+      try {
+        seen.push([name, 'result', JSON.parse(JSON.stringify(await tool.run(args, signal, { review })))]);
+      } catch (error) {
+        seen.push([name, 'error', error.message]);
+      }
+    }
+    outcomes.push({ seen, audited });
+  }
+  assert.ok(outcomes[0].seen.some(item => item[1] === 'result'), 'a result is compared');
+  assert.ok(outcomes[0].seen.some(item => item[1] === 'error'), 'an error is compared');
+  assert.ok(outcomes[0].audited.length > 0, 'audit entries are compared');
+  const strip = value => JSON.parse(JSON.stringify(value).replaceAll(/[0-9a-f]{8}-[0-9a-f-]{27}/g, 'uuid'));
+  assert.deepEqual(strip(outcomes[1].seen), strip(outcomes[0].seen));
+  assert.deepEqual(strip(outcomes[1].audited), strip(outcomes[0].audited));
 });

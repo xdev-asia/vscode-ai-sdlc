@@ -54,6 +54,27 @@ test('starting a step is an approval: it asks Allow once like the others', () =>
   assert.ok(allowsApproval('mcp__xdev_ai__xdev_squad_run_step'));
 });
 
+test('21: approving all at once is an approval that asks Allow once, and listing what waits is not', () => {
+  const { approvalAskSettings } = require('../dist/remote-review.js');
+  assert.ok(approvalTools.includes('xdev_squad_approve_all'));
+  assert.ok(!approvalTools.includes('xdev_squad_pending_approvals'), 'it changes nothing, so it does not ask');
+  const ask = approvalAskSettings().permissions.ask;
+  assert.ok(ask.includes('mcp__xdev_ai__xdev_squad_approve_all'));
+  assert.ok(!ask.includes('mcp__xdev_ai__xdev_squad_pending_approvals'));
+  assert.ok(allowsApproval('mcp__xdev_ai__xdev_squad_approve_all'));
+  assert.ok(!allowsApproval('mcp__xdev_ai__xdev_squad_pending_approvals'));
+  // A settings file that allows it stops the launch, as for every approval tool.
+  assert.deepEqual(checkClaudeSettings(JSON.stringify({ permissions: { allow: ['mcp__xdev_ai__xdev_squad_approve_all'] } })).allowRules, ['mcp__xdev_ai__xdev_squad_approve_all']);
+  for (const bypass of [false, true]) {
+    const prompt = reviewerPrompt('shop-api', bypass);
+    assert.ok(prompt.includes('xdev_squad_approve_all') && prompt.includes('xdev_squad_pending_approvals'));
+    assert.match(prompt, /show its text to the reviewer as it is, and ask once/);
+    assert.match(prompt, /the snapshot, the refs, and the count and kinds the text ends with/);
+    assert.match(prompt, /Never call it without a yes to that list, and never with a ref the reviewer did not see/);
+    assert.ok(!prompt.includes('\n') && !prompt.includes('"'));
+  }
+});
+
 test('settings files: approving rules stop the launch, skipping modes and hooks are reported, bad JSON is reported', () => {
   assert.equal(checkClaudeSettings(undefined), undefined);
   assert.equal(checkClaudeSettings(''), undefined);

@@ -179,12 +179,12 @@ export function mcpContext(
   };
   const workflowTool = (name: string, description: string, readOnly: boolean,
     properties: Properties, run: McpTool['run'], required?: string[]): McpTool =>
-    tool(`xdev_${name}`, description, readOnly, properties, async (args, signal) => {
+    tool(`xdev_${name}`, description, readOnly, properties, async (args, signal, caller) => {
       squad.customizations.requireTool('xdev_sdlc');
-      if (readOnly) return run(args, signal);
+      if (readOnly) return run(args, signal, caller);
       // A change to the workflow is written to the audit log, like every other change made through MCP.
       try {
-        const result = await run(args, signal);
+        const result = await run(args, signal, caller);
         host?.audit?.(name, true, args);
         return result;
       } catch (error) {
@@ -219,10 +219,10 @@ export function mcpContext(
   /** A tool that changes accounts: needs the manage level and is written to the audit log. */
   const manageTool = (name: string, description: string, destructive: boolean, properties: Properties,
     run: McpTool['run'], required?: string[]): McpTool =>
-    tool(`xdev_${name}`, description, destructive ? 'destructive' : 'write', properties, async (args, signal) => {
+    tool(`xdev_${name}`, description, destructive ? 'destructive' : 'write', properties, async (args, signal, caller) => {
       requireManage();
       try {
-        const result = await run(args, signal);
+        const result = await run(args, signal, caller);
         // A change the user declined did not happen; a request that waits for an answer is recorded when it is answered.
         const outcome = result as { done?: unknown; needsConfirmation?: unknown } | undefined;
         if (outcome?.done === false && !outcome.needsConfirmation) host?.audit?.(name, false, auditArgs(name, args), new Error('Declined by the user.'));

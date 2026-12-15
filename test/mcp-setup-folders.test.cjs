@@ -205,3 +205,72 @@ test('the permission pick says that the permissions apply to every folder', asyn
   assert.match(asked[1].options.title, /in a$/);
   assert.match(asked[1].options.placeHolder, /every folder/);
 });
+
+test('a review token is dropped when the server stops, restarts, or its token is rotated', async t => {
+  const { command, folders, window: opened } = await open(t, ['a'], [keep]);
+  const control = mcpControl();
+  await command(folders[0].uri.fsPath);
+  // A new connection for every call: fetch keeps sockets alive, and one to the stopped server would be reused.
+  const status = (url, token) => new Promise((resolve, reject) => {
+    const request = require('node:http').request(url, { method: 'POST', agent: false, headers: { Authorization: `Bearer ${token}` } }, response => { response.resume(); resolve(response.statusCode); });
+    request.on('error', reject);
+    request.end();
+  });
+
+  // Stop and start: the old token is not known to the new run, and a new one works.
+  let main = await control.environment();
+  const stopped = await control.reviewEnvironment('s1');
+  assert.notEqual(await status(main.XDEV_AI_MCP_URL, stopped.XDEV_AI_MCP_TOKEN), 401);
+  control.stop();
+  assert.deepEqual(await control.reviewEnvironment('s1'), {}, 'nothing while stopped');
+  await control.start();
+  main = await control.environment();
+  assert.equal(await status(main.XDEV_AI_MCP_URL, stopped.XDEV_AI_MCP_TOKEN), 401, 'a token of the earlier run');
+  const again = await control.reviewEnvironment('s1');
+  assert.notEqual(await status(main.XDEV_AI_MCP_URL, again.XDEV_AI_MCP_TOKEN), 401);
+
+  // Restart.
+  await control.restart();
+  main = await control.environment();
+  assert.equal(await status(main.XDEV_AI_MCP_URL, again.XDEV_AI_MCP_TOKEN), 401, 'after a restart');
+
+  // Rotating the main token restarts the server: every open review token gets 401, and so does the old main token.
+  const before = await control.reviewEnvironment('s2');
+  const oldMain = main.XDEV_AI_MCP_TOKEN;
+  const original = vscode.window.showWarningMessage;
+  vscode.window.showWarningMessage = async (message, options, label) => label;
+  try {
+    await opened.commands.get('xdevAi.rotateMcpToken')();
+  } finally {
+    vscode.window.showWarningMessage = original;
+  }
+  main = await control.environment();
+  assert.notEqual(main.XDEV_AI_MCP_TOKEN, oldMain);
+  assert.equal(await status(main.XDEV_AI_MCP_URL, before.XDEV_AI_MCP_TOKEN), 401, 'after a rotate');
+  assert.equal(await status(main.XDEV_AI_MCP_URL, oldMain), 401);
+  assert.notEqual(await status(main.XDEV_AI_MCP_URL, main.XDEV_AI_MCP_TOKEN), 401);
+});
+
+test('a review session gets a token of its own that the server accepts until it is replaced or dropped', async t => {
+  const { command, folders } = await open(t, ['a'], [keep]);
+  const control = mcpControl();
+  assert.deepEqual(await control.reviewEnvironment('s1'), {}, 'nothing while the server is stopped');
+  await command(folders[0].uri.fsPath);
+  const main = await control.environment();
+  const first = await control.reviewEnvironment('s1');
+  assert.equal(first.XDEV_AI_MCP_URL, main.XDEV_AI_MCP_URL);
+  assert.match(first.XDEV_AI_MCP_TOKEN, /^[a-f0-9]{64}$/);
+  assert.notEqual(first.XDEV_AI_MCP_TOKEN, main.XDEV_AI_MCP_TOKEN);
+  const status = async token => (await fetch(main.XDEV_AI_MCP_URL, { method: 'POST', headers: { Authorization: `Bearer ${token}` } })).status;
+  assert.notEqual(await status(first.XDEV_AI_MCP_TOKEN), 401);
+  assert.notEqual(await status(main.XDEV_AI_MCP_TOKEN), 401);
+  const second = await control.reviewEnvironment('s1');
+  assert.notEqual(second.XDEV_AI_MCP_TOKEN, first.XDEV_AI_MCP_TOKEN, 'a continued review gets a new token');
+  assert.equal(await status(first.XDEV_AI_MCP_TOKEN), 401);
+  assert.notEqual(await status(second.XDEV_AI_MCP_TOKEN), 401);
+  const other = await control.reviewEnvironment('s2');
+  control.dropReview('s1');
+  assert.equal(await status(second.XDEV_AI_MCP_TOKEN), 401);
+  assert.notEqual(await status(other.XDEV_AI_MCP_TOKEN), 401, 'another session keeps its token');
+  assert.notEqual(await status(main.XDEV_AI_MCP_TOKEN), 401);
+});
