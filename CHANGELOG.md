@@ -30,6 +30,7 @@
 
 ### Fixed
 
+- **On Windows, closing a terminal in the web page or the desktop app no longer opens an empty console window.** node-pty ends a terminal on Windows by starting a helper program, and the terminal host has no console of its own, so each helper opened a visible console (a Windows Terminal tab) that stayed open. The terminal host now starts it hidden.
 - **The knowledge repository's checks and Update no longer run git together.** The check every 15 minutes, the status and **Update Knowledge Repository** now take turns on the clone, so a fetch and an update cannot move its refs at the same time.
 - **The quota status line's clock can be fixed with `XDEV_AI_QUOTA_NOW`** (seconds; anything that is not a number is ignored). The tests use it so a slow shell start cannot make a fresh stamp look old.
 - **A takeover finds the old worker's transcript when the file's time lags the clock.** When a worker stopped without naming its session, the transcript written right after the step started could be missed on Windows, where a file's time can be a few milliseconds behind the clock, so the new account got no `progress`. Squad now allows 100 ms of lag, which can also take a transcript written up to 100 ms before the step began.
