@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.43.0 - 2026-12-16
+
 ### Added
 
 - **The Squad board has an Approve all (N) button.** It shows in the header only while something waits that approve-all can approve (plans, stages and step starts by default; `xdevAi.squad.approveAllKinds` names the kinds, and `[]` turns it off). A click shows one VS Code dialog with the whole list, as the MCP tool does, and Cancel changes nothing and writes one `approve_all` entry with ok false; after a yes each item goes through the code its own button uses, with the same rules as `xdev_squad_approve_all` (an item that changed since the list, a Release stage and a push are not approved), and the board's status line gives the summary. The page sends only the click, no refs or seals, so what is approved is the list the dialog showed. The audit log has the same `approve_all` and `approve_all_<kind>` entries as the MCP tool, with surface `vscode`.
