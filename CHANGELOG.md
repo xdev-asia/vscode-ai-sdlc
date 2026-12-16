@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.43.1 - 2026-12-16
+
+### Changed
+
+- **The operations server has the first part of company sign-in (OIDC), not turned on yet.** Two new modules: one checks sign-in with the company's identity provider (discovery, signing keys, code exchange with PKCE, ID token checks), and one keeps the record of reads and the security log as monthly files. Nothing calls them in this version, so the operations web works as before; the next parts connect them.
+
 ## 0.43.0 - 2026-12-16
 
 ### Added
