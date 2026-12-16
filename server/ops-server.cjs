@@ -18,7 +18,7 @@ const { join, resolve } = require('node:path');
 const { Library } = require('./library.cjs');
 const { PayloadError, Store, readPayload } = require('./store.cjs');
 const { readBaseline, valueCsv, valueRows } = require('./value.cjs');
-const { allLimits, isHex, offerKinds, mayDecide, mayDecideOffer, refPattern, staleMs } = require('./store.cjs');
+const { allLimits, isHex, offerKinds, mayDecide, mayDecideOffer, refPattern, staleMs, usernamePattern } = require('./store.cjs');
 const { Push, PUSH_KINDS, OWNER_KINDS, PUSH_HOSTS, limits: pushLimits, endpointOf, readSubscription, subjectOf } = require('./push.cjs');
 /** A merge, a push, and a deploy need the password typed this recently; they use the git sign-in of the machine's owner. */
 const strongKinds = ['merge', 'push', 'deploy'];
@@ -27,7 +27,6 @@ const freshPasswordMs = 10 * 60_000;
 const asking = { seconds: 3, busySeconds: 5, busyMachines: 50 };
 
 const roles = ['Admin', 'Lead', 'Member', 'Viewer'];
-const usernamePattern = /^[a-z0-9][a-z0-9._-]{1,31}$/;
 const tokenPattern = /^xdo_[A-Za-z0-9_-]{43}$/;
 const projectPattern = /^[0-9a-f]{16}$/;
 const cookieName = 'xdev_ops';
