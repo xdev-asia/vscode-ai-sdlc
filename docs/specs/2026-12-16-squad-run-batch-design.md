@@ -1,6 +1,6 @@
 # Squad run: one review at the end, and a commit message for the whole run
 
-Status: **draft, waiting for the reviewer.** The reviewer approved the spec plan (A and B below) on 2026-12-16. Nothing here is built. Code follows after the reviewer approves this spec and the plan (`docs/sdlc-standard.md`).
+Status: **draft, waiting for the reviewer.** The reviewer approved the spec plan (A and B below) on 2026-12-16, then asked Lead to choose the open questions ("bạn suy nghĩ xem nào hướng nào phù hợp"); Lead's choices are under Decisions. Nothing here is built. Code follows after the reviewer approves this spec and the plan (`docs/sdlc-standard.md`).
 
 Read from: `main` at `8d66e0f`. A claim about current behaviour cites `file:line` and was read in that file. **[Inference]** is a conclusion drawn from what was read; **[Unverified]** was not read in the code.
 
@@ -15,7 +15,7 @@ Both came up in the T5 run `7f01aecd` (PR #107, released in 0.44.0).
 ## Goal
 
 1. A run's commit says what the whole run did, without a rewrite by hand.
-2. A new approver, `ai-batch`, runs every step of a run one after another, with no AI review between them, and reviews once at the end. The review at the end sees the whole change.
+2. A new approver, `ai-end`, runs every step of a run one after another, with no AI review between them, and reviews once at the end. The review at the end sees the whole change.
 3. Everything that stops a run today for a reason other than the review still stops it: a blocked step (a question), a failed step, checks that still fail after their fix rounds, a usage limit with `onUsageLimit: stop`. Merging, pushing and deploying still wait for a person.
 
 ## Non-goals
@@ -54,47 +54,47 @@ Also in this run:
 - Fix the review findings of T5 sign-in: email case, timing, merged re-checks, pages
 ```
 
-[Inference] The first Implement step usually carries the main change of a plan. Open question 1 asks whether the subject should be the run's name instead.
+[Inference] The first Implement step usually carries the main change of a plan. The run's name is not used as the subject: it comes from the request to Lead (`runName`, `src/squad-types.ts:943`), which is an instruction, not a commit subject; in the T5 run it read "T5 OIDC sign-in, everything left after part 1 (PR #105, merged in 0.43.1) in one run and one pull request, as the user asked: …". The workers' messages follow `xdevAi.squad.commitConvention` or the repository's `git log` (`package.json:1608`).
 
 The description of `xdevAi.squad.commitConvention` (`package.json:1608`) says "Squad commits a run with the message of its last Implement step"; it changes to describe the table above.
 
-### B. The approver `ai-batch`
+### B. The approver `ai-end`
 
-`approvers` (`src/squad-types.ts:121`) gains `'ai-batch'`. In `runStep` (`src/squad-run.ts:797-826`), after a step ends `done` and its checks pass (or there are none):
+`approvers` (`src/squad-types.ts:121`) gains `'ai-end'`. In `runStep` (`src/squad-run.ts:797-826`), after a step ends `done` and its checks pass (or there are none):
 
-1. If the approver is `ai-batch` and a later step of the run is still to run, **skip `gateStep`** and start the next step, as `ai` does after a passing review (`:816-824`). The chat says, once per step: `<role>: done. No review now (approver ai-batch); the run is reviewed once at the end.`
-2. If the approver is `ai-batch` and this is the **last** step to run (`currentStep` is `-1` after it), run `gateStep` once. Its evidence is already the whole run's change, because `gateChanges` reads the worktree's uncommitted changes (`:1430`), and these hold every step of the run **[Inference]**. Its system text adds one sentence: `This is the only review of the run: judge the whole change against the request, not only this step.` The verdict is kept on that step as today (`:1487`).
+1. If the approver is `ai-end` and a later step of the run is still to run, **skip `gateStep`** and start the next step, as `ai` does after a passing review (`:816-824`). The chat says, once per step: `<role>: done. No review now (approver ai-end); the run is reviewed once at the end.`
+2. If the approver is `ai-end` and this is the **last** step to run (`currentStep` is `-1` after it), run `gateStep` once. Its evidence is already the whole run's change, because `gateChanges` reads the worktree's uncommitted changes (`:1430`), and these hold every step of the run **[Inference]**. Its system text adds one sentence: `This is the only review of the run: judge the whole change against the request, not only this step.` The verdict is kept on that step as today (`:1487`).
 3. Then the run closes as today (`afterStep`, `:1810-1813`). A `changes` verdict does not reopen anything: the person reads it and uses Request changes, which adds an Implement step and reopens the run (`xdev_squad_request_changes`).
 
-What still stops an `ai-batch` run, unchanged: a step that ends `blocked` or `failed` (`:800`, `status !== 'done'`), checks that still fail after `maxFixRounds` (`:803-805`), a next step with no worktree (`:821`), a usage limit with `onUsageLimit: stop` **[Inference]**.
+What still stops an `ai-end` run, unchanged: a step that ends `blocked` or `failed` (`:800`, `status !== 'done'`), checks that still fail after `maxFixRounds` (`:803-805`), a next step with no worktree (`:821`), a usage limit with `onUsageLimit: stop` **[Inference]**.
 
-A plan whose last step is a **Review** step: that Review step runs as a step like any other (it writes a report and changes nothing). The final `gateStep` then runs after it, and its evidence includes the Review step's summary. Open question 2 asks whether to skip the gate when the plan ends with a Review step, to save that cost.
+A plan whose last step is a **Review** step: that Review step runs as a step like any other (it writes a report and changes nothing). The final `gateStep` still runs after it, and its evidence includes the Review step's summary. Why it is kept: in the T5 run the gate after the Review step cost $1.28 and found three deviations from the spec that the Review step had missed, one of them medium (an owner without a password could not set one on the page, spec part 5).
 
-Where `ai-batch` shows:
+Where `ai-end` shows:
 
 | Place | Change |
 | --- | --- |
-| `src/squad-types.ts:121` | `['human', 'ai+human', 'ai', 'ai-batch']` |
+| `src/squad-types.ts:121` | `['human', 'ai+human', 'ai', 'ai-end']` |
 | `src/squad-plan.ts:410` | the error lists the four values |
 | `src/squad-html.ts:46-50` | a fourth option: `AI: run every step, review once at the end` |
-| `media/squad-chat.js:88-92` | the text for `ai-batch`: `You start the first step. Every step then starts the next with no review between them; Lead's account reviews the whole run once at the end. A question, a failed step, or failing checks stop and wait for you. Merging always waits for you.` |
-| `media/squad-chat.js:533` | `'ai-batch': 'AI reviews at the end'` |
+| `media/squad-chat.js:88-92` | the text for `ai-end`: `You start the first step. Every step then starts the next with no review between them; Lead's account reviews the whole run once at the end. A question, a failed step, or failing checks stop and wait for you. Merging always waits for you.` |
+| `media/squad-chat.js:533` | `'ai-end': 'AI reviews at the end'` |
 | `src/project-setup.ts:40` | the options list the four values |
-| `package.json` `xdevAi.squad.approver` | enum and `enumDescriptions` gain `ai-batch` |
-| `server/store.cjs:129` | `oneOf(..., ['human', 'ai+human', 'ai', 'ai-batch'], ...)`, so the operations web shows it and does not drop it |
+| `package.json` `xdevAi.squad.approver` | enum and `enumDescriptions` gain `ai-end` |
+| `server/store.cjs:129` | `oneOf(..., ['human', 'ai+human', 'ai', 'ai-end'], ...)`, so the operations web shows it and does not drop it |
 | `src/mcp-squad-run.ts:61` | none: the enum is built from `approvers` |
 
-`xdevAi.squad.approver` may be set to `ai-batch` as the default for new runs, like the others.
+`xdevAi.squad.approver` may be set to `ai-end` as the default for new runs, like the others.
 
 ## What it changes for cost
 
-[Inference] For a run of n steps with checks, `ai-batch` pays for one review instead of n. In the T5 run the five per-step reviews of steps 0 to 4 cost $5.57 (by the reviews' own `costUsd`). The final review reads a larger diff, so it may cost more than one per-step review.
+[Inference] For a run of n steps with checks, `ai-end` pays for one review instead of n. In the T5 run the five per-step reviews of steps 0 to 4 cost $5.57 (by the reviews' own `costUsd`). The final review reads a larger diff, so it may cost more than one per-step review.
 
 ## Files
 
 | File | Change |
 | --- | --- |
-| `src/squad-run.ts` | `commitMessage` (A); `runStep` skips the gate until the last step for `ai-batch`, and the sentence for the final gate (B) |
+| `src/squad-run.ts` | `commitMessage` (A); `runStep` skips the gate until the last step for `ai-end`, and the sentence for the final gate (B) |
 | `src/squad-types.ts` | `approvers` |
 | `src/squad-plan.ts` | the error text |
 | `src/squad-html.ts`, `media/squad-chat.js` | the option and its texts |
@@ -107,15 +107,17 @@ Where `ai-batch` shows:
 
 - **A**, a unit test of `commitMessage`: no message gives the run's name; one message is kept whole; three messages give the first whole and two `- <subject>` lines; a repeated subject is listed once; a step in another repository is not listed; the trailers are added once at the end.
 - **B**, with the fake worker host of the existing Squad tests (`test/squad-claude-workers.test.cjs`, `test/squad-checks.test.cjs`):
-  - a three-step `ai-batch` run starts each step after the one before with no gate call, then calls the gate once after the last step;
+  - a three-step `ai-end` run starts each step after the one before with no gate call, then calls the gate once after the last step;
   - the final gate's system text has the sentence about the whole run;
   - a step that ends `blocked` stops the run, and so do checks that fail after their fix rounds;
   - `ai` still stops at a `changes` verdict (no regression);
-  - `approve` accepts `ai-batch` and refuses an unknown value with the four names;
-  - the operations web keeps `approver: 'ai-batch'` in a picture (`server/store.cjs`).
+  - `approve` accepts `ai-end` and refuses an unknown value with the four names;
+  - the operations web keeps `approver: 'ai-end'` in a picture (`server/store.cjs`).
 
-## Open questions for the reviewer
+## Decisions
 
-1. **The subject of a run's commit:** the first Implement step's subject (this draft), or the run's name with every step listed under it?
-2. **A plan that ends with a Review step under `ai-batch`:** still run the final AI gate after it (this draft, costs one more review), or skip the gate because the Review step already reviewed the whole run?
-3. **The name:** `ai-batch`, or another, such as `ai-end`?
+Chosen by Lead on 2026-12-16 at the reviewer's request; the reviewer approves or changes them with the spec.
+
+1. **The subject of a run's commit** is the first Implement step's subject, with the later steps listed under it (part A). Not the run's name, which is the request to Lead.
+2. **A plan that ends with a Review step under `ai-end`** still gets the final AI gate (part B), for the reason measured in the T5 run.
+3. **The name** is `ai-end`. `ai-batch` could be read as approving many items at once, which is Approve all (`docs/specs/2026-12-15-approve-all-design.md`).
