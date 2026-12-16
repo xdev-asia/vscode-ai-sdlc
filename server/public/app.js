@@ -38,7 +38,7 @@ async function api(path, body, method) {
   try { data = JSON.parse(text); } catch { /* Not JSON: the status says what happened. */ }
   // Máy chủ chỉ hỏi lại mật khẩu (again) thì phiên vẫn còn: không đăng xuất.
   if (response.status === 401 && user && data.again !== true) { signedOut(); throw new Unauthorized(data.error || 'Hãy đăng nhập lại.'); }
-  if (!response.ok) throw Object.assign(new Error(data.error || `Máy chủ trả lời ${response.status}.`), { again: data.again === true });
+  if (!response.ok) throw Object.assign(new Error(data.error || `Máy chủ trả lời ${response.status}.`), { again: data.again === true, reauth: data.reauth === true, status: response.status });
   return { data, text };
 }
 
@@ -71,7 +71,10 @@ function adopt(state) {
 }
 
 /* ---------- Trạng thái và định dạng ---------- */
-const F = { range: 7, project: 'all', member: 'all' }, SCOPE = { overview: 'hero', monitor: 'no-range', library: 'project', archive: 'no-range', admin: 'none' };
+const F = { range: 7, project: 'all', member: 'all' }, SCOPE = { overview: 'hero', monitor: 'no-range', library: 'project', archive: 'no-range', access: 'project', admin: 'none' };
+/* Trang Truy cập: bộ lọc riêng (kỳ, loại, người, việc) và các bản ghi đã tải; `query` nói bản ghi thuộc bộ lọc nào. */
+const ACC = { days: 7, kind: '', what: '', user: 'all' };
+let ACCESS = null, accessWant = '', accessSeq = 0, ACCESS_INFO = null;
 let user, view = 'overview', runFilter = 'all', auditFilter = 'all', tableView = false, todoAll = false;
 /* Thư mục của kho tri thức đang mở: trang vẽ lại sau mỗi thay đổi, thư mục đã mở phải vẫn mở. */
 const openFolders = new Set();
@@ -501,7 +504,9 @@ const VIEWS = {
       ['Run và bước', `${store.runs} run`, months(keep.eventsDays)], ['Workflow', `${store.workflows} workflow`, months(keep.eventsDays)],
       ['Chi phí theo ngày', `${store.days} dòng`, months(keep.eventsDays)], ['Tài liệu giai đoạn', `${store.documents} tài liệu · ${bytes(store.documentBytes)}`, 'Không xoá'],
       ['Log của bước', `${store.logs} run · ${store.logLines} dòng`, months(keep.logDays)], ['Audit', `${store.audit} dòng`, months(keep.auditDays)],
-      ['Thư viện', `${lib.skills ?? 0} skill · ${lib.notes ?? 0} ghi chú · ${lib.artifacts ?? 0} tài liệu`, 'Đến khi xoá ở VS Code hoặc ở Thư viện']
+      ['Thư viện', `${lib.skills ?? 0} skill · ${lib.notes ?? 0} ghi chú · ${lib.artifacts ?? 0} tài liệu`, 'Đến khi xoá ở VS Code hoặc ở Thư viện'],
+      // Bản ghi truy cập: dung lượng chỉ máy chủ nói cho Admin; Viewer không có bản ghi.
+      ...(user.role === 'Viewer' ? [] : [['Truy cập', ACCESS_INFO?.size === undefined ? 'Xem ở màn Truy cập' : `${bytes(ACCESS_INFO.size)} · của cả máy chủ`, months(ACCESS_INFO?.keepDays ?? 365)]])
     ];
     const flows = S.workflows.filter(flow => pass(flow.p, flow.m));
     return [
@@ -523,6 +528,25 @@ const VIEWS = {
         el('span', { class: 'st' }, icon(entry.ok ? 'good' : 'crit', entry.ok ? '✓' : '✕'), entry.ok ? 'Thành công' : entry.error || 'Thất bại')] }))),
       el('p', { class: 'sub', style: 'font-size:12px', text: 'Audit ghi theo máy, không theo dự án, nên bộ lọc dự án không áp dụng ở đây.' })), decisionCard()];
   }],
+  access: ['Truy cập', () => {
+    // Bản ghi do máy chủ cắt theo vai trò; trang chỉ hiển thị, mọi chữ đặt bằng text (cả markup của một máy gửi lên).
+    const query = accessQuery();
+    if (ACCESS?.query !== query && accessWant !== query) void loadAccess();
+    const pick = (label, key, list) => el('label', { class: 'field', style: 'margin:0' }, el('span', { class: 'sub', text: label }),
+      el('select', { id: `access-${key}`, onchange: event => { ACC[key] = event.target.value; ACCESS = null; render(); } }, list.map(([value, text]) => el('option', { value, selected: String(ACC[key]) === String(value), text }))));
+    const filters = el('div', { class: 'acts', style: 'display:flex;gap:10px;flex-wrap:wrap;align-items:end' },
+      pick('Kỳ', 'days', ACCESS_PERIODS.map(days => [days, months(days)])), pick('Loại', 'kind', [['', 'Tất cả'], ['read', 'Đọc'], ['security', 'Bảo mật']]),
+      // Member chỉ thấy lượt đọc của chính mình: không có ô chọn người.
+      user.role !== 'Member' && pick('Người', 'user', [['all', 'Mọi người'], ...S.members.map(member => [member.id, member.name])]),
+      pick('Việc', 'what', [['', 'Mọi việc'], ...Object.entries(ACCESS_WHAT).map(([key, [text]]) => [key, text])]));
+    const body = ACCESS?.query !== query ? nothing(ACCESS?.error ?? 'Đang tải…')
+      : ACCESS.error ? el('p', { class: 'note bad', text: ACCESS.error })
+        : [table([['Lúc'], ['Ai'], ['Việc'], ['Đối tượng'], ['Địa chỉ'], ['Kết quả']], ACCESS.entries.map(entry => ({ cells: accessRow(entry) })), 'Chưa có bản ghi nào trong phạm vi lọc này.'),
+          ACCESS.more && el('button', { class: 'btn', type: 'button', id: 'access-more', style: 'align-self:start', text: 'Tải thêm', onclick: () => void loadAccess(true) })];
+    return [card('', `Truy cập · ${months(ACC.days)}`, el('span', { class: 'sub', text: `Giữ ${months(ACCESS?.keepDays ?? 365)}` }), filters, body,
+      el('p', { class: 'sub', style: 'font-size:12px', text: user.role === 'Member' ? 'Bạn thấy lượt đọc của chính bạn, trên web và trên máy của bạn.'
+        : 'Ghi mỗi lượt mở tài liệu, log, artifact, thư viện và bản nháp (gộp trong một giờ), mọi lần đăng nhập và thay đổi tài khoản. Không ghi nội dung.' }))];
+  }],
   admin: ['Quản trị', () => {
     if (!ADMIN) return [card('', 'Quản trị', null, nothing('Đang tải…'))];
     const projects = new Map(ADMIN.projects.map(project => [project.id, project.name])), names = new Map(ADMIN.users.map(item => [item.username, item.name]));
@@ -537,10 +561,25 @@ const VIEWS = {
           String(item.members), String(item.machines), String(item.projects), ago(mins(item.created)),
           el('span', { class: 'acts' }, item.id !== space.id && button('Mở', () => switchSpace(item.id).catch(() => undefined)), button('Đổi tên', () => spaceForm(item)),
             item.id !== space.id && !item.machines && !item.projects && button('Xoá', () => removeSpace(item), 'danger'))] })))),
+      // Người chờ Admin thuộc máy chủ chứ không thuộc workspace nào: mọi Admin thấy danh sách này.
+      ADMIN.oidc && card('', `Chờ Admin · ${ADMIN.waiting?.length ?? 0}`, el('span', { class: 'sub', text: 'Đã đăng nhập bằng tài khoản công ty, chưa thuộc workspace nào' }),
+        table([['Người'], ['Email'], ['Lần đầu', true], ['Lần cuối', true], ['', true]], (ADMIN.waiting ?? []).map(item => ({ cells: [two(item.name, item.username), item.email ? two(item.email, item.verified ? 'đã xác minh' : 'chưa xác minh') : '–',
+          ago(mins(item.created)), item.lastLogin ? ago(mins(item.lastLogin)) : 'Chưa từng',
+          el('span', { class: 'acts' }, button('Thêm vào workspace', () => waitingAdd(item)), ADMIN.owner && button('Là tài khoản…', () => linkForm(item)),
+            ADMIN.owner && button(item.locked ? 'Mở khoá danh tính' : 'Khoá danh tính', () => lockIdentity(item, item.locked), item.locked ? '' : 'danger'), button('Xoá', () => removeWaiting(item), 'danger'))] })),
+        'Không có ai đang chờ.')),
       card('c7', `Người dùng của ${space.name}`, el('span', { class: 'acts' }, el('button', { class: 'btn', type: 'button', text: 'Thêm người dùng', onclick: () => userForm() }),
-        el('button', { class: 'btn', type: 'button', id: 'member-add', text: 'Mời người đã có tài khoản', onclick: () => inviteForm() })), table([['Tên đăng nhập'], ['Vai trò'], ['Dự án được xem'], ['Đăng nhập cuối', true], ['', true]],
-        ADMIN.users.map(item => ({ cells: [two(item.username, item.name), item.disabled ? el('span', { class: 'st' }, icon('idle', '■'), `${roleOf(item)} · đã khoá`) : roleOf(item), seen(item), item.lastLogin ? ago(mins(item.lastLogin)) : 'Chưa từng',
-          el('span', { class: 'acts' }, button('Sửa', () => userForm(item)), item.username !== user.username && button('Xoá', () => removeUser(item), 'danger'))] })))),
+        el('button', { class: 'btn', type: 'button', id: 'member-add', text: 'Mời người đã có tài khoản', onclick: () => inviteForm() })), table([['Tên đăng nhập'], ['Vai trò'], ['Dự án được xem'], ...(ADMIN.oidc ? [['Đăng nhập']] : []), ['Đăng nhập cuối', true], ['', true]],
+        ADMIN.users.map(item => ({ cells: [two(item.username, item.name), item.disabled ? el('span', { class: 'st' }, icon('idle', '■'), `${roleOf(item)} · đã khoá`) : roleOf(item), seen(item),
+          ...(ADMIN.oidc ? [loginWords(item)] : []), item.lastLogin ? ago(mins(item.lastLogin)) : 'Chưa từng',
+          el('span', { class: 'acts' }, button('Sửa', () => userForm(item)),
+            // Chỉ chủ máy chủ gỡ liên kết hoặc khoá một danh tính: khoá nằm ngoài mọi workspace.
+            ADMIN.owner && item.linked && button('Bỏ liên kết', () => unlinkUser(item), 'danger'),
+            ADMIN.owner && item.linked && item.username !== user.username && button(item.linked.locked ? 'Mở khoá danh tính' : 'Khoá danh tính', () => lockIdentity(item, item.linked.locked), item.linked.locked ? '' : 'danger'),
+            item.username !== user.username && button('Xoá', () => removeUser(item), 'danger'))] })))),
+      ADMIN.owner && ADMIN.locks && (ADMIN.oidc || ADMIN.locks.length > 0) && card('c7', `Danh tính bị khoá · ${ADMIN.locks.length}`, el('span', { class: 'sub', text: 'Khoá theo danh tính, nên còn hiệu lực khi tài khoản đã bị xoá' }),
+        table([['Tên lúc khoá'], ['Danh tính'], ['Người khoá'], ['Lúc', true], ['', true]], ADMIN.locks.map(lock => ({ cells: [lock.name ?? '–', el('code', { text: `${lock.sub}${lock.iss ? ` @ ${lock.iss}` : ''}`.slice(0, 90) }), lock.by ?? '–', ago(mins(lock.at)),
+          el('span', { class: 'acts' }, button('Mở khoá danh tính', () => unlockById(lock)))] })), 'Chưa khoá danh tính nào.')),
       card('c5', 'Vai trò', null, table([['Vai trò'], ['Được làm gì']], [['Admin', 'Mọi dự án, người dùng, máy của workspace'], ['Lead', 'Mọi số liệu của các dự án được giao; quản lý thư viện dùng chung'], ['Member', 'Dự án máy mình gửi và dự án được giao'], ['Viewer', 'Tổng quan và chi phí; không mở log, tài liệu']].map(cells => ({ cells }))),
         el('p', { class: 'note', text: 'Vai trò tính theo từng workspace: một người có thể là Lead ở workspace này và Viewer ở workspace khác. Chủ máy chủ là Admin ở mọi workspace.' }),
         el('p', { class: 'note', text: 'Duyệt trên web, chỉ với máy đã bật “Approve on the web”: chủ máy duyệt mọi loại máy đó cho phép; Lead và Admin duyệt plan, bước và giai đoạn trên mọi máy của workspace. Merge, push và deploy dùng tài khoản git của chủ máy nên chỉ chủ máy duyệt. Viewer không duyệt.' })),
@@ -553,6 +592,67 @@ const VIEWS = {
     ];
   }]
 };
+
+/* ---------- Truy cập ---------- */
+const ACCESS_PERIODS = [7, 30, 90, 365];
+/* Lời cho từng loại bản ghi: [tên ngắn, loại]. Loại lạ hiện nguyên tên của nó, như text. */
+const ACCESS_WHAT = {
+  document: ['Đọc tài liệu giai đoạn'], artifact: ['Đọc tài liệu dùng chung'], log: ['Đọc log của run'], library: ['Đọc thư viện'], draft: ['Đọc bản nháp'], export: ['Xuất CSV'],
+  signin: ['Đăng nhập'], signout: ['Đăng xuất'], recheck: ['Đăng nhập lại để duyệt'], password: ['Mật khẩu'], breakglass: ['Break-glass'], setup: ['Tạo Admin đầu tiên'],
+  account: ['Tài khoản'], waiting: ['Chờ Admin'], link: ['Liên kết danh tính'], lock: ['Khoá danh tính'], machine: ['Máy'], workspace: ['Workspace'], project: ['Dự án'], dropped: ['Bản ghi bị bỏ vì quá hạn mức']
+};
+const accessQuery = () => {
+  const params = new URLSearchParams({ w: SPACE, days: String(ACC.days) });
+  if (ACC.kind) params.set('kind', ACC.kind);
+  if (ACC.what) params.set('what', ACC.what);
+  if (ACC.user !== 'all' && user.role !== 'Member') params.set('user', ACC.user);
+  if (F.project !== 'all') params.set('project', F.project);
+  return params.toString();
+};
+/* Tải một trang bản ghi; `more` nối trang kế (máy chủ cho `next`, gửi lại là `before`). Chỉ câu trả lời mới nhất được dùng. */
+async function loadAccess(more) {
+  const query = accessQuery(), ticket = ++accessSeq, base = more && ACCESS?.query === query ? ACCESS : null;
+  accessWant = query;
+  const before = base ? base.next ?? base.entries.at(-1)?.t : undefined;
+  let next;
+  try {
+    const { data } = await api(`/api/access?${query}${before !== undefined ? `&before=${encodeURIComponent(before)}` : ''}`);
+    next = { query, entries: [...(base?.entries ?? []), ...data.entries], more: data.more === true, next: data.next, keepDays: data.keepDays };
+  } catch (error) {
+    if (error instanceof Unauthorized) return;
+    next = { query, entries: [], error: error.message };
+  } finally {
+    if (ticket === accessSeq) accessWant = '';
+  }
+  if (ticket !== accessSeq) return;
+  ACCESS = next;
+  if (view === 'access') render();
+}
+/* Lưu trữ nói bản ghi truy cập đang giữ bao nhiêu: máy chủ cho dung lượng Admin, và số ngày giữ cho mọi vai trò xem bản ghi. */
+async function loadAccessInfo() {
+  if (user.role === 'Viewer') return;
+  try {
+    const { data } = await api('/api/access?days=7&kind=security&what=dropped');
+    ACCESS_INFO = { size: data.size, keepDays: data.keepDays };
+    if (view === 'archive') render();
+  } catch (error) { if (error instanceof Unauthorized) return; /* Lưu trữ vẫn hiện, không có dòng dung lượng. */ }
+}
+const detailText = detail => Object.entries(detail ?? {}).map(([key, value]) => `${key}: ${Array.isArray(value) ? value.map(item => item ?? '–').join(' → ') : value !== null && typeof value === 'object' ? JSON.stringify(value) : value}`).join(' · ').slice(0, 160);
+function accessRow(entry) {
+  const what = ACCESS_WHAT[entry.what]?.[0] ?? String(entry.what), object = entry.object ?? {}, security = entry.kind === 'security';
+  const method = entry.method === 'oidc' ? ' · tài khoản công ty' : entry.method === 'password' ? ' · mật khẩu' : '';
+  const thing = [entry.p ? projectOf(entry.p) : '', object.title, object.name, object.run, object.workflow, object.offer, object.stage].filter(Boolean).join(' · ');
+  const reasons = entry.reasons?.length ? entry.reasons.join(', ') : entry.reason;
+  const failed = entry.ok === false;
+  return [
+    el('span', { class: 'nw', title: new Date(entry.t).toLocaleString(), text: ago(mins(entry.t)) }),
+    two(entry.user ?? (entry.typed ? `${entry.typed} (đã gõ)` : '–'), [entry.via === 'machine' ? `máy ${entry.machine ?? ''}` : '', entry.by && entry.by !== entry.user ? `do ${entry.by}` : ''].filter(Boolean).join(' · ') || (security ? 'Bảo mật' : 'Web')),
+    `${what}${method}${entry.count > 1 ? ` · ${entry.count} lần` : ''}`,
+    thing || detailText(entry.detail) || '–',
+    el('code', { text: entry.from ?? '–' }),
+    entry.ok === undefined ? '–' : el('span', { class: 'st' }, icon(failed ? 'crit' : 'good', failed ? '✕' : '✓'), failed ? `Thất bại${reasons ? ` · ${reasons}` : ''}` : 'Thành công')
+  ];
+}
 
 /* ---------- Duyệt trên web ---------- */
 /* Máy bật “Approve on the web” gửi những việc đang chờ người. Trang chỉ nhận lời cho đúng việc máy đã gửi; máy kiểm lại rồi mới làm. */
@@ -604,7 +704,8 @@ function offerFacts(offer) {
     shown.tasks?.length > 0 && el('p', { class: 'sub', style: 'font-size:12px', text: 'Brief đầy đủ của từng task ở VS Code hoặc trong phiên của Lead; trang này chỉ nhận tiêu đề.' }),
     shown.checking && el('p', { class: 'note', text: 'Máy đang kiểm tra môi trường cho plan này; máy kiểm lại lần nữa khi duyệt.' }),
     shown.findings?.length > 0 && el('div', { class: 'note ask' }, el('b', { text: 'Kiểm tra môi trường' }), shown.findings.map(item => el('div', { text: `${level[item.level] ?? item.level}: ${item.text}` }))),
-    shown.stage && [el('h3', { style: 'font-size:14px', text: `Bản nháp · ${shown.stage.name}` }), el('pre', { class: 'doc', tabindex: 0, text: shown.stage.draft })],
+    // Bản nháp là một tài liệu: trang hỏi /api/offer khi mở việc này, không nhận nó trong /api/state.
+    shown.stage && [el('h3', { style: 'font-size:14px', text: `Bản nháp · ${shown.stage.name}` }), el('pre', { class: 'doc', tabindex: 0, id: 'offer-draft', text: shown.stage.draft ?? 'Đang tải bản nháp…' })],
     shown.trees?.length > 0 && table([['Repo'], ['Nhánh'], ['File đổi', true]], shown.trees.map(tree => ({ cells: [tree.repo, el('code', { text: tree.branch }), String(tree.files)] }))),
     shown.deploys?.length > 0 && table([['Repo'], ['Từ'], ['Sang']], shown.deploys.map(item => ({ cells: [item.repo, el('code', { text: item.from }), item.to ? el('code', { text: item.to }) : 'deploy khi nhánh này đổi'] })))
   ].flat();
@@ -632,7 +733,8 @@ function openOffer(offer) {
   const all = offer.kind === 'all', unchecked = !all && offer.unchecked === true, strong = all ? offer.shown.kinds.some(kind => STRONG.includes(kind)) : STRONG.includes(offer.kind);
   const words = all ? ['Duyệt tất cả', `Duyệt tất cả (${offer.shown.items.length})`] : OFFER_WORDS[offer.kind] ?? [offer.kind, offer.kind];
   const message = el('p', { class: 'msg', role: 'alert' }), state = el('div', { id: 'offer-state' }, offerStatus(offer.id));
-  const secret = strong ? el('input', { type: 'password', id: 'offer-password', autocomplete: 'current-password' }) : null;
+  // Phiên đăng nhập bằng tài khoản công ty không có mật khẩu: máy chủ hỏi lại qua nhà cung cấp đăng nhập (401 kèm reauth).
+  const secret = strong && user.via !== 'oidc' ? el('input', { type: 'password', id: 'offer-password', autocomplete: 'current-password' }) : null;
   const actions = el('div', { style: 'display:flex;gap:8px' });
   const yes = el('button', { class: `btn ${unchecked ? 'danger' : 'primary'}`, type: 'button', id: 'offer-yes', text: unchecked ? `Vẫn ${words[0].toLowerCase()}` : words[1], onclick: async () => {
     message.textContent = '';
@@ -645,6 +747,9 @@ function openOffer(offer) {
     } catch (error) {
       message.textContent = error.message;
       if (error.again && secret) { secret.value = ''; secret.focus(); }
+      // `return` được mã hoá: để nguyên thì &w= là tham số của /auth/login.
+      if (error.reauth) message.append(' ', el('a', { id: 'offer-reauth', class: 'btn small', href: `/auth/login?again=1&return=${encodeURIComponent(`/?open=offer/${offer.id}&w=${SPACE}`)}`,
+        text: `Để duyệt việc này, đăng nhập lại ở ${user.idp ?? 'nhà cung cấp đăng nhập'}` }));
     } finally {
       yes.disabled = false;
     }
@@ -659,6 +764,15 @@ function openOffer(offer) {
     secret && el('label', { class: 'field' }, el('span', { text: 'Mật khẩu của bạn (cần khi lần nhập cuối đã hơn 10 phút)' }), secret),
     actions, message, state);
   shown = { offer: offer.id, state };
+  if (!all && offer.shown?.stage && offer.shown.stage.draft === undefined) {
+    /* Chỉ viết vào khung nếu ngăn kéo vẫn đang mở đúng đề nghị này: trả lời chậm của đề nghị trước không được ghi đè. */
+    const draft = text => {
+      const pre = shown?.offer === offer.id ? document.getElementById('offer-draft') : null;
+      if (pre) pre.textContent = text;
+    };
+    api(`/api/offer?id=${encodeURIComponent(offer.id)}`).then(({ data }) => draft(data.offer?.shown?.stage?.draft ?? ''))
+      .catch(error => draft(error.message));
+  }
 }
 /* Bản ghi quyết định trên web, cho Admin và Lead: ai, việc gì, lúc nào, từ địa chỉ nào, máy trả lời gì. */
 function decisionCard() {
@@ -844,24 +958,95 @@ function userForm(item) {
   let chosen = Boolean(item);
   $('select', scope).addEventListener('change', () => { chosen = true; });
   $('select', role).addEventListener('change', event => { if (!chosen) $('select', scope).value = event.target.value === 'Member' ? 'some' : 'all'; });
-  form(item ? `Sửa ${item.username}` : 'Thêm người dùng', item ? `${item.name} · ${ADMIN.workspace.name}` : `Người này đăng nhập bằng tên và mật khẩu dưới đây, và vào workspace ${ADMIN.workspace.name}`, [
-    !item && field('Tên đăng nhập', { name: 'username', required: true, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' }),
+  // Với OIDC chỉ tài khoản của chủ máy chủ có mật khẩu: ô này hiện khi tài khoản là của chủ máy chủ (hoặc vừa được chọn là chủ).
+  const oidc = ADMIN.oidc === true, mayOwn = ADMIN.owner && item?.username !== user.username;
+  const secret = whole ? field(item ? 'Mật khẩu mới (để trống nếu giữ nguyên)' : 'Mật khẩu (từ 10 ký tự)', { name: 'password', type: 'password', minlength: 10, required: !item && !oidc, autocomplete: 'new-password' }) : null;
+  if (secret && oidc) secret.hidden = !item?.owner;
+  const ownerBox = mayOwn ? el('label', { style: 'display:flex;gap:8px;align-items:center;font-size:13px' }, el('input', { type: 'checkbox', name: 'owner', checked: item?.owner, onchange: event => {
+    if (!secret || !oidc) return;
+    secret.hidden = !event.target.checked;
+    $('input', secret).required = event.target.checked && !item;
+  } }), 'Chủ máy chủ: Admin ở mọi workspace, tạo và xoá workspace') : null;
+  // Email để liên kết ở lần đăng nhập đầu: chỉ cho tài khoản chưa liên kết và không phải của chủ máy chủ.
+  const emailable = whole && !item?.linked && !item?.owner;
+  const named = async (body, reuse) => {
+    try {
+      await api('/api/admin/users', { ...body, ...(reuse ? { reuse: true } : {}) });
+    } catch (error) {
+      // Tên của một tài khoản đã xoá chỉ dùng lại khi người thêm xác nhận: tài khoản mới thấy những gì tài khoản cũ thấy.
+      if (error.status === 409 && error.message.startsWith(RETIRED_NAME) && !reuse && confirm(error.message)) return named(body, true);
+      throw error;
+    }
+  };
+  form(item ? `Sửa ${item.username}` : 'Thêm người dùng', item ? `${item.name} · ${ADMIN.workspace.name}` : oidc
+    ? `Người này đăng nhập bằng tài khoản công ty; email dưới đây liên kết tài khoản ở lần đăng nhập đầu. Vào workspace ${ADMIN.workspace.name}`
+    : `Người này đăng nhập bằng tên và mật khẩu dưới đây, và vào workspace ${ADMIN.workspace.name}`, [
+    !item && field(oidc ? 'Tên đăng nhập (để trống thì lấy từ email)' : 'Tên đăng nhập', { name: 'username', required: !oidc, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' }),
     whole ? field('Tên hiển thị', { name: 'name', required: true, value: item?.name ?? '', autocomplete: 'off' }) : el('p', { class: 'note', text: 'Tài khoản này còn thuộc workspace khác. Ở đây bạn đổi vai trò và dự án; tên, mật khẩu và khoá tài khoản do chủ máy chủ đổi.' }),
+    emailable && field('Email công ty (chữ không dấu)', { name: 'email', type: 'email', value: item?.email ?? '', autocomplete: 'off', maxlength: 254 }),
     role, scope,
     ADMIN.projects.length ? el('div', { class: 'checks' }, ADMIN.projects.map(project => el('label', {}, el('input', { type: 'checkbox', name: 'project', value: project.id, checked: picked.has(project.id) }), project.name))) : null,
-    whole && field(item ? 'Mật khẩu mới (để trống nếu giữ nguyên)' : 'Mật khẩu (từ 10 ký tự)', { name: 'password', type: 'password', minlength: 10, required: !item, autocomplete: 'new-password' }),
-    ADMIN.owner && item?.username !== user.username && el('label', { style: 'display:flex;gap:8px;align-items:center;font-size:13px' }, el('input', { type: 'checkbox', name: 'owner', checked: item?.owner }), 'Chủ máy chủ: Admin ở mọi workspace, tạo và xoá workspace'),
+    secret, ownerBox,
     whole && item && item.username !== user.username && el('label', { style: 'display:flex;gap:8px;align-items:center;font-size:13px' }, el('input', { type: 'checkbox', name: 'disabled', checked: item.disabled }), 'Khoá tài khoản này')
   ], item ? 'Lưu' : 'Thêm', async data => {
     const body = { role: data.get('role'), projects: data.get('scope') === 'all' ? 'all' : data.getAll('project') };
     if (whole) body.name = data.get('name');
-    if (data.get('password')) body.password = data.get('password');
+    if (data.get('password') && !secret?.hidden) body.password = data.get('password');
+    if (emailable) body.email = String(data.get('email') ?? '').trim();
     if (ADMIN.owner && item?.username !== user.username) body.owner = data.get('owner') === 'on';
     if (item) await api(`/api/admin/users/${encodeURIComponent(item.username)}`, { ...body, ...(whole && item.username !== user.username ? { disabled: data.get('disabled') === 'on' } : {}) }, 'PUT');
-    else await api('/api/admin/users', { ...body, username: data.get('username') });
+    else await named({ ...body, username: data.get('username') });
     closeDrawer();
     await reloadAdmin();
   });
+}
+const RETIRED_NAME = 'Tên đăng nhập này của một tài khoản đã xoá';
+/* Cột Đăng nhập: bằng tài khoản công ty, chờ liên kết theo email, hay mật khẩu. */
+const loginWords = item => item.linked ? el('span', {}, 'Tài khoản công ty', item.linked.locked ? el('span', { class: 'sub', text: ' · danh tính bị khoá' }) : null)
+  : item.email ? `Chờ liên kết · ${item.email}` : 'Mật khẩu';
+/* Người chờ Admin được thêm vào workspace đang mở: là “Mời người đã có tài khoản” bắt đầu từ một hàng. */
+function waitingAdd(item) {
+  const picked = new Set(), role = choice('Vai trò trong workspace này', 'role', [['Member', 'Member'], ['Lead', 'Lead'], ['Viewer', 'Viewer'], ['Admin', 'Admin']], 'Member');
+  const scope = choice('Dự án được xem', 'scope', [['all', 'Tất cả dự án'], ['some', 'Chỉ các dự án chọn dưới đây (Member luôn thấy dự án máy mình gửi)']], 'some');
+  let chosen = false;
+  $('select', scope).addEventListener('change', () => { chosen = true; });
+  $('select', role).addEventListener('change', event => { if (!chosen) $('select', scope).value = event.target.value === 'Member' ? 'some' : 'all'; });
+  form(`Thêm ${item.name} vào ${ADMIN.workspace.name}`, `${item.email ?? item.username} · đang chờ Admin`, [
+    role, scope, ADMIN.projects.length ? el('div', { class: 'checks' }, ADMIN.projects.map(project => el('label', {}, el('input', { type: 'checkbox', name: 'project', value: project.id, checked: picked.has(project.id) }), project.name))) : null,
+    el('p', { class: 'note', text: 'Trang của người này tự mở trong vòng 30 giây sau khi được thêm.' })
+  ], 'Thêm vào workspace', async data => {
+    await api('/api/admin/users', { existing: true, username: item.username, role: data.get('role'), projects: data.get('scope') === 'all' ? 'all' : data.getAll('project') });
+    closeDrawer();
+    await reloadAdmin();
+  });
+}
+async function removeWaiting(item) {
+  if (!confirm(`Xoá ${item.name} khỏi danh sách chờ? Người này quay lại danh sách chờ ở lần đăng nhập kế; muốn chặn hẳn thì chủ máy chủ khoá danh tính.`)) return;
+  try { await api(`/api/admin/users/${encodeURIComponent(item.username)}`, undefined, 'DELETE'); await reloadAdmin(); } catch (error) { alert(error.message); }
+}
+/* Là tài khoản…: chủ máy chủ chuyển danh tính của một người đang chờ sang tài khoản đã có (chưa liên kết, không phải của chủ máy chủ). */
+function linkForm(waiting) {
+  const able = ADMIN.users.filter(item => !item.linked && !item.owner && !item.disabled);
+  form(`${waiting.name} là tài khoản…`, `${waiting.email ?? waiting.username} · đang chờ Admin`, [
+    able.length ? choice('Tài khoản đã có', 'to', able.map(item => [item.username, `${item.name} (${item.username})`]), able[0].username) : el('p', { class: 'note bad', text: 'Workspace này không có tài khoản nào chưa liên kết. Mở workspace của tài khoản đó rồi làm lại.' }),
+    el('p', { class: 'note', text: 'Danh tính này chuyển sang tài khoản đã chọn, giữ tên, máy, run và điện thoại của nó. Tài khoản đang chờ bị xoá và phiên của cả hai kết thúc.' })
+  ], 'Liên kết', async data => {
+    if (!data.get('to')) throw new Error('Chọn một tài khoản.');
+    await api(`/api/admin/users/${encodeURIComponent(data.get('to'))}/link`, { from: waiting.username });
+    closeDrawer();
+    await reloadAdmin();
+  });
+}
+async function unlinkUser(item) {
+  if (!confirm(`Bỏ liên kết tài khoản công ty khỏi ${item.username}? Phiên của tài khoản này kết thúc; lần đăng nhập kế người đó được liên kết lại theo email, hoặc phải chờ.`)) return;
+  try { await api(`/api/admin/users/${encodeURIComponent(item.username)}`, { unlink: true }, 'PUT'); await reloadAdmin(); } catch (error) { alert(error.message); }
+}
+async function lockIdentity(item, locked) {
+  if (!locked && !confirm(`Khoá danh tính của ${item.username}? Người này không đăng nhập được nữa, cả khi tài khoản bị xoá, cho tới khi chủ máy chủ mở khoá.`)) return;
+  try { await api(`/api/admin/users/${encodeURIComponent(item.username)}/lock`, undefined, locked ? 'DELETE' : 'POST'); await reloadAdmin(); } catch (error) { alert(error.message); }
+}
+async function unlockById(lock) {
+  try { await api(`/api/admin/locks/${encodeURIComponent(lock.id)}`, undefined, 'DELETE'); await reloadAdmin(); } catch (error) { alert(error.message); }
 }
 /* Người đã có tài khoản ở workspace khác vào workspace này với vai trò riêng; mật khẩu giữ nguyên. */
 function inviteForm() {
@@ -949,13 +1134,29 @@ async function removeMachine(machine) {
   if (!confirm(`Thu hồi token của máy ${machine.label}? Máy này không gửi được nữa; dữ liệu đã gửi được giữ lại.`)) return;
   try { await api(`/api/admin/machines/${encodeURIComponent(machine.id)}`, undefined, 'DELETE'); await reloadAdmin(); } catch (error) { alert(error.message); }
 }
-$('#password').addEventListener('click', () => form('Đổi mật khẩu', `${user.name} · ${user.username}`, [
-  field('Mật khẩu hiện tại', { name: 'current', type: 'password', required: true, autocomplete: 'current-password' }),
-  field('Mật khẩu mới (từ 10 ký tự)', { name: 'next', type: 'password', required: true, minlength: 10, autocomplete: 'new-password' })
-], 'Đổi mật khẩu', async data => {
-  await api('/api/password', { current: data.get('current'), next: data.get('next') });
-  showDrawer(false, drawerHead('Đã đổi mật khẩu', 'Những nơi khác đang đăng nhập bằng tài khoản này phải đăng nhập lại.'));
-}));
+/* Chủ máy chủ chưa có mật khẩu (đã liên kết, rồi mới thành chủ): không có ô “Mật khẩu hiện tại”, máy chủ hỏi lại qua nhà cung cấp. */
+$('#password').addEventListener('click', () => {
+  const none = user.password === false;
+  const again = `/auth/login?again=1&return=${encodeURIComponent(`/?view=${view}&w=${SPACE}`)}`;
+  form('Đổi mật khẩu', `${user.name} · ${user.username}`, [
+    ...(none ? [] : [field('Mật khẩu hiện tại', { name: 'current', type: 'password', required: true, autocomplete: 'current-password' })]),
+    field('Mật khẩu mới (từ 10 ký tự)', { name: 'next', type: 'password', required: true, minlength: 10, autocomplete: 'new-password' })
+  ], 'Đổi mật khẩu', async (data, node) => {
+    try {
+      await api('/api/password', { ...(none ? {} : { current: data.get('current') }), next: data.get('next') });
+    } catch (error) {
+      if (!error.reauth) throw error;
+      // `return` được mã hoá, như ở hộp duyệt.
+      const link = el('a', { id: 'password-reauth', class: 'btn small', href: again, text: `Để đặt mật khẩu, đăng nhập lại ở ${user.idp ?? 'nhà cung cấp đăng nhập'}` });
+      $('#password-reauth', node)?.remove();
+      node.append(link);
+      throw error;
+    }
+    user.password = true;
+    showDrawer(false, drawerHead('Đã đổi mật khẩu', 'Những nơi khác đang đăng nhập bằng tài khoản này phải đăng nhập lại.'));
+  });
+});
+$('#link-account').addEventListener('click', () => location.assign('/auth/login?link=1'));
 addEventListener('keydown', event => event.key === 'Escape' && closeDrawer());
 
 /* ---------- Ứng dụng trên điện thoại, và thông báo ---------- */
@@ -981,10 +1182,13 @@ async function openRequest(params = new URLSearchParams(location.search), fromAd
   if (!wanted) return;
   const [kind, ...rest] = wanted.split('/'), id = rest.join('/');
   const run = kind === 'run' && S.runs.find(item => item.id === id), flow = kind === 'flow' && S.workflows.find(item => item.id === id);
+  // offer/<mã>: sau khi đăng nhập lại ở nhà cung cấp, hộp duyệt của việc ấy mở lại; người duyệt bấm nút một lần nữa.
+  const offer = kind === 'offer' && (S.offers ?? []).find(item => item.id === id);
   if (run) return openRun(run);
   if (flow) return openFlow(flow);
+  if (offer) return openOffer(offer);
   showDrawer(false, drawerHead('Không mở được việc này', wanted),
-    el('p', { class: 'note bad', text: kind === 'run' || kind === 'flow' ? 'Không còn việc này, hoặc bạn không được xem.' : 'Đường dẫn không nêu run hay workflow nào.' }));
+    el('p', { class: 'note bad', text: ['run', 'flow', 'offer'].includes(kind) ? 'Không còn việc này, hoặc bạn không được xem.' : 'Đường dẫn không nêu run, workflow hay việc chờ duyệt nào.' }));
 }
 /* Menu thông báo: bật hoặc tắt trên máy này, các loại việc báo cho bạn, và cài ứng dụng. Trình duyệt chỉ được hỏi quyền khi người dùng bấm bật. */
 async function openPush() {
@@ -1048,6 +1252,9 @@ function go(next) {
   view = next; closeDrawer(); render(); scrollTo(0, 0);
   if (next === 'library') void loadLibrary(true);
   if (next === 'admin') void reloadAdmin().catch(() => undefined);
+  // Mỗi lần mở Truy cập là một lần hỏi mới; danh sách cũ vẫn hiện cho tới khi bản mới về.
+  if (next === 'access' && ACCESS?.query === accessQuery()) void loadAccess();
+  if (next === 'archive') void loadAccessInfo();
   // Trang đã có số liệu của bộ lọc này thì hỏi lại; chưa có thì lúc vẽ đã hỏi.
   if (next === 'value' && VALUE?.query === valueQuery()) void loadValue(true);
 }
@@ -1068,7 +1275,7 @@ function render() {
   $('#title').textContent = VIEWS[view][0];
   const waiting = attention().length, scope = SCOPE[view], running = S.runs.filter(run => open(run) && run.state === 'working').length;
   const badge = { overview: waiting && [waiting, 'Việc cần người xử lý'], monitor: running && [running, 'Task đang chạy'] };
-  $('#nav').replaceChildren(...Object.entries(VIEWS).filter(([key]) => key !== 'admin' || user.role === 'Admin').map(([key, [label]]) =>
+  $('#nav').replaceChildren(...Object.entries(VIEWS).filter(([key]) => (key !== 'admin' || user.role === 'Admin') && (key !== 'access' || user.role !== 'Viewer')).map(([key, [label]]) =>
     el('button', { type: 'button', 'aria-current': key === view && 'page', onclick: () => go(key) }, label, badge[key] ? el('span', { class: 'count', text: String(badge[key][0]), title: badge[key][1] }) : null)));
   $('#range').replaceChildren(...[7, 14, 30].map(days => el('button', { type: 'button', 'aria-pressed': String(F.range === days), text: `${days} ngày`, onclick: () => { F.range = days; render(); } })));
   $('#range').hidden = Boolean(scope) && scope !== 'hero'; $('#f-project').hidden = scope === 'none'; $('#f-member').hidden = scope === 'none' || scope === 'project';
@@ -1199,18 +1406,68 @@ function unlisten() { stream?.close(); stream = null; clearTimeout(wake); wake =
 function signedOut() {
   unlisten();
   user = undefined; S = EMPTY; stateText = ''; LIB = ADMIN = null; SPACES = []; SPACE = '';
-  VALUE = null;
+  VALUE = null; ACCESS = null; ACCESS_INFO = null; accessWant = '';
   closeDrawer();
+  $('#signin-banner')?.remove();
   $('#app').hidden = true;
   void showLogin();
 }
-async function showLogin() {
-  let setup = false;
-  try { setup = (await api('/api/session')).data.setup; } catch { /* The form still shows; signing in reports the error. */ }
-  $('#login').hidden = false;
-  $('#login-form').hidden = setup; $('#setup-form').hidden = !setup;
-  $(setup ? '#setup-form input' : '#user').focus();
+/* Lý do ?signin=<lý do> của máy chủ, bằng lời. Lý do lạ đọc như “token”. */
+const SIGNIN_WORDS = {
+  expired: 'Phiên đăng nhập đã hết hạn, hoặc được mở ở một trình duyệt khác. Hãy đăng nhập lại.',
+  provider: 'Nhà cung cấp đăng nhập không trả lời hoặc từ chối. Thử lại sau ít phút.',
+  token: 'Không xác nhận được lần đăng nhập này. Hãy thử lại.',
+  locked: 'Danh tính này đã bị khoá. Nhờ chủ máy chủ mở khoá.',
+  setup: 'Máy chủ này chưa có tài khoản quản trị. Tạo tài khoản đầu tiên bằng mã thiết lập.',
+  full: 'Danh sách chờ Admin đang đầy. Thử lại sau.',
+  again: 'Không đăng nhập lại được cho phiên này. Hãy đăng nhập đúng tài khoản đang mở.'
+};
+/* Đọc một lần khi tải trang rồi bỏ khỏi địa chỉ, như ?connect=; các tham số khác (connect, open) còn nguyên để dùng sau khi đăng nhập. */
+let signinReason = new URLSearchParams(location.search).get('signin');
+if (signinReason !== null) {
+  const rest = new URLSearchParams(location.search);
+  rest.delete('signin');
+  history.replaceState(null, '', [...rest].length ? `${location.pathname}?${rest}` : location.pathname);
+  signinReason = Object.hasOwn(SIGNIN_WORDS, signinReason) ? signinReason : 'token';
 }
+/* A person who is already signed in (a refused re-check, a link that failed) sees the sentence inside the app, once. */
+function showSigninReason() {
+  if (!signinReason) return;
+  const text = SIGNIN_WORDS[signinReason];
+  signinReason = null;
+  // In the content column, before #main: #app is a two-column grid of the side bar and this column.
+  $('#signin-banner')?.remove();
+  $('#main').before(el('p', { class: 'note bad', id: 'signin-banner', role: 'alert', text, onclick: event => event.currentTarget.remove() }));
+}
+/* Địa chỉ nút đăng nhập: nơi quay lại là trang này với ?connect= hoặc ?open=, mã hoá để không thành tham số của /auth/login. */
+function oidcAddress() {
+  const now = new URLSearchParams(location.search), back = new URLSearchParams();
+  for (const key of ['connect', 'open', 'w']) if (now.get(key)) back.set(key, now.get(key));
+  return `/auth/login?return=${encodeURIComponent([...back].length ? `/?${back}` : '/')}`;
+}
+/* Đăng xuất chỉ ra khỏi trang này: tài khoản công ty vẫn đăng nhập ở trình duyệt (spec phần 7). */
+const SIGNED_OUT_WORDS = 'Bạn đã đăng xuất khỏi trang này. Tài khoản công ty vẫn đang đăng nhập ở nhà cung cấp trong trình duyệt này; hãy đăng xuất ở đó nếu máy này dùng chung.';
+let afterSignOut = '';
+async function showLogin() {
+  let session = {};
+  try { session = (await api('/api/session')).data; } catch { /* The form still shows; signing in reports the error. */ }
+  const setup = session.setup === true, oidc = session.oidc === true && !setup;
+  $('#waiting').hidden = true; $('#login').hidden = false;
+  const message = $('#signin-msg');
+  const note = signinReason ? SIGNIN_WORDS[signinReason] : afterSignOut;
+  message.hidden = !note; message.textContent = note;
+  $('#oidc-login').hidden = !oidc;
+  if (oidc) $('#oidc-button').setAttribute('href', oidcAddress());
+  // Với OIDC, ô tên và mật khẩu là của chủ máy chủ: sau “Chủ máy chủ”, hoặc ngay khi phải dùng mật khẩu (break-glass).
+  const owners = oidc && session.breakGlass !== true && !ownersOpen;
+  $('#owner-note').hidden = !oidc;
+  $('#login-form').hidden = setup || owners; $('#setup-form').hidden = !setup;
+  $('#owner-link').setAttribute('aria-expanded', String(oidc && !owners));
+  $('#owner-link').hidden = oidc && session.breakGlass === true;
+  if (!oidc || !owners) $(setup ? '#setup-form input' : '#user').focus();
+}
+let ownersOpen = false;
+$('#owner-link').addEventListener('click', event => { event.preventDefault(); ownersOpen = !ownersOpen; void showLogin(); });
 /* Ô chọn workspace, đứng trước ô chọn dự án. Đổi workspace là đổi toàn bộ những gì trang hiển thị. */
 const spaceSelect = el('select', { id: 'f-space', 'aria-label': 'Workspace', title: 'Workspace' });
 $('#f-project').before(spaceSelect);
@@ -1239,14 +1496,48 @@ async function reloadSpaces() {
   SPACES = data.workspaces ?? [];
   openSpace(SPACE);
 }
+/* Một tài khoản chờ Admin thêm vào workspace: chỉ có phần này; trang hỏi lại mỗi 30 giây và tự mở khi đã được thêm. */
+let waitTimer = 0;
+function waitForAdmin(data) {
+  clearInterval(waitTimer);
+  $('#login').hidden = true; $('#app').hidden = true; $('#waiting').hidden = false;
+  $('#waiting-name').textContent = data.user.name; $('#waiting-email').textContent = data.user.email ?? '–';
+  let asking = false;
+  waitTimer = setInterval(async () => {
+    // One ask at a time: a slow answer is not overtaken by the next tick.
+    if (asking) return;
+    asking = true;
+    try {
+      const { data: next } = await api('/api/session');
+      // The session ended (restart, removed): the sign-in page. A network error keeps this page and asks again later.
+      if (!next.user) { clearInterval(waitTimer); $('#waiting').hidden = true; void showLogin(); }
+      else if (!next.waiting) {
+        clearInterval(waitTimer);
+        try { await enter(next); }
+        catch {
+          // The app did not load (network, 5xx): back to the waiting page, which asks again.
+          user = undefined;
+          waitForAdmin(next);
+        }
+      }
+    } catch { /* Keep the waiting page; the next tick asks again. */ }
+    finally { asking = false; }
+  }, 30000);
+}
+$('#waiting-logout').addEventListener('click', async () => { clearInterval(waitTimer); await api('/api/logout', {}).catch(() => undefined); afterSignOut = SIGNED_OUT_WORDS; $('#waiting').hidden = true; void showLogin(); });
 async function enter(data) {
+  if (data.waiting === true || data.user?.waiting === true) return waitForAdmin(data);
   user = data.user; SPACES = data.workspaces ?? [];
+  $('#link-account').hidden = !(user.owner && user.via === 'password' && user.linked === false);
+  // Với OIDC chỉ tài khoản chủ máy chủ có mật khẩu.
+  $('#password').hidden = user.via !== undefined && !user.owner;
   let wanted;
   try { wanted = localStorage.getItem('xdev-ops-space'); } catch { /* Opens the first workspace. */ }
   $('#who-name').textContent = user.name; $('#avatar').textContent = initials(user.name);
   openSpace(wanted);
   await refresh(true);
-  $('#login').hidden = true; $('#app').hidden = false;
+  $('#login').hidden = true; $('#waiting').hidden = true; $('#app').hidden = false;
+  showSigninReason();
   const first =new URLSearchParams(location.search).get('view');
   if (first && VIEWS[first] && (first !== 'admin' || user.role === 'Admin')) go(first); else go('overview');
   listen();
@@ -1260,6 +1551,7 @@ function signIn(formId, messageId, path, read) {
     try {
       const { data } = await api(path, read(new FormData(event.target)));
       event.target.reset();
+      signinReason = null; afterSignOut = '';
       await enter(data);
     } catch (error) {
       $(messageId).textContent = error.message;
@@ -1268,7 +1560,12 @@ function signIn(formId, messageId, path, read) {
 }
 signIn('#login-form', '#login-msg', '/api/login', data => ({ username: data.get('username'), password: data.get('password') }));
 signIn('#setup-form', '#setup-msg', '/api/setup', data => ({ code: data.get('code'), username: data.get('username'), name: data.get('name'), password: data.get('password') }));
-$('#logout').addEventListener('click', async () => { await api('/api/logout', {}).catch(() => undefined); signedOut(); });
+$('#logout').addEventListener('click', async () => {
+  const company = user?.via === 'oidc';
+  await api('/api/logout', {}).catch(() => undefined);
+  afterSignOut = company ? SIGNED_OUT_WORDS : '';
+  signedOut();
+});
 $('#f-project').addEventListener('change', render);
 $('#f-member').addEventListener('change', render);
 const THEMES = [['dark', 'tối'], ['light', 'sáng'], [null, 'theo máy']];

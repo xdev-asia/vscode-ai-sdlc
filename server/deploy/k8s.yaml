@@ -4,6 +4,21 @@
 #   kubectl apply -k server
 #
 # Before applying, set the host name in the IngressRoute below. TLS comes from Traefik's default certificate.
+#
+# Sign-in with the company's provider (optional), made by hand in xdev-ops, never in git:
+#
+#   kubectl -n xdev-ops create configmap xdev-ops-oidc \
+#     --from-literal=XDEV_OPS_OIDC_ISSUER=https://id.xdev.asia/realms/xdev \
+#     --from-literal=XDEV_OPS_OIDC_CLIENT_ID=xdev-ops \
+#     --from-literal=XDEV_OPS_PUBLIC_URL=https://ops.dev.xdev.asia \
+#     --from-literal=XDEV_OPS_OIDC_CLIENT_SECRET_FILE=/secrets/oidc/client-secret
+#   kubectl -n xdev-ops create secret generic xdev-ops-oidc --from-file=client-secret=./client-secret.txt
+#
+# Make the Secret first, or both together: a ConfigMap without the Secret makes the server stop at start, because the
+# secret file named by XDEV_OPS_OIDC_CLIENT_SECRET_FILE is not there (the pod restarts until the Secret exists).
+# To stop using the provider, delete the ConfigMap and restart the pod.
+# Break-glass for owners while the provider is down: add XDEV_OPS_BREAK_GLASS=1 to the ConfigMap and restart; it stays on
+# across restarts until the key is removed.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -54,6 +69,12 @@ spec:
             - >-
               cp -L /src/server/* /app/ && mkdir -p /app/public && cp -L /src/public/* /app/public/ &&
               exec node /app/ops-server.cjs --host 0.0.0.0 --port 8787 --data /data --trust-proxy
+          # Sign-in with the company's provider: on only when the ConfigMap and the Secret exist. Both are made by hand
+          # in this namespace (see "Sign in with the company's provider" in server/README.md). Without them the server runs as before.
+          envFrom:
+            - configMapRef:
+                name: xdev-ops-oidc
+                optional: true
           ports:
             - name: http
               containerPort: 8787
@@ -92,7 +113,14 @@ spec:
               mountPath: /data
             - name: tmp
               mountPath: /tmp
+            - name: oidc
+              mountPath: /secrets/oidc
+              readOnly: true
       volumes:
+        - name: oidc
+          secret:
+            secretName: xdev-ops-oidc
+            optional: true
         - name: server
           configMap:
             name: xdev-ops-server

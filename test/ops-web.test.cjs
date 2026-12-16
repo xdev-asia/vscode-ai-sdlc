@@ -130,7 +130,7 @@ test('the page shows every view, and text a machine sent is never read as markup
   assert.equal(page.document.getElementById('title').textContent, 'Điều hành');
   assert.match(page.document.getElementById('who-name').textContent, /^Admin <img/, 'the name is shown as it was typed');
   const labels = [...page.document.querySelectorAll('#nav button')].map(item => item.firstChild.textContent);
-  assert.deepEqual(labels, ['Điều hành', 'Giám sát', 'Run', 'Chi phí', 'Giá trị', 'Thư viện', 'Lưu trữ', 'Audit', 'Quản trị']);
+  assert.deepEqual(labels, ['Điều hành', 'Giám sát', 'Run', 'Chi phí', 'Giá trị', 'Thư viện', 'Lưu trữ', 'Audit', 'Truy cập', 'Quản trị']);
   assert.match(page.text(), /2 run đang mở/);
   assert.match(page.text(), /Which\? <img/);
 
@@ -180,6 +180,33 @@ test('the page shows every view, and text a machine sent is never read as markup
   // Signing out goes back to the form and forgets what was shown.
   page.document.getElementById('logout').click();
   await page.until(() => !page.document.getElementById('login').hidden && page.document.getElementById('app').hidden, 'signing out');
+});
+
+test('a slow draft of a stage the person closed does not write into the stage shown now', { timeout: 60_000 }, async t => {
+  const { open, send } = await site(t);
+  const stage = (digit, name) => ({ id: digit.repeat(16), kind: 'stage', workflow: 'wf-1', title: `Flow ${name}`, seal: digit.repeat(64), shown: { stage: { name, index: 1, draft: `# Draft ${name}` } } });
+  assert.equal((await send('/api/ingest', { v: 1, extension: '0.43.0', project, planTasks: 0, offers: [stage('4', 'First'), stage('5', 'Second')] })).status, 200);
+  const page = await open();
+  await page.signIn('admin');
+  const { document } = page, drawer = document.getElementById('drawer');
+  await page.until(() => document.querySelectorAll('#offers .decide').length === 2, 'the buttons of the offers');
+  const real = page.window.fetch;
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  page.window.fetch = async (path, init) => {
+    const answer = await real(path, init);
+    if (String(path).includes(`/api/offer?id=${'4'.repeat(16)}`)) await held;
+    return answer;
+  };
+  document.querySelector(`#offers .decide[data-offer="${'4'.repeat(16)}"]`).click();
+  await page.until(() => !drawer.hidden && document.getElementById('offer-draft'), 'the first stage');
+  document.querySelector('#drawer header .btn').click();
+  document.querySelector(`#offers .decide[data-offer="${'5'.repeat(16)}"]`).click();
+  await page.until(() => !drawer.hidden && /# Draft Second/.test(document.getElementById('offer-draft')?.textContent ?? ''), 'the second stage and its draft');
+  release();
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal(document.getElementById('offer-draft').textContent, '# Draft Second', 'the first answer came late and wrote nothing');
+  page.window.fetch = real;
 });
 
 test('the owner of a machine approves on the page what it offers, read as text; a merge of an unchecked run says so; a viewer sees no button', { timeout: 60_000 }, async t => {
@@ -978,4 +1005,444 @@ test('a deployed run shows where to open it and what GitLab says of the deploy, 
     assert.equal(page.window.pwned, undefined);
     assert.deepEqual(page.problems, []);
   }
+});
+
+/* ---------- Sign-in with the company's provider (T5): pages ---------- */
+/** A page whose requests are answered by `answer(path, init, real)` when it returns something, and by the server when it does not. */
+const stub = answer => window => {
+  const real = window.fetch;
+  window.fetch = async (path, init = {}) => (await answer(String(path), init, real)) ?? real(path, init);
+};
+const json = (body, status = 200) => ({ status, ok: status < 400, text: async () => JSON.stringify(body) });
+/** The server's own answer, changed by `change`. */
+async function changed(real, path, init, change) {
+  const response = await real(path, init);
+  const body = JSON.parse(await response.text());
+  change(body);
+  return json(body, response.status);
+}
+const press = (window, node) => node.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+const named = (document, selector, text) => [...document.querySelectorAll(selector)].find(node => node.textContent === text);
+const has = (page, id) => Boolean(page.document.getElementById(id));
+
+test('with OIDC on the sign-in shows the company button and the owners\' form behind "Chủ máy chủ", at once while break-glass is open', { timeout: 60_000 }, async t => {
+  const { open } = await site(t);
+  const session = extra => stub(path => path.startsWith('/api/session') ? json({ oidc: true, ...extra }) : undefined);
+
+  const page = await open('?connect=ABCD-EFGH&signin=expired', session({}));
+  const { document } = page;
+  await page.until(() => !document.getElementById('oidc-login').hidden, 'the company button');
+  assert.equal(document.getElementById('oidc-button').textContent, 'Đăng nhập bằng tài khoản công ty');
+  assert.equal(document.getElementById('oidc-button').getAttribute('href'), `/auth/login?return=${encodeURIComponent('/?connect=ABCD-EFGH')}`, 'the way back is one encoded value');
+  assert.equal(new URL(document.getElementById('oidc-button').getAttribute('href'), 'http://x').searchParams.get('connect'), null, 'connect is not a parameter of /auth/login');
+  assert.equal(document.getElementById('login-form').hidden, true, 'the owners\' form waits behind its link');
+  assert.equal(document.getElementById('signin-msg').hidden, false);
+  assert.match(document.getElementById('signin-msg').textContent, /hết hạn/);
+  assert.equal(page.window.location.search, '?connect=ABCD-EFGH', '?signin= leaves the address and the rest stays');
+  document.getElementById('owner-link').click();
+  await page.until(() => !document.getElementById('login-form').hidden, 'the owners\' form');
+  assert.equal(document.getElementById('oidc-login').hidden, false);
+
+  // The provider failed: break-glass is open, so the password form is there at once and has no link to open.
+  const glass = await open('', session({ breakGlass: true }));
+  await glass.until(() => !glass.document.getElementById('login-form').hidden, 'the form at once');
+  assert.equal(glass.document.getElementById('oidc-login').hidden, false);
+  assert.equal(glass.document.getElementById('owner-link').hidden, true);
+  assert.equal(glass.document.getElementById('signin-msg').hidden, true, 'no reason, no sentence');
+
+  // An unknown reason reads as a token problem, and is never shown as it came.
+  const odd = await open('?signin=%3Cb%3Ex%3C/b%3E', session({}));
+  await odd.until(() => !odd.document.getElementById('signin-msg').hidden, 'the sentence');
+  assert.match(odd.document.getElementById('signin-msg').textContent, /Không xác nhận được/);
+  assert.deepEqual([page.problems, glass.problems, odd.problems], [[], [], []]);
+});
+
+/** A window whose long timers (the 30-second asks of the waiting page) run in 30 ms. */
+const quick = window => {
+  const real = window.setInterval.bind(window);
+  window.setInterval = (fn, ms, ...rest) => real(fn, ms >= 30_000 ? 30 : ms, ...rest);
+};
+
+test('P1: a waiting page keeps itself on a network error, and goes to the sign-in when the session is gone', { timeout: 60_000 }, async t => {
+  const { open } = await site(t);
+  const waiting = { user: { username: 'new-one', name: 'New', email: 'n@corp.vn', waiting: true, via: 'oidc' }, workspaces: [], waiting: true };
+  let calls = 0, gone = false;
+  const page = await open('', window => {
+    quick(window);
+    stub(path => {
+      if (!path.startsWith('/api/session')) return undefined;
+      calls++;
+      if (calls === 1) return json(waiting);
+      if (!gone) throw new TypeError('network');
+      return json({ user: null, setup: false, oidc: true });
+    })(window);
+  });
+  const { document } = page;
+  await page.until(() => !document.getElementById('waiting').hidden, 'the waiting section');
+  await page.until(() => calls >= 3, 'two failed asks');
+  assert.equal(document.getElementById('waiting').hidden, false, 'a network error keeps the waiting page');
+  assert.equal(document.getElementById('login-form').hidden, true, 'and shows no password form');
+  gone = true;
+  await page.until(() => document.getElementById('waiting').hidden && !document.getElementById('login').hidden, 'the sign-in page');
+  assert.equal(document.getElementById('login-form').hidden, true, 'the owners\' form stays behind its link');
+  assert.equal(document.getElementById('oidc-login').hidden, false);
+  assert.deepEqual(page.problems, []);
+});
+
+test('P1: a waiting page that is let in but cannot load the app stays waiting and asks again', { timeout: 60_000 }, async t => {
+  const { open } = await site(t);
+  const waiting = { user: { username: 'new-one', name: 'New', email: 'n@corp.vn', waiting: true, via: 'oidc' }, workspaces: [], waiting: true };
+  let asks = 0, states = 0, waitingAtRetry = null;
+  const page = await open('', window => {
+    quick(window);
+    stub(async (path, init, real) => {
+      if (path.startsWith('/api/session')) {
+        asks++;
+        if (asks === 1) {
+          // Signed in at the server already, so every later ask is let in.
+          await real('/api/login', { method: 'POST', headers: { 'X-Requested-With': 'xdev-ops', 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'admin', password }) });
+          return json(waiting);
+        }
+        return undefined;
+      }
+      if (path.startsWith('/api/state')) {
+        states++;
+        if (states === 1) return json({ error: 'busy' }, 503);
+        // The next load comes from the waiting page, shown again after the failure.
+        if (states === 2) waitingAtRetry = !window.document.getElementById('waiting').hidden;
+      }
+      return undefined;
+    })(window);
+  });
+  const { document } = page;
+  await page.until(() => !document.getElementById('app').hidden, 'the app, on the next ask');
+  assert.ok(states >= 2, 'the app was loaded again after the failure');
+  assert.equal(waitingAtRetry, true, 'the waiting page was shown, not a blank page, between the two loads');
+  assert.equal(document.getElementById('waiting').hidden, true);
+  assert.equal(document.getElementById('login').hidden, true);
+});
+
+test('P2: ?signin= while signed in shows its sentence inside the app once; a name of Object is a token problem', { timeout: 60_000 }, async t => {
+  const { open } = await site(t);
+  let done = false;
+  const page = await open('?signin=again&connect=ABCD-EFGH', stub(async (path, init, real) => {
+    if (path.startsWith('/api/session') && !done) {
+      done = true;
+      await real('/api/login', { method: 'POST', headers: { 'X-Requested-With': 'xdev-ops', 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'admin', password }) });
+    }
+    return undefined;
+  }));
+  const { document } = page;
+  await page.until(() => !document.getElementById('app').hidden, 'the app, signed in already');
+  const banner = document.getElementById('signin-banner');
+  assert.ok(banner, 'the sentence is in the app');
+  assert.match(banner.textContent, /Không đăng nhập lại được/);
+  assert.equal(document.querySelectorAll('#signin-banner').length, 1);
+  assert.equal(banner.nextElementSibling, document.getElementById('main'), 'in the content column, before #main');
+  assert.notEqual(banner.parentElement, document.getElementById('app'), 'not a third cell of the two-column grid');
+  document.getElementById('logout').click();
+  await page.until(() => !document.getElementById('login').hidden, 'signed out');
+  assert.equal(document.getElementById('signin-banner'), null, 'signing out takes it away');
+  assert.ok(!page.window.location.search.includes('signin'), 'the address is left');
+
+  for (const name of ['constructor', 'toString', '__proto__']) {
+    const odd = await open(`?signin=${name}`, stub(path => path.startsWith('/api/session') ? json({ user: null, setup: false, oidc: true }) : undefined));
+    await odd.until(() => !odd.document.getElementById('signin-msg').hidden, 'the sentence');
+    assert.match(odd.document.getElementById('signin-msg').textContent, /Không xác nhận được/, name);
+    assert.deepEqual(odd.problems, [], name);
+  }
+});
+
+test('P3, P4, P5, P6: an OIDC owner without a password has no current-password field and gets the encoded re-sign-in link naming the provider; signing out says the company account stays signed in; the owners\' form has its note', { timeout: 60_000 }, async t => {
+  const { open } = await site(t);
+  const bodies = [];
+  const company = stub(async (path, init, real) => {
+    if (path.startsWith('/api/session') || path.startsWith('/api/login')) return changed(real, path, init, body => { if (body.user) Object.assign(body.user, { via: 'oidc', password: false, idp: 'id.example.test' }); });
+    if (path.startsWith('/api/password')) {
+      bodies.push(JSON.parse(init.body));
+      return json({ error: 'Đăng nhập lại ở nhà cung cấp đăng nhập để đặt mật khẩu.', again: true, reauth: true }, 401);
+    }
+    return undefined;
+  });
+  const page = await open('', company);
+  await page.signIn('admin');
+  const { document } = page, drawer = document.getElementById('drawer');
+  document.getElementById('password').click();
+  await page.until(() => drawer.querySelector('form'), 'the form');
+  assert.equal(drawer.querySelector('input[name="current"]'), null, 'no current password to type');
+  drawer.querySelector('input[name="next"]').value = 'a long enough password';
+  drawer.querySelector('form').dispatchEvent(new page.window.Event('submit', { bubbles: true, cancelable: true }));
+  await page.until(() => document.getElementById('password-reauth'), 'the link to the provider');
+  assert.deepEqual(Object.keys(bodies[0]), ['next']);
+  const link = new URL(document.getElementById('password-reauth').getAttribute('href'), 'http://x');
+  assert.equal(link.pathname, '/auth/login');
+  assert.equal(link.searchParams.get('again'), '1');
+  assert.equal(link.searchParams.get('w'), null, 'the return is one encoded value');
+  assert.match(link.searchParams.get('return'), /^\/\?view=\w+&w=[0-9a-f]+$/);
+  assert.match(document.getElementById('password-reauth').textContent, /id\.example\.test/);
+  assert.match(drawer.textContent, /Đăng nhập lại ở nhà cung cấp/, 'the server\'s sentence stays');
+
+  // P4: signing out of an OIDC session says that the company account is still signed in.
+  document.getElementById('logout').click();
+  await page.until(() => !document.getElementById('login').hidden && !document.getElementById('signin-msg').hidden, 'the sign-in page');
+  assert.match(document.getElementById('signin-msg').textContent, /Tài khoản công ty vẫn đang đăng nhập/);
+
+  // An ordinary password session still has its current-password field, and signing out says nothing of a company account.
+  const plain = await open();
+  await plain.signIn('admin');
+  plain.document.getElementById('password').click();
+  await plain.until(() => plain.document.querySelector('#drawer form'), 'the form');
+  assert.ok(plain.document.querySelector('#drawer input[name="current"]'));
+  assert.equal(plain.document.getElementById('owner-note').hidden, true, 'no OIDC, no note');
+  plain.document.getElementById('logout').click();
+  await plain.until(() => !plain.document.getElementById('login').hidden, 'the sign-in page');
+  assert.equal(plain.document.getElementById('signin-msg').hidden, true);
+
+  // P5: behind "Chủ máy chủ" the form says when a password works.
+  const owners = await open('', stub(path => path.startsWith('/api/session') ? json({ user: null, setup: false, oidc: true, idp: 'id.example.test' }) : undefined));
+  await owners.until(() => !owners.document.getElementById('oidc-login').hidden, 'the company button');
+  owners.document.getElementById('owner-link').click();
+  await owners.until(() => !owners.document.getElementById('login-form').hidden, 'the owners\' form');
+  assert.equal(owners.document.getElementById('owner-note').hidden, false);
+  assert.equal(owners.document.getElementById('owner-note').textContent, 'Mật khẩu chỉ dùng được khi nhà cung cấp đăng nhập không trả lời, hoặc khi tài khoản của bạn chưa liên kết.');
+  assert.deepEqual([page.problems, plain.problems, owners.problems], [[], [], []]);
+});
+
+test('a waiting account sees only the waiting section', { timeout: 60_000 }, async t => {
+  const { open } = await site(t);
+  const asked = [];
+  const waiting = { user: { username: 'new-one', name: 'New <b>one</b>', email: 'n@corp.vn', waiting: true, via: 'oidc' }, workspaces: [], waiting: true };
+  const page = await open('', stub(path => {
+    asked.push(path);
+    if (path.startsWith('/api/session')) return json(waiting);
+    if (path.startsWith('/api/logout')) return json({ ok: true });
+    return undefined;
+  }));
+  const { document } = page;
+  await page.until(() => !document.getElementById('waiting').hidden, 'the waiting section');
+  assert.equal(document.getElementById('login').hidden, true);
+  assert.equal(document.getElementById('app').hidden, true);
+  assert.equal(document.getElementById('waiting-name').textContent, 'New <b>one</b>');
+  assert.equal(document.getElementById('waiting-email').textContent, 'n@corp.vn');
+  assert.equal(document.querySelector('#waiting b'), null, 'the name is text');
+  assert.equal(asked.some(path => path.startsWith('/api/state')), false, 'a waiting account asks for no figures');
+  document.getElementById('waiting-logout').click();
+  await page.until(() => document.getElementById('waiting').hidden && !document.getElementById('login').hidden, 'signing out');
+  assert.ok(asked.some(path => path.startsWith('/api/logout')));
+});
+
+test('Truy cập lists the record as text, a machine\'s markup included; a Member has no person filter and a viewer no view', { timeout: 60_000 }, async t => {
+  const { open, base, ops } = await site(t);
+  await ops.createUser({ username: 'mem', name: 'Mem', role: 'Member', password });
+  const as = await fetch(`${base}/api/login`, { method: 'POST', headers: { 'X-Requested-With': 'xdev-ops', 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'admin', password }) });
+  const cookie = as.headers.get('set-cookie').split(';')[0];
+  const state = await (await fetch(`${base}/api/state`, { headers: { Cookie: cookie } })).json();
+  assert.equal((await fetch(`${base}/api/document?workflow=${encodeURIComponent(state.workflows[0].key)}&name=Requirements`, { headers: { Cookie: cookie } })).status, 200);
+
+  const page = await open();
+  await page.signIn('admin');
+  await page.go('Truy cập');
+  // "Đọc tài liệu giai đoạn" is also a label of the filter: wait for the entries themselves.
+  await page.until(() => page.document.querySelector('#main table tbody tr') && /Flow <img/.test(page.text()) && /Đọc thư viện/.test(page.text()), 'the entries');
+  assert.match(page.text(), /Flow <img/, 'the title of a workflow is text');
+  assert.match(page.text(), /shop <b>api<\/b>/, 'the name of a project is text');
+  assert.match(page.text(), /máy /, 'a machine\'s read says it was a machine');
+  assert.match(page.text(), /Đăng nhập · mật khẩu/, 'the sign-in of the admin');
+  assert.equal(page.document.querySelector('#main table img, #main table b, #main table i, #main table script'), null);
+  assert.ok(has(page, 'access-user'), 'an admin may pick a person');
+  assert.equal(page.window.pwned, undefined);
+
+  const mem = await open();
+  await mem.signIn('mem');
+  await mem.go('Truy cập');
+  await mem.until(() => /Bạn thấy lượt đọc của chính bạn/.test(mem.text()), 'the view of a member');
+  assert.equal(has(mem, 'access-user'), false, 'a member has no person filter');
+  assert.ok(has(mem, 'access-kind'));
+
+  const guest = await open();
+  await guest.signIn('guest');
+  assert.equal([...guest.document.querySelectorAll('#nav button')].some(item => item.firstChild.textContent === 'Truy cập'), false, 'a viewer has no record');
+  assert.deepEqual([page.problems, mem.problems, guest.problems], [[], [], []]);
+});
+
+test('"Tải thêm" asks for the next page with `next` as `before`, and the entries of both pages are listed', { timeout: 60_000 }, async t => {
+  const { open } = await site(t);
+  const calls = [];
+  const entry = (n, what) => ({ t: Date.now() - n * 1000, kind: 'read', what, user: 'admin', via: 'web', w: 'x', object: { title: `Doc ${n} ${hostile}`, name: 'Design' }, from: '10.1.1.1', count: n === 1 ? 3 : 1 });
+  const page = await open('', stub(path => {
+    if (!path.startsWith('/api/access')) return undefined;
+    calls.push(path);
+    return json(path.includes('before=') ? { entries: [entry(2, 'log')], more: false, keepDays: 365 } : { entries: [entry(1, 'document')], more: true, next: '1700000000000.7', keepDays: 365 });
+  }));
+  await page.signIn('admin');
+  await page.go('Truy cập');
+  await page.until(() => has(page, 'access-more'), 'the button');
+  assert.match(page.text(), /Doc 1 <img/);
+  assert.match(page.text(), /3 lần/);
+  page.document.getElementById('access-more').click();
+  await page.until(() => /Doc 2 <img/.test(page.text()), 'the second page');
+  assert.equal(new URL(calls.at(-1), 'http://x').searchParams.get('before'), '1700000000000.7');
+  assert.match(page.text(), /Doc 1 <img/, 'the first page stays');
+  assert.equal(has(page, 'access-more'), false, 'no more pages, no button');
+  assert.equal(page.document.querySelector('#main img'), null);
+  assert.equal(page.window.pwned, undefined);
+
+  // A filter asks again from the start.
+  const before = calls.length;
+  const kind = page.document.getElementById('access-kind');
+  kind.value = 'security';
+  kind.dispatchEvent(new page.window.Event('change', { bubbles: true }));
+  await page.until(() => calls.length > before, 'a new request');
+  assert.equal(new URL(calls.at(-1), 'http://x').searchParams.get('kind'), 'security');
+  assert.equal(calls.at(-1).includes('before='), false);
+  await wait(150);
+});
+
+test('an OIDC session\'s merge dialog has no password field, and after a 401 with reauth links to the provider with an encoded return; ?open=offer/<id> opens the dialog with the draft from /api/offer', { timeout: 60_000 }, async t => {
+  const { open, send } = await site(t);
+  const merge = '3'.repeat(16), stage = '2'.repeat(16);
+  assert.equal((await send('/api/ingest', {
+    v: 1, extension: '0.43.1', project, planTasks: 0,
+    offers: [
+      { id: merge, kind: 'merge', run: 'run-1', title: 'Working', seal: '3'.repeat(64), check: { state: 'passed' }, shown: { trees: [{ repo: '.', branch: 'feature', files: 2 }] } },
+      { id: stage, kind: 'stage', workflow: 'wf-1', title: 'Flow', seal: '2'.repeat(64), shown: { stage: { name: 'Plan', index: 2, draft: `# Draft ${hostile}` } } }
+    ],
+    runs: [{ id: 'run-1', title: 'Working', status: 'active', state: 'waiting', step: 0, startedAt: new Date(Date.now() - 600_000).toISOString(), steps: [{ role: 'Implement', status: 'pending' }] }]
+  })).status, 200);
+  const oidc = body => { if (body.user) Object.assign(body.user, { via: 'oidc', idp: 'id.example.test' }); };
+  const bodies = [];
+  const company = stub(async (path, init, real) => {
+    if (path.startsWith('/api/session') || path.startsWith('/api/login')) return changed(real, path, init, oidc);
+    if (path.startsWith('/api/decide')) {
+      bodies.push(JSON.parse(init.body));
+      return json({ error: 'Để duyệt việc này, đăng nhập lại ở nhà cung cấp.', again: true, reauth: true }, 401);
+    }
+    return undefined;
+  });
+
+  const page = await open(`?open=offer/${merge}`, company);
+  await page.signIn('admin');
+  const { document } = page, drawer = document.getElementById('drawer');
+  await page.until(() => !drawer.hidden && document.getElementById('offer-yes'), 'the dialog of the offer from the address');
+  assert.equal(page.window.location.search, '', 'the address is left');
+  assert.equal(document.getElementById('offer-password'), null, 'no password field for an OIDC session');
+  document.getElementById('offer-yes').click();
+  await page.until(() => document.getElementById('offer-reauth'), 'the link to the provider');
+  assert.equal(document.getElementById('app').hidden, false, 'asking to sign in again does not sign out');
+  const href = document.getElementById('offer-reauth').getAttribute('href'), link = new URL(href, 'http://x');
+  assert.equal(link.pathname, '/auth/login');
+  assert.equal(link.searchParams.get('again'), '1');
+  assert.match(document.getElementById('offer-reauth').textContent, /id\.example\.test/, 'P6: the link names the provider\'s host');
+  assert.equal(link.searchParams.get('w'), null, '&w= is part of the return, not a parameter of /auth/login');
+  assert.match(link.searchParams.get('return'), new RegExp(`^/\\?open=offer/${merge}&w=[0-9a-f]+$`));
+  assert.match(href, /return=%2F%3Fopen%3Doffer%2F3+%26w%3D/);
+  assert.equal(bodies.length, 1);
+  assert.equal(bodies[0].password, undefined);
+
+  // A stage opened from its address: the draft comes from /api/offer, as text.
+  const second = await open(`?open=offer/${stage}`, company);
+  await second.signIn('admin');
+  await second.until(() => /# Draft <img/.test(second.document.getElementById('offer-draft')?.textContent ?? ''), 'the draft');
+  assert.equal(second.document.querySelector('#drawer img'), null);
+  assert.equal(second.window.pwned, undefined);
+
+  // An offer that is not there says so.
+  const gone = await open(`?open=offer/${'9'.repeat(16)}`);
+  await gone.signIn('admin');
+  await gone.until(() => /Không còn việc này/.test(gone.document.getElementById('drawer').textContent), 'the message');
+  assert.deepEqual([page.problems, second.problems, gone.problems], [[], [], []]);
+});
+
+test('"Là tài khoản…" and the lock buttons show for an owner and not for an Admin; the password field is for an owner\'s account only; a retired name asks to be confirmed', { timeout: 60_000 }, async t => {
+  const { open, ops, base } = await site(t);
+  await ops.createUser({ username: 'boss', name: 'Boss', role: 'Admin', password, owner: false });
+  await ops.createUser({ username: 'mem', name: 'Mem', role: 'Member', password });
+  const admin = stub(async (path, init, real) => {
+    if (!/^\/api\/admin(\?|$)/.test(path)) return undefined;
+    return changed(real, path, init, body => {
+      body.oidc = true;
+      body.waiting = [{ username: 'new-one', name: 'New <b>one</b>', email: 'n@corp.vn', verified: true, created: Date.now() - 5000, lastLogin: Date.now() - 1000, locked: false }];
+      body.users.find(item => item.username === 'guest').linked = { how: 'email', at: Date.now(), email: 'g@corp.vn', verified: true, locked: false };
+      body.users.find(item => item.username === 'mem').email = 'm@corp.vn';
+      if (body.owner) body.locks = [{ id: 'a'.repeat(16), iss: 'https://id.test/realms/x', sub: 'sub-1', name: 'old', by: 'admin', at: Date.now() - 2000 }];
+    });
+  });
+  const labels = (page, selector) => [...page.document.querySelectorAll(selector)].map(node => node.textContent);
+
+  const owner = await open('', admin);
+  await owner.signIn('admin');
+  await owner.go('Quản trị');
+  await owner.until(() => /Chờ Admin · 1/.test(owner.text()), 'the waiting card');
+  assert.match(owner.text(), /Danh tính bị khoá · 1/);
+  assert.match(owner.text(), /Tài khoản công ty/);
+  assert.match(owner.text(), /Chờ liên kết · m@corp\.vn/);
+  assert.ok(labels(owner, '#main th').includes('Đăng nhập'));
+  const ownerButtons = labels(owner, '#main .btn');
+  for (const text of ['Thêm vào workspace', 'Là tài khoản…', 'Khoá danh tính', 'Bỏ liên kết', 'Mở khoá danh tính']) assert.ok(ownerButtons.includes(text), `the owner has ${text}`);
+  assert.match(owner.text(), /New <b>one<\/b>/);
+  assert.deepEqual(labels(owner, '#main td b').filter(text => /one/.test(text)), [], 'a waiting name is text');
+
+  // The password field is shown for an owner's account only.
+  const edit = (page, username) => [...page.document.querySelectorAll('#main tbody tr')].find(row => row.querySelector('td .t')?.textContent === username && /Sửa/.test(row.textContent)).querySelector('.btn');
+  const field = (page, name) => page.document.querySelector(`#drawer input[name=${name}]`);
+  edit(owner, 'guest').click();
+  await owner.until(() => field(owner, 'password'), 'the form of an account');
+  assert.equal(field(owner, 'password').closest('label').hidden, true, 'a linked account has no password');
+  assert.equal(field(owner, 'email'), null, 'a linked account has no email to set');
+  owner.document.querySelector('#drawer header .btn').click();
+  edit(owner, 'mem').click();
+  await owner.until(() => field(owner, 'email'), 'the form of a member');
+  assert.equal(field(owner, 'email').value, 'm@corp.vn');
+  assert.equal(field(owner, 'password').closest('label').hidden, true);
+  field(owner, 'owner').checked = true;
+  field(owner, 'owner').dispatchEvent(new owner.window.Event('change', { bubbles: true }));
+  assert.equal(field(owner, 'password').closest('label').hidden, false, 'the password field appears with the owner box');
+  owner.document.querySelector('#drawer header .btn').click();
+  edit(owner, 'admin').click();
+  await owner.until(() => field(owner, 'password'), 'the form of the owner');
+  assert.equal(field(owner, 'password').closest('label').hidden, false, 'an owner\'s account has a password');
+  owner.document.querySelector('#drawer header .btn').click();
+
+  // "Thêm vào workspace" starts today's invitation from the row.
+  const posts = [];
+  const real = owner.window.fetch;
+  owner.window.fetch = async (path, init = {}) => {
+    if (String(path).startsWith('/api/admin/users') && init.method === 'POST') { posts.push(JSON.parse(init.body)); return json({ user: {} }); }
+    return real(path, init);
+  };
+  named(owner.document, '#main .btn', 'Thêm vào workspace').click();
+  await owner.until(() => owner.document.querySelector('#drawer form'), 'the form of the invitation');
+  press(owner.window, owner.document.querySelector('#drawer form'));
+  await owner.until(() => posts.length === 1, 'the invitation');
+  assert.deepEqual(posts[0], { existing: true, username: 'new-one', role: 'Member', projects: [] });
+  owner.window.fetch = real;
+
+  // An Admin who is not an owner sees the waiting list and its first button, and none of the owner's.
+  const boss = await open('', admin);
+  await boss.signIn('boss');
+  await boss.go('Quản trị');
+  await boss.until(() => /Chờ Admin · 1/.test(boss.text()), 'the waiting card of an admin');
+  const bossButtons = labels(boss, '#main .btn');
+  assert.ok(bossButtons.includes('Thêm vào workspace'));
+  for (const text of ['Là tài khoản…', 'Khoá danh tính', 'Bỏ liên kết', 'Mở khoá danh tính']) assert.equal(bossButtons.includes(text), false, `an admin has no ${text}`);
+  assert.doesNotMatch(boss.text(), /Danh tính bị khoá/);
+
+  // A name an earlier account had is given again only when the person confirms.
+  const cookie = (await fetch(`${base}/api/login`, { method: 'POST', headers: { 'X-Requested-With': 'xdev-ops', 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'admin', password }) })).headers.get('set-cookie').split(';')[0];
+  const headers = { 'X-Requested-With': 'xdev-ops', 'Content-Type': 'application/json', Cookie: cookie };
+  assert.equal((await fetch(`${base}/api/admin/users`, { method: 'POST', headers, body: JSON.stringify({ username: 'ghost', name: 'Ghost', role: 'Member', password, projects: [] }) })).status, 200);
+  assert.equal((await fetch(`${base}/api/admin/users/ghost`, { method: 'DELETE', headers })).status, 200);
+  const asked = [];
+  const plain = await open('', window => { window.confirm = text => { asked.push(text); return true; }; });
+  await plain.signIn('admin');
+  await plain.go('Quản trị');
+  await plain.until(() => named(plain.document, '#main .btn', 'Thêm người dùng'), 'the admin view');
+  named(plain.document, '#main .btn', 'Thêm người dùng').click();
+  await plain.until(() => field(plain, 'username'), 'the form');
+  for (const [name, value] of [['username', 'ghost'], ['name', 'Ghost again'], ['password', password]]) field(plain, name).value = value;
+  press(plain.window, plain.document.querySelector('#drawer form'));
+  await plain.until(() => /Ghost again/.test(plain.text()), 'the account made after the confirmation');
+  assert.equal(asked.length, 1);
+  assert.match(asked[0], /đã xoá/);
+  assert.deepEqual([owner.problems, boss.problems, plain.problems], [[], [], []]);
 });

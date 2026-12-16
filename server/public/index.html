@@ -32,12 +32,20 @@
     </ul>
   </div>
   <div class="signin">
+    <p class="msg" id="signin-msg" role="alert" hidden></p>
+    <div id="oidc-login" hidden>
+      <h2>Đăng nhập</h2>
+      <a class="btn primary" id="oidc-button" href="/auth/login">Đăng nhập bằng tài khoản công ty</a>
+      <p class="hint">Dùng tài khoản công ty của bạn. Lần đầu, Admin sẽ thêm bạn vào một workspace.</p>
+      <p class="hint"><a href="#" id="owner-link" role="button" aria-expanded="false">Chủ máy chủ</a></p>
+    </div>
     <form id="login-form" hidden>
       <h2>Đăng nhập</h2>
       <label class="field"><span>Tên đăng nhập</span><input id="user" name="username" required autocomplete="username" autocapitalize="none" spellcheck="false"></label>
       <label class="field"><span>Mật khẩu</span><input id="pass" name="password" type="password" required autocomplete="current-password"></label>
       <button class="btn primary" type="submit">Đăng nhập</button>
       <p class="msg" id="login-msg" role="alert"></p>
+      <p class="hint" id="owner-note" hidden>Mật khẩu chỉ dùng được khi nhà cung cấp đăng nhập không trả lời, hoặc khi tài khoản của bạn chưa liên kết.</p>
       <p class="hint">Tài khoản do Admin của máy chủ này cấp. Quên mật khẩu thì nhờ Admin đặt lại.</p>
     </form>
     <form id="setup-form" hidden>
@@ -53,11 +61,21 @@
   </div>
 </section>
 
+<section id="waiting" aria-label="Chờ Admin" hidden>
+  <div class="signin">
+    <h2>Đang chờ Admin</h2>
+    <dl class="kv"><dt>Tên</dt><dd id="waiting-name"></dd><dt>Email</dt><dd id="waiting-email"></dd></dl>
+    <p class="setup-note" id="waiting-text">Bạn đã đăng nhập, nhưng chưa thuộc workspace nào. Nhờ một Admin thêm bạn vào workspace; trang này tự mở khi bạn được thêm.</p>
+    <button class="btn" id="waiting-logout" type="button">Đăng xuất</button>
+  </div>
+</section>
+
 <div id="app" hidden>
   <aside class="side">
     <div class="mark" id="side-mark"><span>xDev AI<small>Điều hành</small></span></div>
     <nav id="nav" aria-label="Màn hình"></nav>
     <div class="foot">
+      <button class="btn" id="link-account" type="button" hidden>Liên kết tài khoản công ty</button>
       <button class="btn" id="password" type="button">Đổi mật khẩu</button>
       <button class="btn" id="theme" type="button">Giao diện: tối</button>
     </div>

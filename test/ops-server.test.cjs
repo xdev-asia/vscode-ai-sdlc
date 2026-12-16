@@ -1355,6 +1355,14 @@ test('a person who may decide says yes once on the web, and the machine that off
   assert.deepEqual(await kinds(guest), [], 'a viewer sees none');
   const shown = (await linh('/api/state')).data.offers[0];
   assert.deepEqual([shown.machine, shown.m, shown.p, shown.key], ['linh-pc', 'linh', projectA, `${projectA}/linh/plan-1`]);
+  // A stage's draft is not in /api/state, only its size; /api/offer gives it to whoever may decide the offer.
+  const stage = (await lead('/api/state')).data.offers.find(item => item.kind === 'stage');
+  assert.deepEqual(stage.shown.stage, { name: 'Design', index: 1, size: '# Design <script>x</script>'.length });
+  assert.equal((await lead(`/api/offer?id=${offers[2].id}`)).data.offer.shown.stage.draft, '# Design <script>x</script>');
+  assert.equal((await linh(`/api/offer?id=${offers[2].id}`)).status, 200);
+  assert.equal((await khoa(`/api/offer?id=${offers[2].id}`)).status, 404, 'a member who may not decide it');
+  assert.equal((await guest(`/api/offer?id=${offers[2].id}`)).status, 404, 'a viewer');
+  assert.equal((await linh('/api/offer?id=nothex')).status, 404);
 
   const decide = (page, index, body = {}) => page('/api/decide', { offer: offers[index].id, seal: offers[index].seal, ...body });
   assert.equal((await decide(guest, 0)).status, 403);

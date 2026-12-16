@@ -553,6 +553,34 @@ class Store {
     return undefined;
   }
 
+  /**
+   * One offer whole, its stage draft included, when `user` may see it and press it: what `/api/decide` checks before
+   * it decides (`findOffer`, the right to decide). Undefined otherwise, and for a Viewer.
+   */
+  offerShown(user, id) {
+    if (user.role === 'Viewer' || !isHex(id, 16)) return undefined;
+    const found = this.findOffer(user, id);
+    if (!found?.offer || !mayDecideOffer(user, found.entry.m, found.offer)) return undefined;
+    return { ...found.offer, p: found.entry.p, m: found.entry.m, at: found.entry.at };
+  }
+
+  /**
+   * The user names the stored data holds: the members of projects, the people of runs and workflows, of audit entries
+   * and of decisions. A new account never gets one of them by accident (`Store.scope()` gives a project's members its runs).
+   */
+  names() {
+    const names = new Set();
+    const add = value => { if (typeof value === 'string' && value) names.add(value); };
+    for (const project of this.projects.values()) for (const member of project.members ?? []) add(member);
+    for (const run of this.runs.values()) add(run.m);
+    for (const workflow of this.workflows.values()) add(workflow.m);
+    for (const entry of this.audit) add(entry.m);
+    for (const decision of this.decisions) { add(decision.by); add(decision.m); }
+    for (const value of this.accounts.values()) add(value.m);
+    for (const entry of this.offers.values()) add(entry.m);
+    return names;
+  }
+
   /** Whether a decision on this offer waits, is being carried out, or was carried out: then the offer takes no other. */
   decided(offer) {
     this.expire(this.now());
@@ -756,9 +784,12 @@ class Store {
     const live = entry => entry.w === user.w && scope.project(entry.p) && machines.has(entry.machine) && now - (this.machines.get(entry.machine)?.last ?? 0) <= staleMs;
     // A list of approve-all is about no one run, workflow or plan: its key is its own id, which no other offer's key is.
     const keyOf = (item, subject) => subject.kind === ALL_KIND ? subject.offer ?? subject.id : `${item.p}/${item.m}/${subject.run ?? subject.workflow ?? subject.plan}`;
+    // A stage's draft is a document: it is read by itself from /api/offer, and here only its size is sent.
+    const withoutDraft = offer => offer.shown?.stage
+      ? { ...offer, shown: { ...offer.shown, stage: { name: offer.shown.stage.name, index: offer.shown.stage.index, size: offer.shown.stage.draft?.length ?? 0 } } } : offer;
     return {
       offers: user.role === 'Viewer' ? [] : [...this.offers.values()].filter(live).flatMap(entry => entry.list.filter(offer => mayDecideOffer(user, entry.m, offer))
-        .map(offer => ({ ...offer, key: keyOf(entry, offer), p: entry.p, m: entry.m, machine: label(entry.machine), at: entry.at }))),
+        .map(offer => ({ ...withoutDraft(offer), key: keyOf(entry, offer), p: entry.p, m: entry.m, machine: label(entry.machine), at: entry.at }))),
       decisions: user.role === 'Viewer' ? [] : this.decisions.filter(decision => decision.w === user.w && scope.project(decision.p) && (lead || decision.m === user.username))
         .slice(-limits.served.decisions).reverse()
         .map(({ machine, from, w, seal, ...decision }) => ({ ...decision, key: keyOf(decision, decision), machine: label(machine), ...(lead ? { from } : {}) }))
