@@ -231,6 +231,41 @@ test('list: newest first, 500 at most with more, and before gives the next page'
   assert.equal(next.entries[19].object.name, 'd0');
 });
 
+test('list: the cursor `next` returns every entry once across pages, though many share a millisecond', async t => {
+  const { access } = setup(t);
+  // 1,200 entries over 40 distinct times: 30 to a millisecond, so a page of 500 ends inside a group.
+  for (let i = 0; i < 1200; i++) access.add(read({ t: T - 100_000 + Math.floor(i / 30) * 1000, object: { name: `d${i}` } }));
+  const seen = [];
+  let before;
+  let pages = 0;
+  for (;;) {
+    const page = await access.list(before === undefined ? {} : { before }, owner);
+    pages++;
+    seen.push(...page.entries.map(e => e.object.name));
+    if (!page.more) { assert.equal(page.next, undefined); break; }
+    assert.equal(page.entries.length, 500);
+    assert.equal(typeof page.next, 'string');
+    before = page.next;
+  }
+  assert.equal(pages, 3);
+  assert.equal(seen.length, 1200);
+  assert.equal(new Set(seen).size, 1200, 'no entry twice');
+  // Newest time first; inside one millisecond the one written later first.
+  assert.deepEqual(seen, Array.from({ length: 1200 }, (_, i) => `d${1199 - i}`));
+  // A plain time is still a cursor: entries strictly before it.
+  assert.equal((await access.list({ before: T - 100_000 + 1000 }, owner)).entries.length, 30);
+});
+
+test('bucketOf: a user or by that is null or empty is not a signed-in person', async t => {
+  const { access } = setup(t, { caps: { nosession: 1, read: 100_000 } });
+  assert.equal(access.add(failed({ user: null })), false);
+  assert.equal(access.add(failed({ user: '' })), false);
+  assert.equal(access.add(failed({ user: undefined, by: '' })), false);
+  assert.equal(access.add(failed({ user: 7 })), false);
+  assert.ok(access.add(failed({ user: 'linh' })), 'a signed-in person is never dropped');
+  assert.ok(access.add(failed({ user: undefined, by: 'admin' })));
+});
+
 test('list: entries are in order of their time whatever the order they were written in', async t => {
   const { access } = setup(t);
   for (const minutes of [5, 1, 9, 3]) access.add(read({ t: T - minutes * MIN, object: { name: `m${minutes}` } }));

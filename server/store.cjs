@@ -42,9 +42,9 @@ const refPattern = /^(plan|step|stage|merge):[0-9a-f]{8}([0-9a-f]{8})?$/;
 const allLimits = { items: 20, left: 20 };
 /** A decision that no machine fetched within this long is dropped, so a yes does not fire the next morning. */
 const decisionMs = 10 * 60_000;
-/** A string of exactly `size` lower-case hex digits: the id of an offer or a decision (16), a seal (64). */
 /** The rule for a user name; here, so that `oidc.cjs` can use it without requiring the server. */
 const usernamePattern = /^[a-z0-9][a-z0-9._-]{1,31}$/;
+/** A string of exactly `size` lower-case hex digits: the id of an offer or a decision (16), a seal (64). */
 const isHex = (value, size) => typeof value === 'string' && value.length === size && /^[0-9a-f]+$/.test(value);
 const limits = {
   runs: 50, steps: 40, deploys: 20, accounts: 40, audit: 300, documents: 12, documentChars: 200_000, live: 8, liveItems: 300,

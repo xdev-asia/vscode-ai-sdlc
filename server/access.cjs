@@ -42,6 +42,9 @@ const monthFile = /^(\d{4})-(\d{2})\.jsonl$/;
 const monthOf = ms => new Date(ms).toISOString().slice(0, 7);
 const dayOf = ms => new Date(ms).toISOString().slice(0, 10);
 
+/** A person is a non-empty string; null, '' or a number is nobody. */
+const person = value => typeof value === 'string' && value !== '';
+
 /**
  * Which cap an entry counts against; `undefined` when it is never dropped.
  * - a read: `read`.
@@ -52,7 +55,7 @@ const dayOf = ms => new Date(ms).toISOString().slice(0, 10);
  */
 function bucketOf(entry) {
   if (entry.kind === 'read') return 'read';
-  if (entry.kind === 'security' && entry.user === undefined && entry.by === undefined) return 'nosession';
+  if (entry.kind === 'security' && !person(entry.user) && !person(entry.by)) return 'nosession';
   return undefined;
 }
 
@@ -228,18 +231,22 @@ class Access {
    * One page of the record, newest first, for `may` (`sees()`).
    * @param {{ days?: number, kind?: string, user?: string, project?: string, what?: string, before?: number }} filter
    * @param {{ owner?: boolean, role?: string, w?: string, user?: string, projects?: string[] }} may
-   * @returns {Promise<{ entries: object[], more: boolean, months: number }>} `months` is how many files were read
+   * @returns {Promise<{ entries: object[], more: boolean, next?: string, months: number }>} `next` is the `before` of the next page; `months` is how many files were read
    */
   async list(filter = {}, may = {}) {
     const now = this.now();
     const days = limits.periods.includes(Number(filter.days)) ? Number(filter.days) : limits.periods[0];
     const since = now - Math.min(days, limits.keepDays) * DAY;
-    const before = filter.before !== undefined && filter.before !== '' && Number.isFinite(Number(filter.before)) ? Number(filter.before) : Infinity;
+    // The cursor `before` is `<t>.<line>`: the time of the last entry of the page and its line in its month file (the
+    // same time is always the same month). Entries come in the order (t, line) newest first, so the next page is
+    // the ones strictly before that pair and none is lost or repeated. A plain time is also taken: strictly before it.
+    const cursor = /^(\d+)(?:\.(\d+))?$/.exec(String(filter.before ?? ''));
+    const beforeT = cursor ? Number(cursor[1]) : Infinity;
+    const beforeLine = cursor?.[2] === undefined ? -Infinity : Number(cursor[2]);
     const want = limits.page + 1;
     const files = this.files().filter(name => name.slice(0, 7) >= monthOf(since)).reverse();
     let keep = [];
     let months = 0;
-    let n = 0;
     const compact = () => { keep.sort((a, b) => b.e.t - a.e.t || b.n - a.n); keep = keep.slice(0, want); };
     for (const name of files) {
       // Every entry of an older month is older than every entry of a newer one (the month is that of `t`).
@@ -247,12 +254,15 @@ class Access {
       months++;
       try {
         const lines = readline.createInterface({ input: createReadStream(join(this.dir, name)), crlfDelay: Infinity });
+        let n = -1;
         for await (const line of lines) {
+          n++;
           let e;
           try { e = JSON.parse(line); } catch { continue; }
-          if (!e || typeof e !== 'object' || !Number.isFinite(e.t) || e.t < since || e.t >= before) continue;
+          if (!e || typeof e !== 'object' || !Number.isFinite(e.t) || e.t < since || e.t > beforeT) continue;
+          if (e.t === beforeT && n >= beforeLine) continue;
           if (!sees(may, e) || !matches(filter, e)) continue;
-          keep.push({ e, n: n++ });
+          keep.push({ e, n });
           if (keep.length >= want * 4) compact();
         }
       } catch {
@@ -260,7 +270,10 @@ class Access {
       }
       compact();
     }
-    return { entries: keep.slice(0, limits.page).map(item => item.e), more: keep.length > limits.page, months };
+    const page = keep.slice(0, limits.page);
+    const more = keep.length > limits.page;
+    const last = page[page.length - 1];
+    return { entries: page.map(item => item.e), more, ...(more ? { next: `${last.e.t}.${last.n}` } : {}), months };
   }
 
   /** The month files, oldest first. */

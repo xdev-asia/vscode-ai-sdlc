@@ -193,6 +193,25 @@ class Provider {
   }
 
   /**
+   * Fetches discovery and the keys again whatever the caches hold, for break-glass (part 5): "when the failure is not
+   * known, try again". At most once every 30 seconds; inside the window it fetches nothing. Answers `health()`.
+   */
+  async refresh() {
+    const t = this.now();
+    if (this.refreshedAt !== undefined && t - this.refreshedAt < limits.retryMs) return this.health();
+    this.refreshedAt = t;
+    this.discoveryFailure = undefined;
+    this.keyFailure = undefined;
+    try {
+      this.discovering ??= this.#fetchDiscovery().finally(() => { this.discovering = undefined; });
+      await this.discovering;
+      this.fetchingKeys ??= this.#fetchKeys().finally(() => { this.fetchingKeys = undefined; });
+      await this.fetchingKeys;
+    } catch { /* it is in health() */ }
+    return this.health();
+  }
+
+  /**
    * The provider's keys (an array of JWKs), kept one hour. A `kid` the set does not hold fetches the set again, at most
    * once a minute; when that fetch fails the keys held are returned. After a failure with nothing held it asks again
    * after 30 seconds.
@@ -231,7 +250,10 @@ class Provider {
    * Trades the code for tokens and gives `{ idToken }`: nothing else of the answer is kept. The client signs in with
    * HTTP Basic, or with the form fields when discovery lists only `client_secret_post`.
    */
-  async exchange({ code, verifier, redirectUri }) {
+  async exchange({ code, verifier, redirectUri } = {}) {
+    for (const value of [code, verifier, redirectUri]) {
+      if (typeof value !== 'string' || value === '') throw new OidcError('token', 'code, verifier and redirectUri are needed');
+    }
     const found = await this.discover();
     const form = new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirectUri, code_verifier: verifier });
     const headers = { 'Content-Type': 'application/x-www-form-urlencoded' };
@@ -351,7 +373,8 @@ const isNumber = value => typeof value === 'number' && Number.isFinite(value);
  * skew. `authAt` is the earlier of `auth_time` and `iat`, in milliseconds, so a provider's clock that runs ahead cannot
  * make a sign-in look fresher than its token; it is 0 without `auth_time`.
  */
-function verifyIdToken(token, { keys, issuer, clientId, nonce, now = Date.now(), skewMs = limits.skewMs, authAfter } = {}) {
+function verifyIdToken(token, options = {}) {
+  const { keys, issuer, clientId, nonce, now = Date.now(), skewMs = limits.skewMs, authAfter } = options;
   const [encodedHeader, encodedClaims, encodedSignature] = parts(token);
   const header = jsonPart(encodedHeader, 'header');
   if (typeof header.alg !== 'string' || !Object.hasOwn(ALGORITHMS, header.alg)) throw new OidcError('algorithm', 'the algorithm is not RS256, PS256 or ES256');
@@ -374,7 +397,9 @@ function verifyIdToken(token, { keys, issuer, clientId, nonce, now = Date.now(),
   if (typeof nonce !== 'string' || !nonce || claims.nonce !== nonce) throw new OidcError('nonce', 'the nonce differs');
   if (typeof claims.sub !== 'string' || !claims.sub || claims.sub.length > limits.subject) throw new OidcError('subject', 'sub is missing or too long');
   if (claims.auth_time !== undefined && !isNumber(claims.auth_time)) throw new OidcError('authtime', 'auth_time is not a number');
-  if (authAfter !== undefined) {
+  // The key being there is the ask: a value that is not a number must not turn the re-check off.
+  if (Object.hasOwn(options, 'authAfter')) {
+    if (!isNumber(authAfter)) throw new OidcError('authtime', 'authAfter is not a finite number');
     if (claims.auth_time === undefined) throw new OidcError('authtime', 'auth_time is missing');
     if (claims.auth_time * 1000 < authAfter - skewMs) throw new OidcError('authtime', 'auth_time is older than the sign-in asked for');
   }
@@ -444,7 +469,11 @@ function usernameFrom(claims, taken) {
     }
   }
   let name;
-  do name = `u-${randomBytes(4).toString('hex')}`; while (isTaken(name));
+  for (let tries = 0; ; tries++) {
+    if (tries >= 100) throw new Error('No free user name: every name asked for is taken.');
+    name = `u-${randomBytes(4).toString('hex')}`;
+    if (!isTaken(name)) break;
+  }
   return usernamePattern.test(name) ? name : 'u-00000000';
 }
 

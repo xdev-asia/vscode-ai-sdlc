@@ -612,6 +612,68 @@ test('safeReturn: only a path on the public URL comes back', () => {
   assert.equal(oidc.safeReturn('/x', 'not a url'), '/');
 });
 
+test('verifyIdToken: an authAfter key whose value is not a finite number is a refusal, never a skipped re-check', () => {
+  const good = rs({ auth_time: sec - 3 });
+  for (const authAfter of [undefined, null, NaN, Infinity, '1800000000000', '', {}, true]) {
+    refused(good, 'authtime', { authAfter });
+  }
+  assert.equal(check(good, {}).claims.sub, 'user-1', 'without the key nothing is asked');
+  assert.equal(oidc.verifyIdToken(good, { keys: published, issuer, clientId, nonce: 'n-1', now: T }).claims.sub, 'user-1');
+});
+
+test('refresh: a forced fetch of discovery and keys, at most every 30 seconds, and a failure is health', async t => {
+  const p = await provider(t), c = p.client();
+  await c.discover();
+  await c.keys();
+  assert.deepEqual([p.state.hits.discovery, p.state.hits.jwks], [1, 1]);
+  assert.deepEqual(await c.refresh(), { failedAt: 0 });
+  assert.deepEqual([p.state.hits.discovery, p.state.hits.jwks], [2, 2], 'forced, though both caches are valid');
+  p.clock.t += 29_999;
+  assert.deepEqual(await c.refresh(), { failedAt: 0 });
+  assert.deepEqual([p.state.hits.discovery, p.state.hits.jwks], [2, 2], 'nothing within 30 s');
+  p.clock.t += 1;
+  await c.refresh();
+  assert.deepEqual([p.state.hits.discovery, p.state.hits.jwks], [3, 3]);
+
+  p.state.jwksMode = 'fail';
+  p.clock.t += 30_000;
+  const health = await c.refresh();
+  assert.equal(p.state.hits.jwks, 4);
+  assert.equal(health.failedAt, p.clock.t);
+  assert.match(health.error, /keys/);
+  assert.deepEqual(c.health(), health);
+  assert.equal((await c.keys()).length, published.length, 'the keys held stay');
+  p.clock.t += 5_000;
+  assert.deepEqual(await c.refresh(), health, 'inside the window it answers from health()');
+  assert.equal(p.state.hits.jwks, 4);
+
+  const dead = await provider(t, { discoveryMode: 'fail' }), d = dead.client();
+  const failed = await d.refresh();
+  assert.equal(failed.failedAt, T);
+  assert.match(failed.error, /discovery/);
+  assert.equal(dead.state.hits.jwks, 0);
+});
+
+test('exchange: code, verifier and redirectUri must be non-empty strings, and nothing is sent otherwise', async t => {
+  const p = await provider(t), c = p.client();
+  const ok = { code: 'c0de', verifier: 'v'.repeat(43), redirectUri: callback };
+  for (const field of ['code', 'verifier', 'redirectUri']) {
+    for (const value of [undefined, null, '', 5, {}]) {
+      await assert.rejects(c.exchange({ ...ok, [field]: value }), error => error instanceof oidc.OidcError);
+    }
+  }
+  await assert.rejects(c.exchange(), error => error instanceof oidc.OidcError);
+  assert.equal(p.state.hits.discovery, 0);
+  assert.equal(p.state.hits.token, 0);
+});
+
+test('usernameFrom: when every name is taken it gives up after a few tries', () => {
+  let asked = 0;
+  assert.throws(() => oidc.usernameFrom({ preferred_username: 'linh' }, () => { asked++; return true; }), /name/i);
+  assert.ok(asked < 1000, `${asked} tries`);
+  assert.throws(() => oidc.usernameFrom({}, () => true));
+});
+
 // --- usernameFrom(), asciiEmail()
 test('usernameFrom: the rules of part 4', () => {
   const name = (claimsOf, taken = new Set()) => {
