@@ -18,6 +18,11 @@ const { join } = require('node:path');
 const PUSH_KINDS = ['plan', 'stage', 'question', 'step', 'failed', 'merge', 'push', 'deploy'];
 /** What only the owner of the machine is told of: a merge, a push, and a deploy use that person's git sign-in. */
 const OWNER_KINDS = ['merge', 'push', 'deploy'];
+/**
+ * What tells the owners of the server that their password was used, or that break-glass opened. It is not one of
+ * PUSH_KINDS: no one chooses it, and an owner cannot turn it off. Its events are tied to no project.
+ */
+const SECURITY_KIND = 'security';
 /** The push services a subscription may name. Anything else is refused, so the server cannot be made to call an address inside the network. */
 const PUSH_HOSTS = ['fcm.googleapis.com', 'push.services.mozilla.com', 'push.apple.com', 'notify.windows.com'];
 /** Who sends, for the push services: the repository, unless the server is started with --push-subject. */
@@ -90,10 +95,11 @@ const WORDS = {
   failed: event => `Run “${event.title}” lỗi`,
   merge: event => `Run “${event.title}” chờ merge`,
   push: event => `Run “${event.title}” chờ push`,
-  deploy: event => `Run “${event.title}” chờ deploy`
+  deploy: event => `Run “${event.title}” chờ deploy`,
+  security: event => event.title
 };
-/** Where a tap opens the app: the run, the workflow, or the workspace. */
-const addressOf = event => event.run ? `/?open=run/${encodeURIComponent(event.run)}&w=${event.w}`
+/** Where a tap opens the app: the run, the workflow, or the workspace; a security event opens the page. */
+const addressOf = event => event.kind === SECURITY_KIND ? '/' : event.run ? `/?open=run/${encodeURIComponent(event.run)}&w=${event.w}`
   : event.workflow ? `/?open=flow/${encodeURIComponent(event.workflow)}&w=${event.w}` : `/?w=${event.w}`;
 
 class Push {
@@ -197,19 +203,38 @@ class Push {
   }
 
   /**
-   * A person's events that were not yet given, newest first, at most five, as the phone shows them; each is given once.
-   * `may(event)` says whether the person may still see it.
+   * A security event for these people (the owners of the server), tied to no project and no workspace: `title` is the
+   * line the phone shows. It is pushed whatever kinds they keep on. Returns the event, or undefined with nobody to tell.
    */
-  pending(username, may) {
+  security(to, title) {
+    const names = [...new Set(to)];
+    if (!names.length) return undefined;
+    const event = { kind: SECURITY_KIND, id: randomBytes(8).toString('hex'), title: String(title).slice(0, limits.title), at: this.now(), to: names, got: [] };
+    this.events.push(event);
+    this.prune();
+    this.save();
+    this.notify(new Set(names));
+    return event;
+  }
+
+  /**
+   * A person's events that were not yet given, newest first, at most five, as the phone shows them; each is given once.
+   * `may(event)` says whether the person may still see an event of a project. A security event is given to an owner
+   * (`owner` true) only, and `may` is not asked: it belongs to no project.
+   */
+  pending(username, may, owner = false) {
     this.prune();
     const found = [];
     for (let index = this.events.length - 1; index >= 0 && found.length < limits.pending; index--) {
       const event = this.events[index];
-      if (event.to.includes(username) && !event.got.includes(username) && may(event)) found.push(event);
+      if (!event.to.includes(username) || event.got.includes(username)) continue;
+      if (event.kind === SECURITY_KIND ? owner === true : may(event)) found.push(event);
     }
     for (const event of found) event.got.push(username);
     if (found.length) this.save();
-    return found.map(event => ({ id: event.id, kind: event.kind, title: `xDev AI · ${event.project}`, body: WORDS[event.kind](event), url: addressOf(event), at: event.at }));
+    return found.map(event => ({
+      id: event.id, kind: event.kind, title: event.kind === SECURITY_KIND ? 'xDev AI · Bảo mật' : `xDev AI · ${event.project}`, body: WORDS[event.kind](event), url: addressOf(event), at: event.at
+    }));
   }
 
   unread(username) {
@@ -312,4 +337,4 @@ class Push {
   }
 }
 
-module.exports = { Push, PUSH_KINDS, OWNER_KINDS, PUSH_HOSTS, limits, subjectOf, endpointOf, readSubscription };
+module.exports = { Push, PUSH_KINDS, OWNER_KINDS, SECURITY_KIND, PUSH_HOSTS, limits, subjectOf, endpointOf, readSubscription };

@@ -1,0 +1,247 @@
+# PROPOSED, NOT DEPLOYED, and not part of server/kustomization.yaml. A trial Keycloak for the operations web's
+# sign-in (docs/specs/2026-12-11-oidc-sign-in-design.md, "Trial with Keycloak on the dev cluster"). Deploying it is a
+# separate step that the reviewer approves:
+#
+#   kubectl apply -f server/deploy/keycloak.yaml
+#
+# Before applying:
+#   1. A DNS record for id.xdev.asia that points at the cluster's Traefik.
+#   2. A TLS certificate for id.xdev.asia as the Secret `keycloak-tls` in xdev-id (the IngressRoute names it).
+#   3. The Secret `keycloak`, made by hand and never in git:
+#        kubectl -n xdev-id create secret generic keycloak \
+#          --from-literal=admin-password='…' --from-literal=db-password='…'
+#
+# [Not verified] in this file: the Keycloak variable names and tag, the management port 9000, the namespace and labels
+# of Traefik's pods in the NetworkPolicy, and that the cluster's network plugin enforces NetworkPolicies.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: xdev-id
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: keycloak-db
+  namespace: xdev-id
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keycloak-db
+  namespace: xdev-id
+  labels:
+    app: keycloak-db
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: keycloak-db
+  template:
+    metadata:
+      labels:
+        app: keycloak-db
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          env:
+            - name: POSTGRES_DB
+              value: keycloak
+            - name: POSTGRES_USER
+              value: keycloak
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: keycloak
+                  key: db-password
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          ports:
+            - name: pg
+              containerPort: 5432
+          readinessProbe:
+            exec:
+              command: [pg_isready, -U, keycloak, -d, keycloak]
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: keycloak-db
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: keycloak-db
+  namespace: xdev-id
+spec:
+  selector:
+    app: keycloak-db
+  ports:
+    - name: pg
+      port: 5432
+      targetPort: pg
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keycloak
+  namespace: xdev-id
+  labels:
+    app: keycloak
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: keycloak
+  template:
+    metadata:
+      labels:
+        app: keycloak
+    spec:
+      containers:
+        - name: keycloak
+          # [Not verified] a 26.x tag the cluster can pull: pin the exact one before applying.
+          image: quay.io/keycloak/keycloak:26.0
+          args: [start]
+          env:
+            - name: KC_DB
+              value: postgres
+            - name: KC_DB_URL
+              value: jdbc:postgresql://keycloak-db:5432/keycloak
+            - name: KC_DB_USERNAME
+              value: keycloak
+            - name: KC_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: keycloak
+                  key: db-password
+            - name: KC_HOSTNAME
+              value: https://id.xdev.asia
+            # Traefik ends TLS.
+            - name: KC_HTTP_ENABLED
+              value: "true"
+            # Trusts the X-Forwarded-* headers of any caller: the NetworkPolicy below lets only Traefik reach port 8080.
+            - name: KC_PROXY_HEADERS
+              value: xforwarded
+            - name: KC_HEALTH_ENABLED
+              value: "true"
+            - name: KC_BOOTSTRAP_ADMIN_USERNAME
+              value: admin
+            - name: KC_BOOTSTRAP_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: keycloak
+                  key: admin-password
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: management
+              containerPort: 9000
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: management
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              memory: 1536Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: keycloak
+  namespace: xdev-id
+spec:
+  selector:
+    app: keycloak
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+# Only the realm's public endpoints and the static resources are routed. The `master` realm and /admin are not: reach
+# the admin console with `kubectl -n xdev-id port-forward deploy/keycloak 8080` [Not verified: Keycloak 26 may need
+# KC_HOSTNAME_ADMIN for that].
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: keycloak
+  namespace: xdev-id
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: Host(`id.xdev.asia`) && (PathPrefix(`/realms/xdev/`) || PathPrefix(`/resources/`))
+      services:
+        - name: keycloak
+          port: 80
+  tls:
+    secretName: keycloak-tls
+---
+# Port 8080 accepts only Traefik's pods, because X-Forwarded-* is trusted. Port 9000 (health) accepts the kubelet's
+# probes, which come from the node, so it is open to any source on that port.
+# [Not verified] the namespace and labels of Traefik's pods: check `kubectl get pods -A --show-labels | grep traefik`.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: keycloak
+  namespace: xdev-id
+spec:
+  podSelector:
+    matchLabels:
+      app: keycloak
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+      ports:
+        - port: 8080
+          protocol: TCP
+    - ports:
+        - port: 9000
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: keycloak-db
+  namespace: xdev-id
+spec:
+  podSelector:
+    matchLabels:
+      app: keycloak-db
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: keycloak
+      ports:
+        - port: 5432
+          protocol: TCP

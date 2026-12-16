@@ -30,6 +30,12 @@ Needs Node.js 20 or newer.
 | `--cert`, `--key` | | | Certificate and key files, to serve HTTPS itself. |
 | `--trust-proxy` | | off | Set it when a reverse proxy in front adds HTTPS. The server then reads the client address, host and protocol from `X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto`, and marks the session cookie `Secure` when the protocol is `https`. Use it only behind a proxy that sets these headers itself. |
 | `--push-subject` | `XDEV_OPS_PUSH_SUBJECT` | `https://github.com/xdev-asia/vscode-ai-sdlc` | Who sends the push notifications, as the push services are told: a `mailto:` address or an `https` address. Set it to the team's address. |
+| `--oidc-issuer` | `XDEV_OPS_OIDC_ISSUER` | off | Turns on sign-in with the company's provider. The issuer exactly as the provider writes it in its tokens, such as `https://id.xdev.asia/realms/xdev`. The next three are then needed too; without one the server does not start and names the missing option. |
+| `--oidc-client-id` | `XDEV_OPS_OIDC_CLIENT_ID` | | The client id registered at the provider, such as `xdev-ops`. |
+| `--oidc-client-secret-file` | `XDEV_OPS_OIDC_CLIENT_SECRET_FILE` | | A file that holds the client secret, such as a Kubernetes Secret mounted as a file. `XDEV_OPS_OIDC_CLIENT_SECRET` holds the secret itself where a file is awkward; the file wins when both are set. There is no flag for the secret: a flag shows in the process list. |
+| `--public-url` | `XDEV_OPS_PUBLIC_URL` | | The address people open, such as `https://ops.dev.xdev.asia`, at the root of its host. The redirect URI is `<public-url>/auth/callback`. |
+| `--oidc-scopes` | `XDEV_OPS_OIDC_SCOPES` | `openid email profile` | `openid` is added when it is missing. |
+| `--break-glass` | `XDEV_OPS_BREAK_GLASS=1` | off | Owners whose account is linked may sign in with their password until the next restart (see below). |
 
 Passwords, session cookies and machine tokens travel in every request. Outside a network you trust, use HTTPS: `--cert` and `--key`, or a reverse proxy with `--trust-proxy`. Serve the site at the root of its host name (`https://ops.example.com`), not under a path.
 
@@ -43,6 +49,8 @@ Passwords, session cookies and machine tokens travel in every request. Outside a
 
 Applying again after a change to the server's files starts a new pod with them. Signed-in users sign in again; the data and the machine tokens stay. Keep it at one replica: the server holds its data in files and its sessions in memory.
 
+To sign in with the company's provider on the cluster, make the optional ConfigMap `xdev-ops-oidc` (`XDEV_OPS_OIDC_ISSUER`, `XDEV_OPS_OIDC_CLIENT_ID`, `XDEV_OPS_PUBLIC_URL`, `XDEV_OPS_OIDC_CLIENT_SECRET_FILE=/secrets/oidc/client-secret`) and the optional Secret `xdev-ops-oidc` (key `client-secret`, mounted read-only at `/secrets/oidc`) by hand in `xdev-ops`; `server/deploy/k8s.yaml` shows the commands. Without them the server runs as before. The pod must reach the provider over HTTPS; a provider whose certificate comes from a private authority is trusted through `NODE_EXTRA_CA_CERTS`, never by turning checks off. `server/deploy/keycloak.yaml` is a proposed Keycloak for a trial (its own namespace, database, and NetworkPolicies); it is not in the kustomization, and the reviewer approves its deploy.
+
 The PNG icons go into the ConfigMap's `binaryData`; kustomize does that for a file that is not UTF-8, and the pod gets the same bytes. For push notifications, the pod must reach the push services over HTTPS (port 443): `fcm.googleapis.com`, `*.push.services.mozilla.com`, `*.push.apple.com`, and `*.notify.windows.com`. `server/deploy/k8s.yaml` has no network policy that stops it; a policy or a firewall of the cluster may.
 
 ### First admin
@@ -54,6 +62,46 @@ A forgotten password is reset on the server:
 ```sh
 node server/ops-server.cjs --data /var/lib/xdev-ops reset-password admin
 ```
+
+### Sign in with the company's provider
+
+With `--oidc-issuer` set (above), the sign-in page shows **Đăng nhập bằng tài khoản công ty**, and people sign in through an OpenID Connect provider such as Keycloak. The server uses the authorization code flow with PKCE, checks the ID token's signature (RS256, PS256 or ES256, keys only from the provider's published set), issuer, audience, nonce and times, and keeps only the identity. The issuer and the public URL must be `https`, except on a loopback host for a try on one computer. With an `https` public URL the cookies are `__Host-xdev_ops` and `__Host-xdev_ops_login`, which a neighbouring site under the same domain cannot set. Without these options sign-in works as before.
+
+- **Register the client** at the provider as a confidential client with the standard flow only, PKCE method `S256`, and exactly one valid redirect URI: `<public-url>/auth/callback`. Give it the scopes `email` and `profile`.
+- **Sign-out** is local. The company account stays signed in in the browser, and the page says so. A person disabled at the provider keeps this site until their session ends (24 hours at most, 12 idle hours), unless an owner locks the identity or an Admin locks the account here.
+- **The first owner** is still made with the setup code; a sign-in makes no account until an owner exists.
+
+#### The waiting list and locks
+
+- A person who signs in for the first time has no workspace: the page says **Đang chờ Admin**, and opens by itself within 30 seconds of an Admin adding them. A waiting account may only read its own session and sign out.
+- **Quản trị** shows every Admin the card **Chờ Admin · n**, for the whole server: name, the email the provider gave and whether it is verified, first and last sign-in. **Thêm vào workspace** adds the person with a role; **Xoá** removes the entry, and it returns at the next sign-in. A waiting account unused for 90 days is removed, and at most 500 wait.
+- **Linking an account made in advance.** An Admin types the email in **Thêm người dùng** (or sets it on an existing account). The person's first sign-in with that email, when the provider says it is verified and it is plain ASCII, links the account: it keeps its username, machines, runs, phones and decisions. After that the account is found by the provider's identity, so a changed email at the provider changes nothing. An email that is not verified, or not ASCII, links nothing and the person waits.
+- **Owners only:** **Là tài khoản…** on a waiting row moves that identity onto an existing account that has none; **Bỏ liên kết** removes an identity and ends the account's sessions; **Khoá danh tính** puts an identity on the lock list, which holds even after its account is deleted, and **Mở khoá danh tính** takes it off. An owner is never linked by email or by hand: an owner links their own identity from a password session with **Liên kết tài khoản công ty**.
+- A new account's username is made from `preferred_username`, else the email, else the name. A name that an account has, that a deleted account had, or that is in the stored data is skipped, so a new person does not see the projects of someone who left. An Admin reuses a deleted name only after confirming it.
+
+#### Passwords and break-glass
+
+- Accounts that are not owners' have no way in by password; the answer to a correct password is the same 401 as to a wrong one. An Admin cannot set a Member's password, and linking deletes the stored hash.
+- An owner whose account is not linked yet signs in with the password, as before.
+- An owner whose account is linked signs in with the password only while **break-glass** is open: after a start with `--break-glass` (until the next restart), or for 15 minutes after the provider's discovery or keys could not be fetched. The sign-in page then shows the owners' form at once; otherwise **Chủ máy chủ** shows it with a note.
+- Every owner password sign-in, and every opening of break-glass, is a security entry and a push to every owner's phones, which owners cannot turn off. When break-glass opens because the provider failed, it is recorded and pushed when a linked owner tries their correct password (the server asks the provider again then, at most every 30 seconds); a wrong password never makes it ask.
+- **Turning break-glass on at the cluster:** add `XDEV_OPS_BREAK_GLASS: "1"` to the ConfigMap `xdev-ops-oidc` and run `kubectl -n xdev-ops rollout restart deploy/xdev-ops`. It stays on across every restart until you remove that key and restart again, so remove it once the provider is back. A start with it is recorded and pushed to every owner.
+- Five wrong passwords for one owner still lock that name for 15 minutes; a restart clears the counters.
+- A forgotten owner password is reset with `reset-password`, and the server restarted at once: the running server holds `users.json` in memory and would write over the reset. On the cluster: `kubectl -n xdev-ops exec deploy/xdev-ops -- node /app/ops-server.cjs --data /data reset-password <name>`, then `kubectl -n xdev-ops rollout restart deploy/xdev-ops`. `reset-password` refuses an account that is not an owner's when OIDC is on.
+
+#### Re-checking before a merge, push or deploy
+
+A session opened at the provider carries the time of that sign-in. A merge, a push or a deploy needs it to be less than 10 minutes old; otherwise the dialog shows a link that sends the person to the provider to sign in again, and comes back to the same offer. It has no password field. The new sign-in must be the same person's.
+
+#### The record (Truy cập)
+
+The server records who read what, and every security event, with or without company sign-in. **Truy cập** (next to **Audit**) lists it with the filters period, kind (**Tất cả**, **Đọc**, **Bảo mật**), person, **Việc** (what was read or changed), and project; **Tải thêm** loads older entries. Entries show text only.
+
+- **Reads:** a stage document, an artifact, a run's log, the skills of the library, a stage draft, a value export, and what a machine fetches from the library. A repeat read of one object within an hour is one entry with a `count`. The record says who received the content, not who read it on screen. `/api/state` is not recorded.
+- **Security entries:** sign-ins (also failed ones, merged per address per minute), sign-outs, re-checks, password changes, setup, accounts, the waiting list, links, locks, machines, workspaces, projects, and break-glass.
+- **Who sees it**, in the open workspace: an Admin sees every read of the workspace and the security entries of people who were in it; a Lead the reads of their projects and the same security entries; a Member their own reads; a Viewer nothing. An owner sees every workspace and the entries that have none (waiting people, failed sign-ins and their reasons).
+- Entries made without a session are capped at 2 MB a day, and reads at 50 MB a day; above a cap one `dropped` entry with the count is written. Changes of accounts by a signed-in person are never dropped.
+- **It is not signed:** someone who takes over the server can change the files. Read `GET /api/access` and **Truy cập** with that in mind.
 
 ### Workspaces
 
@@ -118,7 +166,7 @@ With approvals on, a computer sends what waits for a person and what it would ta
 | Member | Only on its own machines. |
 | Viewer | Nothing, and sees no offer. |
 
-- `merge`, `push`, and `deploy` act with the git sign-in of the machine's owner, so only that person presses them, and the site asks for the password again when it was last typed more than 10 minutes ago. Wrong passwords count toward the sign-in lock.
+- `merge`, `push`, and `deploy` act with the git sign-in of the machine's owner, so only that person presses them, and the site asks for the password again when it was last typed more than 10 minutes ago. Wrong passwords count toward the sign-in lock. With company sign-in the site asks for a fresh sign-in at the provider instead, when the last one was more than 10 minutes ago (see **Re-checking before a merge, push or deploy**).
 - A run that is not checked, or whose checks failed, shows the warning VS Code shows. Pressing **Vẫn merge** or **Vẫn push** goes ahead anyway, and the run is recorded as merged or pushed unchecked.
 - The computer asks the site for decisions every 3 seconds while it has an offer out (every 5 when more than 50 machines send). Before it carries out a yes, it checks that it allows the kind, that it made the offer, that what was offered has not changed, that the yes is less than 10 minutes old, and that it has not carried it out before. Otherwise nothing is done and the site shows the decision as refused, with the reason.
 - A yes from the web never opens a VS Code dialog that waits for an answer: where the button in VS Code would ask (for example which repository a run works in), the computer refuses and says why.
@@ -239,26 +287,39 @@ Everything is in the data folder. Back it up as files; stop the server or copy `
 | Step logs | 3 months, 4,000 lines per run |
 | Stage documents | Until the folder is cleared |
 | Library | Until a member deletes the item in VS Code, or an Admin or a Lead takes a shared item back |
-| Users, machines, and workspaces (`users.json`) | Passwords as scrypt hashes, tokens as SHA-256 hashes |
+| Users, machines, and workspaces (`users.json`) | Passwords as scrypt hashes, tokens as SHA-256 hashes. With company sign-in: each account's email and provider identity (`iss`, `sub`), the identity lock list, and the names of deleted accounts. No provider token is kept |
+| The record of reads and the security log (`access/`, one `YYYY-MM.jsonl` file per month) | 12 months (365 days); the daily prune deletes older months. Removing a project or a machine leaves its entries |
 
 Removing a user from a workspace ends the tokens of the machines that person connected to it; what they sent stays. An account that is in no workspace any more is removed. **Xoá** on a project in **Quản trị** removes its runs, logs, workflows, stage documents, daily figures, baseline, and library; a machine that still sends the project brings it back with the runs that machine still has.
 
 ## Security
 
-- Passwords are hashed with scrypt. Sessions are random ids in an `HttpOnly`, `SameSite=Strict` cookie, held in memory: restarting the server signs everyone out. A session ends after 12 idle hours or 7 days.
+- Passwords are hashed with scrypt. Sessions are random ids in an `HttpOnly`, `SameSite=Strict` cookie, held in memory: restarting the server signs everyone out. A password session ends after 12 idle hours or 7 days; a session opened at the company's provider ends after 12 idle hours or 24 hours, whichever comes first, and a merge, push or deploy in it is re-checked at the provider.
 - Five wrong passwords for one user, or thirty from one address, within 15 minutes lock sign-in for that user or address until the 15 minutes pass.
 - A request that changes something must carry the page's own header and come from the same origin.
 - The pages load scripts and styles from the server only (`Content-Security-Policy`), and show everything a machine sent as text.
 - Every field a machine sends is checked and cut to size before it is stored; request bodies are limited to 2 MB for data and 8 MB for the library.
 
-The server has no built-in HTTPS redirect, rate limit for signed-in users, or audit of who read what. Put it behind your usual reverse proxy when it is reachable from outside the team's network.
+- With company sign-in, someone who takes over the provider, or a person's account there, signs in as that person: the provider is trusted for `email_verified` at the first link. An owner's password works only while the provider fails or after a start with `--break-glass`, and every owner is told. The login transaction cookie is `SameSite=Lax` for 10 minutes and holds no identity; the session cookie stays `Strict`. `id.xdev.asia`, `ops.dev.xdev.asia` and every other application under one domain are one site for browsers: use an `https` public URL, so the `__Host-` cookie names apply.
+- Who read what is recorded (see **The record**). It is a file of the server, not signed, and it records who received content, not who read it on screen.
+
+The server has no built-in HTTPS redirect or rate limit for signed-in users. Put it behind your usual reverse proxy when it is reachable from outside the team's network.
 
 ### What someone who took over the server could do
 
 For a computer with approvals on, and only for the kinds it allows: say yes to whatever that computer offers at that moment, under any user's name. Not possible: making a plan, changing what a plan or a commit holds, running a command, changing a setting, or reading code. Together with the library, which already comes down from the server, they could add a note for the agents and then approve a plan that waits. That is why `merge`, `push`, and `deploy` are off until a person adds them at the computer, and why every yes shows a notice there and is written to its audit log. Someone who takes over the account of a person who may approve can do the same within that person's rights.
 
+### Switching on company sign-in
+
+- Switching on needs a restart, which signs everyone out; with an `https` public URL the cookie names change to `__Host-`, which signs everyone out too.
+- Owners sign in with the password, then link their identity with **Liên kết tài khoản công ty**; after that their password is break-glass only.
+- Every other account whose email is set, verified and ASCII at the provider is linked at its first sign-in. Fill the emails in **Quản trị** first; this works with sign-in off. Anyone else waits, and an owner links them with **Là tài khoản…** or an Admin adds them as new. An account that is not linked cannot sign in; **Quản trị** shows who is not.
+- The first start of this version fills the list of deleted names from the stored data. `access/` starts empty: there is no record of what happened before. With sign-in off the record and **Truy cập** work too, and the stage draft is read from `/api/offer` when its approval opens.
+- Machines keep their tokens and phones their subscriptions. `users.json` gains optional fields; an older server ignores them.
+- Switching off again: accounts that are not owners have no password. An owner sets one in **Quản trị**, or runs `reset-password`.
+
 ## Tests
 
-`npm test` at the repository root runs them with the extension's tests: `test/ops-server.test.cjs` (HTTP, roles, storage), `test/ops-web.test.cjs` (the pages in jsdom), `test/qr.test.cjs` (the QR encoder of the page), `test/ops-push.test.cjs` (push notifications against a stand-in push service, and the service worker), and `test/observe-command.test.cjs` (the extension against a real server).
+`npm test` at the repository root runs them with the extension's tests: `test/ops-server.test.cjs` (HTTP, roles, storage), `test/ops-web.test.cjs` (the pages in jsdom), `test/qr.test.cjs` (the QR encoder of the page), `test/ops-oidc.test.cjs`, `test/ops-access.test.cjs` and `test/ops-oidc-sign-in.test.cjs` (company sign-in against a fake provider, and the record), `test/ops-push.test.cjs` (push notifications against a stand-in push service, and the service worker), and `test/observe-command.test.cjs` (the extension against a real server).
 
 The PNG icons are made from `public/icon.svg` by `node server/tools/icons.cjs`; run it again after a change to the SVG.

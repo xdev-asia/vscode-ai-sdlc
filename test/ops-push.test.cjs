@@ -291,6 +291,43 @@ test('the phone asks what waits: at most five, newest first, each once, only its
   assert.deepEqual(await pending('admin'), []);
 });
 
+test('a security event reaches the owners and no one else, whatever kinds they keep on', { timeout: 60_000 }, async t => {
+  const service = await pushService(t);
+  const site = await team(t, service);
+  const { pending, people } = site;
+  assert.equal((await people.admin('/api/push/kinds', { kinds: ['plan'] })).status, 200);
+  assert.equal((await people.admin('/api/push/kinds', { kinds: ['security'] })).status, 400, 'not a kind anyone chooses');
+  // Even when a name that is not an owner's is in its list, only an owner is given it.
+  site.ops.push.security(['admin', 'linh'], 'Mật khẩu của admin vừa dùng để đăng nhập, từ 10.0.0.1');
+  const given = await pending('admin');
+  assert.deepEqual(given.map(item => [item.kind, item.title, item.url]), [['security', 'xDev AI · Bảo mật', '/']]);
+  assert.match(given[0].body, /Mật khẩu của admin/);
+  assert.deepEqual(await pending('linh'), []);
+  site.ops.push.forgetProject(project.id);
+  assert.equal(site.ops.push.events.filter(event => event.kind === 'security').length, 1, 'tied to no project');
+});
+
+test('a security event reaches every owner even with every kind off, and no Admin who is not an owner, nor a Member (T1)', { timeout: 60_000 }, async t => {
+  const service = await pushService(t);
+  const site = await team(t, service);
+  const { pending, people } = site;
+  assert.equal((await people.admin('/api/admin/users', { username: 'boss', name: 'Boss', role: 'Admin', owner: true, password })).status, 200);
+  people.boss = site.browser();
+  assert.equal((await people.boss('/api/login', { username: 'boss', password })).status, 200);
+  const adminOnly = (await people.admin('/api/admin/users', { username: 'ad2', name: 'Ad2', role: 'Admin', password }));
+  assert.equal(adminOnly.status, 200);
+  people.ad2 = site.browser();
+  assert.equal((await people.ad2('/api/login', { username: 'ad2', password })).status, 200);
+  for (const name of ['admin', 'boss']) assert.equal((await people[name]('/api/push/kinds', { kinds: [] })).status, 200, name);
+  site.ops.push.security(['admin', 'boss', 'ad2', 'linh'], 'Mật khẩu của admin vừa dùng để đăng nhập, từ 10.0.0.1');
+  for (const name of ['admin', 'boss']) {
+    const given = await pending(name);
+    assert.deepEqual(given.map(item => item.kind), ['security'], name);
+  }
+  assert.deepEqual(await pending('ad2'), [], 'an Admin who is not an owner');
+  assert.deepEqual(await pending('linh'), [], 'a Member');
+});
+
 test('the service worker keeps only the offline page, never /api/, and shows what the server says waits', async () => {
   const source = readFileSync(join(__dirname, '..', 'server', 'public', 'sw.js'), 'utf8');
   const listeners = {}, cached = [], shown = [], opened = [], posted = [], asked = [];
@@ -325,6 +362,14 @@ test('the service worker keeps only the offline page, never /api/, and shows wha
   listeners.fetch({ request: { url: 'https://ops.example.com/', mode: 'navigate', method: 'GET' }, respondWith: value => { responded = value; } });
   assert.deepEqual(await responded, { offline: '/offline.html' });
   assert.deepEqual(cached, ['/offline.html'], 'nothing else was cached');
+  // The redirects of a sign-in at the provider are the browser's: the worker answers no page of /auth/.
+  for (const path of ['/auth/callback?code=c-1&state=s-1', '/auth/login?return=%2F']) {
+    responded = undefined;
+    const before = asked.length;
+    listeners.fetch({ request: { url: `https://ops.example.com${path}`, mode: 'navigate', method: 'GET' }, respondWith: value => { responded = value; } });
+    assert.equal(responded, undefined, path);
+    assert.equal(asked.length, before, `${path} is not fetched by the worker`);
+  }
 
   // A push without a payload: the worker asks the server, with the cookie, and shows each event.
   answer = async () => ({ ok: true, json: async () => ({ events: [{ id: 'e1', title: 'xDev AI · shop-api', body: 'Plan “A” chờ duyệt', url: '/?open=flow/wf-1&w=abcd1234' }] }) });

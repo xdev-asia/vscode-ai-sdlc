@@ -13,9 +13,11 @@ self.addEventListener('activate', event => {
   event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key !== CACHE).map(key => caches.delete(key)))).then(() => self.clients.claim()));
 });
 
-// Only a page that fails on the network gets the offline page. Every other request goes to the network as it is.
+// Only a page that fails on the network gets the offline page. Every other request goes to the network as it is,
+// and so does every page of /auth/: the redirects of a sign-in at the provider are the browser's alone.
 self.addEventListener('fetch', event => {
   if (event.request.mode !== 'navigate') return;
+  if (new URL(event.request.url).pathname.startsWith('/auth/')) return;
   event.respondWith(fetch(event.request).catch(() => caches.match(OFFLINE)));
 });
 
