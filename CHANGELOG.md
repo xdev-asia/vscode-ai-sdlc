@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.44.0 - 2026-12-16
+
 ### Added
 
 - **Sign-in with the company's identity provider.** The operations server signs people in through an OpenID Connect provider such as Keycloak (`--oidc-issuer`, `--oidc-client-id`, `--oidc-client-secret-file`, `--public-url`). A first sign-in waits until an Admin adds the person to a workspace; an account an Admin made with the person's email is linked at the first sign-in with that verified email. Only the owners of the server keep a password, for when the provider fails, and every use of it is told to every owner. A merge, a push or a deploy from the web asks for a fresh sign-in at the provider. **Truy cập** shows who read which document, log or artifact, and every sign-in and account change, for a year.
