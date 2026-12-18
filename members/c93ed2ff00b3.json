@@ -4,7 +4,7 @@
   "id": "c93ed2ff00b3",
   "name": "DUY TRAN"
  },
- "updated": 1797564353130,
+ "updated": 1797564399853,
  "runs": [
   {
    "id": "8e64d687-9855-4ba7-a11e-d9a657062f86",
@@ -28,7 +28,7 @@
     {
      "role": "Implement",
      "brief": "Spec only: write docs/specs/2026-12-18-desktop-linux-design.md and change no other file. Do not commit. Follow the 'Superpowers design spec' shape in docs/sdlc-standard.md (Goal, Non-goals, Design wi…",
-     "status": "running"
+     "status": "done"
     }
    ]
   },
