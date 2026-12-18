@@ -4,7 +4,7 @@
   "id": "c93ed2ff00b3",
   "name": "DUY TRAN"
  },
- "updated": 1797564585838,
+ "updated": 1797564627384,
  "runs": [
   {
    "id": "8e64d687-9855-4ba7-a11e-d9a657062f86",
@@ -22,8 +22,8 @@
   {
    "id": "caf46335-ea4c-431f-89e2-0b6d41e0a82f",
    "title": "Spec only",
-   "status": "active",
-   "busy": true,
+   "status": "done",
+   "busy": false,
    "steps": [
     {
      "role": "Implement",
