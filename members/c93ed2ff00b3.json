@@ -4,7 +4,7 @@
   "id": "c93ed2ff00b3",
   "name": "DUY TRAN"
  },
- "updated": 1797564671813,
+ "updated": 1797565636675,
  "runs": [
   {
    "id": "8e64d687-9855-4ba7-a11e-d9a657062f86",
@@ -46,5 +46,30 @@
    ]
   }
  ],
- "handled": []
+ "handled": [],
+ "plan": {
+  "id": "d8cab530-2f1a-45d5-833b-776bf18995e0",
+  "tasks": [
+   {
+    "role": "Implement",
+    "brief": "Phase 2, task A1 (0b-1). Spec: docs/specs/2026-12-18-standalone-phase-2-plan.md §1.2 (HostCommands) and §2 (2.1 signatures, 2.2 adapter table, 2.3 tests); background: docs/specs/2026-12-12-standalone…"
+   },
+   {
+    "role": "Implement",
+    "brief": "Phase 2, task A2 (the read parts pulled forward). Spec: docs/specs/2026-12-18-standalone-phase-2-plan.md §3.1 (and §3.4 for the test). The Host type with secrets exists from the previous step (src/ho…"
+   },
+   {
+    "role": "Implement",
+    "brief": "Phase 2, task A3 (0b-2, part 1). Spec: docs/specs/2026-12-18-standalone-phase-2-plan.md §3.2 (the table of lines to change) and risk R4 in §11. Do not commit."
+   },
+   {
+    "role": "Implement",
+    "brief": "Phase 2, task A4 (0b-2, part 2). Spec: docs/specs/2026-12-18-standalone-phase-2-plan.md §3.3 (table) and §3.4. Do not commit."
+   },
+   {
+    "role": "Tests",
+    "brief": "Phase 2, task A5: prove Plan A did not break the extension. Spec: docs/specs/2026-12-18-standalone-phase-2-plan.md §11 (risks R1-R8). Do not commit."
+   }
+  ]
+ }
 }
