@@ -4,24 +4,47 @@
   "id": "c93ed2ff00b3",
   "name": "DUY TRAN"
  },
- "updated": 1797562887330,
- "runs": [],
- "handled": [],
- "plan": {
-  "id": "ac851806-016d-4121-a364-26c7e81180da",
-  "tasks": [
-   {
-    "role": "Implement",
-    "brief": "Add the notify-only update check of the xDev AI desktop app. Source of truth: docs/specs/2026-12-15-desktop-app-design.md §8 'Update channel' (read it first). Repository rules: CLAUDE.md, docs/sdlc-s…"
-   },
-   {
-    "role": "Implement",
-    "brief": "Spec only: write docs/specs/2026-12-18-desktop-linux-design.md and change no other file. Do not commit. Follow the 'Superpowers design spec' shape in docs/sdlc-standard.md (Goal, Non-goals, Design wi…"
-   },
-   {
-    "role": "Implement",
-    "brief": "Spec only: write docs/specs/2026-12-18-standalone-phase-2-plan.md (the code plan of phase 2) and change no other file. Do not commit. Label unchecked claims [Unverified] / [Inference]; cite file:line."
-   }
-  ]
- }
+ "updated": 1797563986016,
+ "runs": [
+  {
+   "id": "8e64d687-9855-4ba7-a11e-d9a657062f86",
+   "title": "Spec only",
+   "status": "active",
+   "busy": true,
+   "steps": [
+    {
+     "role": "Implement",
+     "brief": "Spec only: write docs/specs/2026-12-18-standalone-phase-2-plan.md (the code plan of phase 2) and change no other file. Do not commit. Label unchecked claims [Unverified] / [Inference]; cite file:line.",
+     "status": "running"
+    }
+   ]
+  },
+  {
+   "id": "caf46335-ea4c-431f-89e2-0b6d41e0a82f",
+   "title": "Spec only",
+   "status": "active",
+   "busy": true,
+   "steps": [
+    {
+     "role": "Implement",
+     "brief": "Spec only: write docs/specs/2026-12-18-desktop-linux-design.md and change no other file. Do not commit. Follow the 'Superpowers design spec' shape in docs/sdlc-standard.md (Goal, Non-goals, Design wi…",
+     "status": "running"
+    }
+   ]
+  },
+  {
+   "id": "d9ed77d4-d648-444b-ad48-d609b8679403",
+   "title": "Add the notify-only update check of the xDev AI desktop app",
+   "status": "active",
+   "busy": true,
+   "steps": [
+    {
+     "role": "Implement",
+     "brief": "Add the notify-only update check of the xDev AI desktop app. Source of truth: docs/specs/2026-12-15-desktop-app-design.md §8 'Update channel' (read it first). Repository rules: CLAUDE.md, docs/sdlc-s…",
+     "status": "running"
+    }
+   ]
+  }
+ ],
+ "handled": []
 }
