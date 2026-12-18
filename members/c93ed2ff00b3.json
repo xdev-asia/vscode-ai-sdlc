@@ -4,13 +4,13 @@
   "id": "c93ed2ff00b3",
   "name": "DUY TRAN"
  },
- "updated": 1797572603741,
+ "updated": 1797573555095,
  "runs": [
   {
    "id": "e0533438-273e-4105-8a56-33db4ff0015e",
    "title": "Standalone phase 2, Plan A (0b-1 and 0b-2) of docs/specs/2026-12-18-sta…",
    "status": "active",
-   "busy": false,
+   "busy": true,
    "steps": [
     {
      "role": "Implement",
@@ -20,7 +20,7 @@
     {
      "role": "Implement",
      "brief": "Phase 2, task A2 (the read parts pulled forward). Spec: docs/specs/2026-12-18-standalone-phase-2-plan.md §3.1 (and §3.4 for the test). The Host type with secrets exists from the previous step (src/ho…",
-     "status": "pending"
+     "status": "running"
     },
     {
      "role": "Implement",
