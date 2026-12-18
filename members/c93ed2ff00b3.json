@@ -4,8 +4,36 @@
   "id": "c93ed2ff00b3",
   "name": "DUY TRAN"
  },
- "updated": 1797573947280,
+ "updated": 1797574006464,
  "runs": [
+  {
+   "id": "3a24253f-41e6-41a0-a66b-ff7eafef9767",
+   "title": "Linux x64 installers (AppImage, .deb) per docs/specs/2026-12-18-desktop…",
+   "status": "active",
+   "busy": true,
+   "steps": [
+    {
+     "role": "Implement",
+     "brief": "Tasks 1 and 2 of the task split in docs/specs/2026-12-18-desktop-linux-design.md (read the whole spec first; checks L1-L3). Rules: CLAUDE.md. Do not commit. Test-first.",
+     "status": "running"
+    },
+    {
+     "role": "Implement",
+     "brief": "Tasks 3 and 6 of the task split in docs/specs/2026-12-18-desktop-linux-design.md (read §5, §6, 'Files and symbols to change', check L4, and the decided open questions). Do not commit.",
+     "status": "pending"
+    },
+    {
+     "role": "Implement",
+     "brief": "Task 4 of the task split in docs/specs/2026-12-18-desktop-linux-design.md (read §2, §3 and 'Files and symbols to change'). src/desktop/linux-sandbox.ts and src/desktop/linux-runtime.ts exist from ste…",
+     "status": "pending"
+    },
+    {
+     "role": "Implement",
+     "brief": "Task 5 of the task split in docs/specs/2026-12-18-desktop-linux-design.md (read §4 and the CI checks L-CI-1..L-CI-6). Do not commit.",
+     "status": "pending"
+    }
+   ]
+  },
   {
    "id": "ecf4ac46-a1fb-4c1d-ad49-afa11e026465",
    "title": "Reviewer 2026-12-18",
