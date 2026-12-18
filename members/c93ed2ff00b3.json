@@ -4,13 +4,13 @@
   "id": "c93ed2ff00b3",
   "name": "DUY TRAN"
  },
- "updated": 1797566769486,
+ "updated": 1797567029291,
  "runs": [
   {
    "id": "e0533438-273e-4105-8a56-33db4ff0015e",
    "title": "Standalone phase 2, Plan A (0b-1 and 0b-2) of docs/specs/2026-12-18-sta…",
    "status": "active",
-   "busy": true,
+   "busy": false,
    "steps": [
     {
      "role": "Implement",
