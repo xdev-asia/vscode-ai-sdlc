@@ -4,7 +4,7 @@
   "id": "c93ed2ff00b3",
   "name": "DUY TRAN"
  },
- "updated": 1797563986016,
+ "updated": 1797564353130,
  "runs": [
   {
    "id": "8e64d687-9855-4ba7-a11e-d9a657062f86",
@@ -41,7 +41,7 @@
     {
      "role": "Implement",
      "brief": "Add the notify-only update check of the xDev AI desktop app. Source of truth: docs/specs/2026-12-15-desktop-app-design.md §8 'Update channel' (read it first). Repository rules: CLAUDE.md, docs/sdlc-s…",
-     "status": "running"
+     "status": "done"
     }
    ]
   }
