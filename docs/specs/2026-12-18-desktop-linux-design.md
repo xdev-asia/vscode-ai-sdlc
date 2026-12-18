@@ -1,6 +1,6 @@
 # The xDev AI desktop app on Linux x64: AppImage, .deb and the Chromium sandbox design
 
-Status: **draft for the reviewer, 2026-12-18.** Group D of the desktop work, the Linux half (the notify-only update check of [desktop spec §8](2026-12-15-desktop-app-design.md) has its own spec). It builds on the approved [desktop spec](2026-12-15-desktop-app-design.md): Linux x64, AppImage and `.deb`, Ubuntu LTS and Fedora x64 (its Open questions, "Decided", line 303), the artifact names of its §8 table (line 205), and the sandbox finding of its §10 (line 230).
+Status: **approved by the reviewer on 2026-12-18**, with the decisions under Open questions. Code is written after the reviewer approves its plan. Group D of the desktop work, the Linux half (the notify-only update check of [desktop spec §8](2026-12-15-desktop-app-design.md) has its own spec). It builds on the approved [desktop spec](2026-12-15-desktop-app-design.md): Linux x64, AppImage and `.deb`, Ubuntu LTS and Fedora x64 (its Open questions, "Decided", line 303), the artifact names of its §8 table (line 205), and the sandbox finding of its §10 (line 230).
 
 **How this was checked.** electron-builder 26.18.0 (`desktop/package.json:12`) was read in the main checkout's installed copy, `E:/Codes/xDev/vscode-ai-sdlc/desktop/node_modules/app-builder-lib` (its `package.json` says `"version": "26.18.0"`). Paths below that start with `app-builder-lib/` are in that folder. No Linux computer or runner was used for this spec, so every statement about what a running system does (AppArmor, user namespaces, FUSE, Chromium) is labelled; the CI steps of the Acceptance checks are what prove or refute them.
 
@@ -151,7 +151,7 @@ linux:
   category: Development
   syncDesktopName: true
   synopsis: A window over the xDev AI page and its terminals
-  maintainer: <open question 2>
+  maintainer: xDev AI SDLC <tdduy.dev@gmail.com>   # open question 2, decided 2026-12-18
 appImage:
   artifactName: xDev-AI-${version}-${arch}.${ext}
 deb:
@@ -219,6 +219,8 @@ By a person, once before the first Linux release and on each release (desktop sp
 - **L-H4 PATH (= desktop spec D22) on the Ubuntu and Fedora desktops:** started from the menu, a terminal finds `claude` installed through `nvm`, and `echo $LD_LIBRARY_PATH` is empty in an AppImage-started terminal.
 
 ## Open questions
+
+**Decided by the reviewer on 2026-12-18.** 1, 3, 4 and 5: as recommended. 2: `linux.maintainer` is `xDev AI SDLC <tdduy.dev@gmail.com>`; the reviewer named this name and address for the package, and knows that it is public in the repository and in the `.deb` metadata (`dpkg -s xdev-ai`).
 
 1. **An opt-in to run without the sandbox?** Recommended: none in the first release; the AppImage on Ubuntu 24.04+ refuses and points to the `.deb`. Alternative: a `desktop.json` key `"allowNoSandbox": true` that a user sets by hand, with the risk stated in the README.
 2. **Debian maintainer field** (`linux.maintainer`, required by L7). Which name and email may the package carry? I cannot verify a project address. Recommended: a team address the reviewer names; without one, `xDev Asia` with no email **[Unverified]** that dpkg accepts a maintainer without an email.
