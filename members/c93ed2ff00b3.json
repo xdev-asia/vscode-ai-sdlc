@@ -4,7 +4,7 @@
   "id": "c93ed2ff00b3",
   "name": "DUY TRAN"
  },
- "updated": 1797573555095,
+ "updated": 1797573922030,
  "runs": [
   {
    "id": "e0533438-273e-4105-8a56-33db4ff0015e",
@@ -40,5 +40,18 @@
    ]
   }
  ],
- "handled": []
+ "handled": [],
+ "plan": {
+  "id": "8b75f10c-ce2d-4722-96d3-84ed03d367c8",
+  "tasks": [
+   {
+    "role": "Implement",
+    "brief": "Desktop side of docs/specs/2026-12-18-desktop-browse-folder-design.md (read it first; sections 'The bridge', 'Security', 'Files and symbols to change', checks B1-B3, B6). Rules: CLAUDE.md. Do not com…"
+   },
+   {
+    "role": "Implement",
+    "brief": "Page side of docs/specs/2026-12-18-desktop-browse-folder-design.md (read it first; section 'The page', check B4). The desktop bridge exists from the previous step (desktop/src/preload.ts exposes wind…"
+   }
+  ]
+ }
 }
