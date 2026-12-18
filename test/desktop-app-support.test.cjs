@@ -119,6 +119,20 @@ describe('desktop settings', () => {
     }
     assert.ok(serializeDesktopSettings({ dataFolder: '/d' }).endsWith('\n'));
   });
+
+  test('checkUpdates is kept only when it is a boolean', () => {
+    assert.deepEqual(parseDesktopSettings('{"checkUpdates":false}'), { checkUpdates: false });
+    assert.deepEqual(parseDesktopSettings('{"checkUpdates":true,"dataFolder":"/d"}'), { checkUpdates: true, dataFolder: '/d' });
+    for (const text of ['{"checkUpdates":"no"}', '{"checkUpdates":0}', '{"checkUpdates":null}']) {
+      assert.deepEqual(parseDesktopSettings(text), {}, text);
+    }
+  });
+
+  test('checkUpdates is written only when false', () => {
+    assert.deepEqual(JSON.parse(serializeDesktopSettings({ checkUpdates: false })), { checkUpdates: false });
+    assert.deepEqual(JSON.parse(serializeDesktopSettings({ checkUpdates: true, dataFolder: '/d' })), { dataFolder: '/d' });
+    assert.deepEqual(JSON.parse(serializeDesktopSettings({ dataFolder: '/d', checkUpdates: false })), { dataFolder: '/d', checkUpdates: false });
+  });
 });
 
 describe('statusReport', () => {
