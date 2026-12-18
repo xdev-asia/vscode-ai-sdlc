@@ -4,8 +4,9 @@ import { dirname, join, resolve } from 'node:path';
 import { app, BrowserWindow, clipboard, dialog, Menu, session, shell, type MenuItemConstructorOptions } from 'electron';
 import {
   appLayout, cliInvocation, daemonSpawn, olderVersion, parseDesktopSettings, serializeDesktopSettings, statusReport, withDesktopMarker,
-  type AppLayout, type CliAction, type PathSource
+  type AppLayout, type CliAction, type DesktopSettings, type PathSource
 } from '../../src/desktop/app-support';
+import { newerDesktopRelease, releasesUrl } from '../../src/desktop/update-check';
 import { connectDaemon, dataFolderFor, daemonCode, DaemonRefused } from '../../src/desktop/daemon-link';
 import { allowedNavigation, allowedRequest, createRefusalCounter, downloadFileName, externalUrl, permissionAllowed, type UrlPolicyContext } from '../../src/desktop/policy';
 import { loginShellInvocation, pathFromShellOutput, shellTimeoutMs, type ShellResult } from '../../src/desktop/shell-env';
@@ -60,13 +61,44 @@ function openExternal(url: string): void {
 
 const settingsFile = () => join(app.getPath('userData'), 'desktop.json');
 
+function readSettings(): DesktopSettings {
+  try { return parseDesktopSettings(readFileSync(settingsFile(), 'utf8')); } catch { return {}; }
+}
+
 function savedDataFolder(): string | undefined {
-  try { return parseDesktopSettings(readFileSync(settingsFile(), 'utf8')).dataFolder; } catch { return undefined; }
+  return readSettings().dataFolder;
 }
 
 function saveDataFolder(folder: string): void {
   mkdirSync(dirname(settingsFile()), { recursive: true });
-  writeFileSync(settingsFile(), serializeDesktopSettings({ dataFolder: folder }));
+  // Keep the other settings (checkUpdates) the user wrote.
+  writeFileSync(settingsFile(), serializeDesktopSettings({ ...readSettings(), dataFolder: folder }));
+}
+
+// ---------------------------------------------------------------- update check (spec section 8): notify only
+
+let newerRelease: { version: string; url: string } | undefined;
+
+/** Node's global `fetch`, not `net.fetch`: the session filter of `installSession` cancels every URL but the daemon's. No data about the user is sent. */
+async function checkForUpdate(): Promise<void> {
+  try {
+    const response = await fetch(releasesUrl, {
+      headers: { 'User-Agent': 'xDev-AI-desktop', Accept: 'application/vnd.github+json' },
+      signal: AbortSignal.timeout(10_000)
+    });
+    if (!response.ok) return;
+    const found = newerDesktopRelease(await response.json(), appVersion);
+    if (found && found.version !== newerRelease?.version) {
+      newerRelease = found;
+      Menu.setApplicationMenu(buildMenu());
+    }
+  } catch { /* offline, rate limited, bad JSON: the next check tries again */ }
+}
+
+function startUpdateChecks(): void {
+  if (smoke || readSettings().checkUpdates === false) return;
+  void checkForUpdate();
+  setInterval(() => { void checkForUpdate(); }, 24 * 60 * 60 * 1000);
 }
 
 /** The data folder: `--data`, else the one extension folder, else the saved choice, else a dialog that lists the candidates. */
@@ -367,6 +399,10 @@ function buildMenu(): Menu {
       { type: 'separator' } as MenuItemConstructorOptions,
       { label: `The running daemon is version ${state.version}, this app carries ${appVersion}: Restart with this app's daemon`, click: () => guarded(restartWithThisApp) }
     ] : []),
+    ...(newerRelease ? [
+      { type: 'separator' } as MenuItemConstructorOptions,
+      { label: `Version ${newerRelease.version} is available: Download`, click: () => { if (newerRelease && externalUrl(newerRelease.url)) openExternal(newerRelease.url); } }
+    ] : []),
     { type: 'separator' },
     { role: 'quit' }
   ];
@@ -396,6 +432,7 @@ async function start(): Promise<void> {
   if (!data) { app.quit(); return; }
   if (!(await bringUp(data))) return;
   setInterval(() => { void superviseOnce(); }, 5000);
+  startUpdateChecks();
   if (process.env.XDEV_AI_DESKTOP_SMOKE === '1' && smoke && win) {
     const ok = await runSmoke({
       root: smoke.root, window: win, port: () => state?.port ?? 0, windowCount: () => BrowserWindow.getAllWindows().length,

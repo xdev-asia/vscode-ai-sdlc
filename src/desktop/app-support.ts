@@ -85,6 +85,8 @@ export function olderVersion(daemon: unknown, app: unknown): boolean {
 export interface DesktopSettings {
   /** The data folder the user chose when several editors' folders were found. */
   dataFolder?: string;
+  /** Whether the app asks GitHub for a newer desktop release (spec section 8). Absent means on; only `false` is written. */
+  checkUpdates?: boolean;
 }
 
 /** The settings in `text`; `{}` for text that is not JSON, not an object, or a field of the wrong type. Unknown fields are dropped. */
@@ -92,12 +94,17 @@ export function parseDesktopSettings(text: string | undefined): DesktopSettings 
   let value: unknown;
   try { value = JSON.parse(text ?? ''); } catch { return {}; }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return {};
-  const { dataFolder } = value as Record<string, unknown>;
-  return typeof dataFolder === 'string' && dataFolder !== '' ? { dataFolder } : {};
+  const { dataFolder, checkUpdates } = value as Record<string, unknown>;
+  const settings: DesktopSettings = {};
+  if (typeof dataFolder === 'string' && dataFolder !== '') settings.dataFolder = dataFolder;
+  if (typeof checkUpdates === 'boolean') settings.checkUpdates = checkUpdates;
+  return settings;
 }
 
 export function serializeDesktopSettings(settings: DesktopSettings): string {
-  const clean: DesktopSettings = typeof settings.dataFolder === 'string' && settings.dataFolder !== '' ? { dataFolder: settings.dataFolder } : {};
+  const clean: DesktopSettings = {};
+  if (typeof settings.dataFolder === 'string' && settings.dataFolder !== '') clean.dataFolder = settings.dataFolder;
+  if (settings.checkUpdates === false) clean.checkUpdates = false;
   return `${JSON.stringify(clean, null, 2)}\n`;
 }
 

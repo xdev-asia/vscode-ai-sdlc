@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- The desktop app shows a menu item "Version X is available: Download" when a newer desktop release exists on GitHub (checked at start and every 24 hours; nothing is installed by itself). Turn it off with `"checkUpdates": false` in `desktop.json`.
+
 ## 0.44.0 - 2026-12-16
 
 ### Added
