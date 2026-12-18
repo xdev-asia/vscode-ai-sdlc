@@ -4,7 +4,7 @@
   "id": "c93ed2ff00b3",
   "name": "DUY TRAN"
  },
- "updated": 1797567029291,
+ "updated": 1797572603741,
  "runs": [
   {
    "id": "e0533438-273e-4105-8a56-33db4ff0015e",
@@ -36,45 +36,6 @@
      "role": "Tests",
      "brief": "Phase 2, task A5: prove Plan A did not break the extension. Spec: docs/specs/2026-12-18-standalone-phase-2-plan.md §11 (risks R1-R8). Do not commit.",
      "status": "pending"
-    }
-   ]
-  },
-  {
-   "id": "8e64d687-9855-4ba7-a11e-d9a657062f86",
-   "title": "Spec only",
-   "status": "done",
-   "busy": false,
-   "steps": [
-    {
-     "role": "Implement",
-     "brief": "Spec only: write docs/specs/2026-12-18-standalone-phase-2-plan.md (the code plan of phase 2) and change no other file. Do not commit. Label unchecked claims [Unverified] / [Inference]; cite file:line.",
-     "status": "done"
-    }
-   ]
-  },
-  {
-   "id": "caf46335-ea4c-431f-89e2-0b6d41e0a82f",
-   "title": "Spec only",
-   "status": "done",
-   "busy": false,
-   "steps": [
-    {
-     "role": "Implement",
-     "brief": "Spec only: write docs/specs/2026-12-18-desktop-linux-design.md and change no other file. Do not commit. Follow the 'Superpowers design spec' shape in docs/sdlc-standard.md (Goal, Non-goals, Design wi…",
-     "status": "done"
-    }
-   ]
-  },
-  {
-   "id": "d9ed77d4-d648-444b-ad48-d609b8679403",
-   "title": "Add the notify-only update check of the xDev AI desktop app",
-   "status": "done",
-   "busy": false,
-   "steps": [
-    {
-     "role": "Implement",
-     "brief": "Add the notify-only update check of the xDev AI desktop app. Source of truth: docs/specs/2026-12-15-desktop-app-design.md §8 'Update channel' (read it first). Repository rules: CLAUDE.md, docs/sdlc-s…",
-     "status": "done"
     }
    ]
   }
