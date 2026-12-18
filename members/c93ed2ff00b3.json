@@ -4,7 +4,24 @@
   "id": "c93ed2ff00b3",
   "name": "DUY TRAN"
  },
- "updated": 1797561224808,
+ "updated": 1797562837838,
  "runs": [],
- "handled": []
+ "handled": [],
+ "plan": {
+  "id": "d396b383-63aa-437b-8749-fbacceba14fa",
+  "tasks": [
+   {
+    "role": "Implement",
+    "brief": "Add the notify-only update check of the xDev AI desktop app. Source of truth: docs/specs/2026-12-15-desktop-app-design.md §8 'Update channel' (read it first). Repository rules: CLAUDE.md, docs/sdlc-s…"
+   },
+   {
+    "role": "Implement",
+    "brief": "Spec only: write docs/specs/2026-12-18-desktop-linux-design.md and change no other file. Do not commit. Follow the 'Superpowers design spec' shape in docs/sdlc-standard.md (Goal, Non-goals, Design wi…"
+   },
+   {
+    "role": "Implement",
+    "brief": "Spec only: write docs/specs/2026-12-18-standalone-phase-2-plan.md (the code plan of phase 2) and change no other file. Do not commit. Label unchecked claims [Unverified] / [Inference]; cite file:line."
+   }
+  ]
+ }
 }
