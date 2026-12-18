@@ -4,7 +4,7 @@
   "id": "c93ed2ff00b3",
   "name": "DUY TRAN"
  },
- "updated": 1797566597877,
+ "updated": 1797566769486,
  "runs": [
   {
    "id": "e0533438-273e-4105-8a56-33db4ff0015e",
@@ -15,7 +15,7 @@
     {
      "role": "Implement",
      "brief": "Phase 2, task A1 (0b-1). Spec: docs/specs/2026-12-18-standalone-phase-2-plan.md §1.2 (HostCommands) and §2 (2.1 signatures, 2.2 adapter table, 2.3 tests); background: docs/specs/2026-12-12-standalone…",
-     "status": "running"
+     "status": "done"
     },
     {
      "role": "Implement",
