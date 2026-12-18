@@ -4,7 +4,7 @@
   "id": "c93ed2ff00b3",
   "name": "DUY TRAN"
  },
- "updated": 1797564505453,
+ "updated": 1797564585838,
  "runs": [
   {
    "id": "8e64d687-9855-4ba7-a11e-d9a657062f86",
@@ -35,8 +35,8 @@
   {
    "id": "d9ed77d4-d648-444b-ad48-d609b8679403",
    "title": "Add the notify-only update check of the xDev AI desktop app",
-   "status": "active",
-   "busy": true,
+   "status": "done",
+   "busy": false,
    "steps": [
     {
      "role": "Implement",
