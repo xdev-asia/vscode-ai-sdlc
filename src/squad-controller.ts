@@ -18,6 +18,7 @@ import { SquadArtifacts } from './squad-artifacts';
 import { transcriptMarkdown } from './squad-transcript';
 import { readProjectMcp, type McpGrant } from './squad-mcp';
 import { folderSize, formatBytes, freeBytes, removeFolders, sessionFolder, sessionFolders } from './squad-storage';
+import { skillLimit } from './squad-customizations';
 import { FileMemento, workspaceKey } from './squad-state';
 import type { AuditLog } from './audit';
 import type { GitBashHolder } from './git-bash-holder';
@@ -36,7 +37,7 @@ import { sessionIdPattern } from './squad-codex';
 import { commandText, launch, readCommands, resumeArguments, terminalArguments, workerSummary } from './squad-worker';
 import { findingName, type PreflightFinding } from './squad-preflight';
 import { git, validBranch, Worktrees, type LeftoverWorktree, type MergeRequestMode } from './squad-worktree';
-import { mergeSkills, readSyncFolder, syncProfileSkills, writeSyncFolder } from './skill-sync';
+import { isSyncCopy, mergeSkills, readSyncFolder, syncProfileSkills, writeSyncFolder } from './skill-sync';
 import { defaultSkills } from './default-skills';
 import { DeployWatches } from './deploy-link';
 import { watchFolder } from './folder-watch';
@@ -1163,12 +1164,13 @@ export class SquadController implements MessageView, BoardView, HostView {
     const customizations = this.teamChat.customizations;
     const remote = await readSyncFolder(folder);
     const state = customizations.read();
-    const merge = mergeSkills(state.skills, remote.skills, state.syncBase ?? {});
+    const merge = mergeSkills(state.skills, remote.skills, state.syncBase ?? {}, skillLimit);
     // With a memory folder, a note the filter refuses is not written; the summary says how many and why.
     await this.teamChat.memory.reload();
     const refusedNotes: string[] = [];
     const memoryAdded = await this.teamChat.memory.merge(remote.memory, reason => refusedNotes.push(reason));
-    await writeSyncFolder(folder, merge.skills.filter(skill => !skill.name.endsWith('(sync copy)')), this.teamChat.memory.read());
+    // A skill that found no room here stays in the folder, for the others.
+    await writeSyncFolder(folder, [...merge.skills.filter(skill => !isSyncCopy(skill.name)), ...merge.left], this.teamChat.memory.read());
     let committed = false;
     if (repository) {
       await git(['add', '--', 'skills', 'memory'], folder);
@@ -1181,6 +1183,7 @@ export class SquadController implements MessageView, BoardView, HostView {
     const summary = [
       `${merge.skills.length} skills`, merge.pulled ? `${merge.pulled} updated from folder` : '',
       merge.conflicts ? `${merge.conflicts} conflict${merge.conflicts === 1 ? '' : 's'} kept as “(sync copy)”` : '',
+      merge.left.length + merge.uncopied ? `${merge.left.length + merge.uncopied} not taken: this project keeps at most ${skillLimit} skills` : '',
       memoryAdded ? `${memoryAdded} memory notes added` : '', refusedSummary(refusedNotes) ?? '', committed ? 'committed locally' : '', ...notes
     ].filter(Boolean).join(' · ');
     const record = (text: string) => customizations.applySync(merge.skills, merge.base, { time: Date.now(), folder, summary: text });

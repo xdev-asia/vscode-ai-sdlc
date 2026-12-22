@@ -33,7 +33,7 @@ export interface MemoryQuery {
 
 const storageKey = 'squadMemory.v1';
 export const memoryTextLimit = 300;
-const noteLimit = 200;
+export const noteLimit = 200;
 const contextLimit = 3_000;
 export const memoryCharsMin = 500;
 export const memoryCharsMax = 12_000;
@@ -760,7 +760,7 @@ export class SquadMemory {
         } catch {
           continue;
         }
-        if (notes.some(note => normalize(note.text) === normalize(text))) continue;
+        if (notes.length >= noteLimit || notes.some(note => normalize(note.text) === normalize(text))) continue;
         const note: MemoryNote = { id: randomUUID(), text, source, pinned: false, time: Date.now() };
         if (repo) note.repo = repo;
         if (paths.length) note.paths = [...paths];
@@ -838,6 +838,7 @@ export class SquadMemory {
     let added = 0;
     return this.update(notes => {
       if (!Array.isArray(incoming)) return;
+      // What is here stays: a note that a sync pushed out would look deleted to the others. An add makes room, a merge takes what there is.
       for (const item of incoming) {
         const candidate = item as Partial<MemoryNote>;
         if (typeof candidate?.id !== 'string' || typeof candidate.text !== 'string') continue;
@@ -911,6 +912,11 @@ export class SquadMemory {
       added++;
     }
     return added;
+  }
+
+  /** How many notes a merge can still add. A folder takes all of them. */
+  room(): number {
+    return this.backend() ? Infinity : Math.max(0, noteLimit - this.read().length);
   }
 
   /** One write at a time in this window; a failed write does not stop the next. */

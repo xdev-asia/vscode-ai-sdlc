@@ -10,7 +10,7 @@ export interface AuditEntry {
   ok: boolean;
   details?: Record<string, unknown>;
   error?: string;
-  /** The project it happened in, as its path: the daemon keeps one log for all of its projects. */
+  /** The project it happened in, as its path: VS Code windows and the daemon keep one log for all projects. */
   project?: string;
 }
 
@@ -38,7 +38,7 @@ export class AuditLog {
     return this.write({ at: new Date().toISOString(), source, action, ok }, details, error);
   }
 
-  /** This log as one project of the daemon writes to it: the entries name the project. What it reads is the whole log. */
+  /** This log as one project writes to it: the entries name the project. What it reads is the whole log. */
   forProject(project: string): ProjectAudit {
     return new ProjectAudit(this, project);
   }
@@ -79,7 +79,7 @@ export class AuditLog {
   }
 }
 
-/** The log of the daemon for one of its projects. */
+/** The log of this computer for one project. */
 export class ProjectAudit extends AuditLog {
   constructor(private readonly log: AuditLog, private readonly project: string) { super(log.file); }
 
@@ -91,8 +91,8 @@ export class ProjectAudit extends AuditLog {
     return this.log.read(last, fits);
   }
 
-  /** The newest entries of this project and those that belong to none, such as a change of an account. */
+  /** The newest entries of this project: what may be sent for it. One that names no project can be of another one. */
   own(last: number): Promise<AuditEntry[]> {
-    return this.read(last, ({ project }) => project === undefined || project === this.project);
+    return this.read(last, ({ project }) => project === this.project);
   }
 }

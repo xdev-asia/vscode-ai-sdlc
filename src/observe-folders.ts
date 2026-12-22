@@ -7,41 +7,65 @@ import { realpathSync } from 'node:fs';
 /** A folder and what the web reads in its place. */
 export interface HiddenFolder { path: string; as: string }
 
-const windows = process.platform === 'win32';
-const parts = (path: string) => path.split(windows ? /[\\/]+/ : /\/+/).filter(Boolean);
+const onWindows = process.platform === 'win32';
+const split = (path: string, windows: boolean) => path.split(windows ? /[\\/]+/ : /\/+/).filter(Boolean);
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** Each folder under every name it has: a link in its path makes git and the tools name another one. Longest first, so a folder inside another is itself. */
-function named(folders: readonly HiddenFolder[]): HiddenFolder[] {
+function named(folders: readonly HiddenFolder[], windows: boolean): HiddenFolder[] {
   const all = new Map<string, HiddenFolder>();
   for (const { path, as } of folders) {
     let real = path;
     try { real = realpathSync.native(path); } catch { /* gone: the name it had is hidden */ }
     // The root of a disk is in every path, and hiding it would hide nothing.
-    for (const name of [path, real]) if (parts(name).length > (windows ? 1 : 0) && !all.has(name)) all.set(name, { path: name, as });
+    for (const name of [path, real]) if (split(name, windows).length > (windows ? 1 : 0) && !all.has(name)) all.set(name, { path: name, as });
   }
   return [...all.values()].sort((a, b) => b.path.length - a.path.length);
 }
 
+/** A separator, also doubled as JSON writes it or as an address does. At most a few: a long row of them is not tried at each of its places. */
+const separator = '(?:[\\\\/]|%2F|%2f|%5C|%5c){1,4}';
+/** A name starts here: after nothing of a longer path, but also after an option as `-I`, or a character of an address. */
+const start = '(?:(?<![\\w.~-])|(?<=(?<![\\w-])-[A-Za-z])|(?<=%[0-9A-Fa-f]{2}))';
+/** What follows, as far as it goes: `abc` gives the pattern of ``, `a`, `ab` and `abc`. */
+const upTo = (units: readonly string[]) => units.reduceRight((rest, unit) => `(?:${unit}${rest})?`, '');
+
+/** The disk of a Windows path as its programs write it: `C:`, `\\?\C:`, `/c` of Git Bash, `/mnt/c` of WSL, `/c%3A` of an address. */
+function disk(name: string): string {
+  const letter = escaped(name[0]);
+  return `(?:(?:${separator}(?:[?.]${separator})?)?${letter}(?::|%3A)|${separator}(?:(?:mnt|cygdrive)${separator})?${letter})`;
+}
+
+/** A name of a Windows path, or its short name of before: `LINHNG~1`. */
+function long(name: string): string {
+  const short = name.replace(/[^\w-]/g, '').slice(0, 6);
+  return name.length > 8 || /[^\w-]/.test(name) ? `(?:${escaped(name)}|${escaped(short)}~\\d)` : escaped(name);
+}
+
 /**
- * Replaces each folder in a text. A folder is found with either separator on Windows, also doubled as JSON writes it, and only as a
- * whole name: `/home/lin` is not in `/home/linh`, and `/data` not in `src/data`. A text that was cut in the middle of a folder, which its
- * last character says, loses the part that is left.
+ * Replaces each folder in a text, however programs write it, and only as a whole name: `/home/lin` is not in `/home/linh`, and
+ * `/data` not in `src/data`. A path that was cut in the middle of a folder, which `…` says, loses the part that is left. The name that
+ * Claude Code gives the folder of a project, `-home-linh-shop`, is one of its names. A folder at the root of the disk, such as `/app` in a
+ * container, is hidden only in a path into it: by itself it reads as an address of the app, and it says nothing about the person.
  */
-export function hideFolders(folders: readonly HiddenFolder[]): (text: string) => string {
-  const known = named(folders).map(({ path, as }) => {
-    const separator = windows ? '[\\\\/]+' : '/+', names = parts(path).map(escaped).join(separator);
-    return { path, as, whole: new RegExp(`(?<![\\w.~-])${windows ? '' : separator}${names}(?![\\w-]|\\.\\w)`, windows ? 'gi' : 'g') };
+export function hideFolders(folders: readonly HiddenFolder[], windows = onWindows): (text: string) => string {
+  const flags = windows ? 'gi' : 'g';
+  const known = named(folders, windows).map(({ path, as }) => {
+    const names = split(path, windows), drive = windows && /^[A-Za-z]:$/.test(names[0]), first = drive ? disk(names[0]) : separator + escaped(names[0]), rest = names.slice(1);
+    const whole = [first, ...rest.map(windows ? long : escaped)].join(separator);
+    const units = [...(drive ? [] : names[0].slice(1)), ...rest.flatMap(name => ['/', ...name])].map(unit => unit === '/' ? separator : escaped(unit));
+    const coded = escaped(path.replace(/[\\/]+$/, '').replace(/[^A-Za-z0-9]/g, '-'));
+    const root = !drive && names.length === 1;
+    return {
+      as,
+      whole: [new RegExp(`${start}${whole}${root ? `(?=${separator}[\\w.])` : '(?![\\w-]|\\.\\w)'}`, flags), ...(root ? [] : [new RegExp(`(?<![A-Za-z0-9])${coded}(?![A-Za-z0-9])`, flags)])],
+      cut: root ? undefined : new RegExp(`${start}${drive ? first : separator + escaped(names[0][0])}${upTo(units)}…`, flags)
+    };
   });
   return text => {
     let hidden = text;
-    for (const { whole, as } of known) hidden = hidden.replace(whole, () => as);
-    if (!hidden.endsWith('…')) return hidden;
-    for (const { path } of known) {
-      const start = hidden.lastIndexOf(windows ? path.slice(0, 3) : `/${parts(path)[0].slice(0, 1)}`);
-      const left = start < 0 ? '' : hidden.slice(start, -1);
-      if (left && path.startsWith(left) && !/[\w.~-]/.test(hidden[start - 1] ?? ' ')) return `${hidden.slice(0, start)}…`;
-    }
+    for (const { whole, as } of known) for (const pattern of whole) hidden = hidden.replace(pattern, () => as);
+    if (hidden.includes('…')) for (const { cut } of known) if (cut) hidden = hidden.replace(cut, '…');
     return hidden;
   };
 }

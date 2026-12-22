@@ -28,6 +28,8 @@ const single = (value, max) => typeof value === 'string' && value.length >= 1 &&
 /** A name is part of an address, which half of a character that is stored as two cannot be. */
 const named = (value, max) => single(value, max) && !/\p{Surrogate}/u.test(value);
 const items = value => Array.isArray(value) ? value.filter(item => item && typeof item === 'object' && !Array.isArray(item)) : [];
+/** An id made from these parts, of the shape a memory folder keeps: it gives a note with another one an id of its own. */
+const noteId = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, '$1-$2-$3-$4-$5');
 /** The text of a version of any kind. */
 const textOf = version => version.content ?? version.instructions ?? version.text ?? '';
 /** Whether two notes say the same: a machine does not take a note that differs from one it has only in this. */
@@ -275,7 +277,7 @@ class Library {
    */
   copyNote(project, shelf, old) {
     for (let number = 1; number <= limits.notes; number++) {
-      const id = `copy-${number > 1 ? hashOf(old.id, old.text, number) : hashOf(old.id, old.text)}`, there = shelf.memory.get(id);
+      const id = noteId(old.id, old.text, number), there = shelf.memory.get(id);
       if (there && noteText(there.text) !== noteText(old.text)) continue;
       if (there) return id;
       if (shelf.memory.size >= limits.notes) return undefined;

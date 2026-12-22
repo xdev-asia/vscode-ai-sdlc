@@ -232,6 +232,7 @@ test('a kept note that someone changed is not taken for the copy of the next cla
   const clash = () => { note('LINH', 'n-1', 'Port 8080'); return note('KHOA', 'n-1', 'Port 9090', { base: noteHash('Port 1') }).kept[0].copy; };
   const first = clash();
   assert.equal(clash(), first, 'the same text is kept once');
+  assert.match(first, /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/, 'an id that a memory folder keeps as it is');
   note('LINH', first, 'Something else');
   const second = clash();
   assert.notEqual(second, first);

@@ -4,9 +4,9 @@
  * removes. Kept free of the VS Code API so tests can run it.
  */
 import { createHash } from 'node:crypto';
-import { mergeSkills, skillHash } from './skill-sync';
+import { isSyncCopy, mergeSkills, skillHash } from './skill-sync';
 import type { ArtifactKind } from './squad-artifacts';
-import type { Skill } from './squad-customizations';
+import { skillLimit, type Skill } from './squad-customizations';
 import type { MemoryNote } from './squad-memory';
 
 export type LibrarySkill = Pick<Skill, 'name' | 'description' | 'instructions'>;
@@ -75,6 +75,9 @@ export interface LibraryPlan {
     remove: string[];
     pulled: number;
     conflicts: number;
+    /** Conflicts whose text of the teammate, and skills of the team, that found no room among the skills of this machine. */
+    uncopied: number;
+    left: string[];
     /** Skills a teammate deleted, which leave this machine too. */
     removedLocal: number;
   };
@@ -83,22 +86,21 @@ export interface LibraryPlan {
   artifacts: { upsert: string[]; remove: string[]; pull: LibraryArtifact[]; removeLocal: string[] };
 }
 
-const syncCopy = (name: string) => name.endsWith('(sync copy)');
-
 export function planLibrarySync(local: LibraryLocal, remote: LibraryIndex, base: LibraryBase): LibraryPlan {
-  const merge = mergeSkills(local.skills, remote.skills, base.skills);
-  const wanted = merge.skills.filter(skill => !syncCopy(skill.name));
+  const merge = mergeSkills(local.skills, remote.skills, base.skills, skillLimit);
+  const wanted = merge.skills.filter(skill => !isSyncCopy(skill.name));
+  const left = merge.left.map(skill => skill.name), kept = new Set(left);
   const remoteSkills = new Map(remote.skills.map(skill => [skill.name.toLowerCase(), skill]));
   const wantedNames = new Set(wanted.map(skill => skill.name.toLowerCase()));
   const skills: LibraryPlan['skills'] = {
-    merged: merge.skills, pulled: merge.pulled, conflicts: merge.conflicts,
+    merged: merge.skills, pulled: merge.pulled, conflicts: merge.conflicts, uncopied: merge.uncopied, left,
     changed: JSON.stringify(merge.skills) !== JSON.stringify(local.skills),
     removedLocal: local.skills.filter(skill => !merge.skills.some(kept => kept.id === skill.id)).length,
     upsert: wanted.filter(skill => {
       const theirs = remoteSkills.get(skill.name.toLowerCase());
       return !theirs || skillHash(theirs) !== skillHash(skill);
     }).map(({ name, description, instructions }) => ({ name, description: description ?? '', instructions })),
-    remove: remote.skills.filter(skill => !wantedNames.has(skill.name.toLowerCase())).map(skill => skill.name)
+    remove: remote.skills.filter(skill => !wantedNames.has(skill.name.toLowerCase()) && !kept.has(skill.name)).map(skill => skill.name)
   };
 
   const memory: LibraryPlan['memory'] = { upsert: [], remove: [], pull: [], removeLocal: [] };
@@ -163,7 +165,7 @@ export function libraryBase(local: LibraryLocal, remote: LibraryIndex, before: L
   // A skill keeps the name it has here, whatever case the server has it in.
   const names = new Map(local.skills.map(skill => [skill.name.toLowerCase(), skill.name]));
   return {
-    skills: agree('skill', new Map(local.skills.filter(skill => !syncCopy(skill.name)).map(skill => [skill.name, skillHash(skill)])),
+    skills: agree('skill', new Map(local.skills.filter(skill => !isSyncCopy(skill.name)).map(skill => [skill.name, skillHash(skill)])),
       new Map(remote.skills.map(skill => [names.get(skill.name.toLowerCase()) ?? skill.name, skillHash(skill)])), before.skills),
     memory: agree('note', new Map(local.memory.map(note => [note.id, noteHash(note)])), new Map(remote.memory.map(note => [note.id, noteHash(note)])), before.memory),
     artifacts: agree('artifact', new Map(local.artifacts.map(item => [item.name.toLowerCase(), item.hash])), new Map(remote.artifacts.map(item => [item.name.toLowerCase(), item.hash])), before.artifacts)

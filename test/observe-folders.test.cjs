@@ -21,9 +21,26 @@ test('a folder of this computer is replaced by what it is, the innermost one fir
     // A text that was cut inside a folder keeps none of it.
     ['The step failed in /home/lin…', 'The step failed in …'],
     ['The step failed in /home/linh/code/sh…', 'The step failed in ~/code/sh…'],
-    ['Nothing to hide…', 'Nothing to hide…'], ['either/or…', 'either/or…']
+    ['Nothing to hide…', 'Nothing to hide…'], ['either/or…', 'either/or…'],
+    // Also where the text goes on after the cut, and where a later folder starts as the first one does.
+    ['“Fix /home/li…”: a worker starts now', '“Fix …”: a worker starts now'], ['Fix /home/linh/code/shop/h…', 'Fix shop/h…'], ['Fix /home/h…', 'Fix /home/h…'], ['Fix /home/…', 'Fix …'],
+    // As an option of a compiler, in an address, and as Claude Code names the folder of a project.
+    ['cc -I/home/linh/inc -L/home/linh/lib x.c', 'cc -I~/inc -L~/lib x.c'], ['file:///home/linh/a and file%3A%2F%2F%2Fhome%2Flinh%2Fa', 'file:~/a and file%3A~%2Fa'],
+    ['ls ~/.claude/projects/-home-linh-code-shop/memory', 'ls ~/.claude/projects/shop/memory'], ['cat projects/-home-linh-other/x', 'cat projects/~-other/x'], ['a-home-linh-b stays', 'a-home-linh-b stays']
   ]) assert.equal(hide(text), shown);
   assert.equal(hideFolders([{ path: '/', as: 'root' }])('/etc/hosts'), '/etc/hosts', 'the root is in every path');
+  assert.equal(hideFolders([{ path: '/srv/shared/shop', as: 'shop' }])('Fix /srv/shared/s… | done'), 'Fix … | done');
+  // A folder at the root of the disk, as in a container, reads as an address of the app: only a path into it is hidden.
+  const container = hideFolders([{ path: '/app', as: 'app' }, { path: '/data', as: '<data>' }]);
+  for (const [text, shown] of [['Serve the UI at /app', 'Serve the UI at /app'], ['GET /data returns 200', 'GET /data returns 200'], ['read /data/claude/1f2e/settings.json', 'read <data>/claude/1f2e/settings.json'], ['src/data/x', 'src/data/x']]) {
+    assert.equal(container(text), shown);
+  }
+});
+
+test('a long row of separators takes no time', () => {
+  const hide = hideFolders([{ path: '/home/linh/code/shop', as: 'shop' }, { path: '/home/linh', as: '~' }]), started = performance.now();
+  for (const text of ['/'.repeat(200_000), '/home'.repeat(40_000), '-home'.repeat(40_000), `${'/'.repeat(100_000)}…`]) hide(text);
+  assert.ok(performance.now() - started < 2_000, `${Math.round(performance.now() - started)} ms`);
 });
 
 test('a folder that is a link is hidden under both names', posix, t => {
@@ -34,8 +51,14 @@ test('a folder that is a link is hidden under both names', posix, t => {
   assert.equal(hideFolders([{ path: join(root, 'link'), as: 'shop' }])(`${root}/link/a and ${root}/real/a`), 'shop/a and shop/a');
 });
 
-test('a folder is found as Windows writes it: either separator, doubled, and in any case', { skip: process.platform !== 'win32' && 'only Windows has these paths' }, () => {
-  const hide = hideFolders([{ path: 'C:\\Users\\Linh', as: '~' }]);
+test('a folder is found as Windows writes it: either separator, doubled, and in any case', () => {
+  const hide = hideFolders([{ path: 'C:\\Users\\Linh', as: '~' }], true);
+  // As Git Bash, WSL and an address write the disk, with the short name of a long folder, and cut.
+  for (const [text, shown] of [
+    ['cat /c/Users/linh/.ssh/config', 'cat ~/.ssh/config'], ['/mnt/c/Users/linh/a', '~/a'], ['file:///c%3A/Users/linh/a', 'file:~/a'], ['file:///C:/Users/linh/a', 'file:~/a'], ['\\\\?\\C:\\Users\\linh\\a', '~\\a'],
+    ['C:/Users/li… next', '… next'], ['c:\\users\\li…', '…'], ['/c/Users/li…', '…'], ['projects\\C--Users-Linh-code', 'projects\\~-code'], ['abc:/x', 'abc:/x'], ['C:/Users/other', 'C:/Users/other']
+  ]) assert.equal(hide(text), shown);
+  assert.equal(hideFolders([{ path: 'C:\\Users\\LinhNguyen', as: '~' }], true)('C:\\Users\\LINHNG~1\\AppData'), '~\\AppData');
   for (const text of ['C:\\Users\\Linh\\a', 'c:/users/linh/a', 'C:\\\\Users\\\\Linh\\\\a']) assert.match(hide(text), /^~[\\/]+a$/);
   assert.equal(hide('C:\\Users\\Linhh'), 'C:\\Users\\Linhh');
 });

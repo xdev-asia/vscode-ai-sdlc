@@ -16,7 +16,7 @@ import { watchStaleWindow } from './stale-window';
 import { registerXdevMcp } from './mcp-vscode';
 import { registerObserve } from './observe-command';
 import { registerOverview } from './overview-command';
-import { AuditLog } from './audit';
+import { AuditLog, ProjectAudit } from './audit';
 import { GitBashHolder } from './git-bash-holder';
 import { chat, normalizeBaseUrl, providers, type ChatMessage, type ChatOptions, type Provider } from './core';
 
@@ -194,7 +194,11 @@ export function activate(context: vscode.ExtensionContext): XDevAI {
   const panel = new ChatPanel(context.extensionUri, accounts);
   const profiles = new TerminalProfiles(context.globalStorageUri.fsPath);
   const auditOutput = vscode.window.createOutputChannel('xDev AI Audit');
-  const audit = new AuditLog(join(context.globalStorageUri.fsPath, 'audit', 'audit.jsonl'), auditOutput);
+  const log = new AuditLog(join(context.globalStorageUri.fsPath, 'audit', 'audit.jsonl'), auditOutput);
+  // Every window and the daemon write to one log: the entries of this window name its project, which is all that is sent for it.
+  const { workspaceFile, workspaceFolders } = vscode.workspace;
+  const place = workspaceFile?.scheme === 'file' ? workspaceFile.fsPath : workspaceFolders?.[0]?.uri.fsPath;
+  const audit = place === undefined ? log : log.forProject(place);
   const terminals = registerAiTerminals(context, profiles, audit, host);
   const squad = registerSquad(context, accounts, profiles, terminals.onDidChange, terminals.usage, audit, gitBash);
   registerRemoteReview(context, profiles, terminals, audit);
@@ -265,7 +269,7 @@ export function activate(context: vscode.ExtensionContext): XDevAI {
   // The Squad view shows the line of a knowledge repository that is behind or not used any more: it is drawn again when that changes.
   registerKnowledge(context, squad, audit, () => void squad.delivery?.refresh?.());
   registerCommandAgreement(context, squad, audit, () => void squad.delivery?.refresh?.());
-  registerObserve(context, squad, audit, () => overview.data(), workspaceKnowledge);
+  registerObserve(context, squad, audit instanceof ProjectAudit ? { record: (...entry) => audit.record(...entry), read: last => audit.own(last) } : audit, () => overview.data(), workspaceKnowledge);
   registerXdevMcp(context, squad, accounts, profiles, {
     audit,
     terminals,

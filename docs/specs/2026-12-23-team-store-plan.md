@@ -81,6 +81,17 @@ Source of truth: `docs/specs/2026-12-22-standalone-server-design.md` (**the spec
 | 36 | Who erased versions | A security entry `versions` with the project, the kind and the name; a Lead sees those of their projects | No trace |
 | 37 | The size of a backup | At most 1 GiB a file and 64 GiB in all, checked when it is made too | To find out at the restore |
 | 38 | A restore that fails halfway | What was put in place is taken away again; when the computer went off, the next try says so | To leave it: the folder would be refused with a message about other data |
+| 39 | Which entries of the audit log are sent (changes 18) | Those that name the project. VS Code names it too now, so its windows no longer send what was done in other projects | Also those of no project: VS Code wrote all of its entries so, and one can be about any project |
+| 40 | Skills and notes beyond the limits of a computer (40 and 200) | What is here stays, what does not fit is left out, the summary counts it, and the next sync asks again. The skills folder follows the same rule | To cut the list: the next sync read the cut ones as deleted, and removed them for the whole team |
+| 41 | A sync under way when the person disconnects, takes the trust back or stops sharing the library | It ends before its next request and its next write | To let it end: it still sent documents |
+| 42 | What was agreed on with the site | One record for VS Code and the daemon, `squad-state/<key>.library.json`, beside the skills and notes it is about | A record for each host: a person's own changes in the other host looked like a teammate's |
+| 43 | A host whose token is refused | It gives the turn to the other host and does not take it again until it is connected anew | To keep it: then nobody sends |
+| 44 | Offers, decisions and log entries that two hosts of one person send | An offer belongs to the host that sent it last, and a yes that waits goes along; an entry is there once | To keep both: a yes went to the host that was closed |
+| 45 | The id of a copied note (changes 3) | Of the shape of a UUID, so that a memory folder keeps it | `copy-…`: the folder gave it another id, and a deleted copy came back |
+| 46 | A second conflict on a skill | A second copy, "(sync copy 2)" | No copy and no word about it, as before |
+| 47 | A folder at the root of the disk, such as `/app` or `/data` | Hidden only in a path into it | To hide the name itself: "Serve the UI at /app" lost its meaning, and the name says nothing about the person |
+| 48 | A project that is removed from the page, added again and trusted | It goes on as it was agreed, as a folder does that is closed and opened in VS Code | To ask again: **Disconnect** is there for that |
+| 49 | An artifact that a person saves while a sync writes it | The store compares and writes in one step, and takes the text of the site as it is, also without a description | Two steps: a save in between was lost |
 
 ## The parts
 

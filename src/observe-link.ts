@@ -4,7 +4,7 @@
  * in observe-command.ts; the daemon has one link for each project it has open.
  */
 import { homedir, hostname } from 'node:os';
-import { basename } from 'node:path';
+import { basename, join } from 'node:path';
 import type { AuditLog } from './audit';
 import type { Host, HostDisposable, NotifyLevel } from './host';
 import type { Memento } from './host-types';
@@ -20,13 +20,14 @@ import {
 } from './observe-library';
 import { turnRenewMs, type ObserveTurn } from './observe-turn';
 import type { Overview } from './overview';
-import { artifactKinds, isDigest } from './squad-artifacts';
+import { artifactKinds, isDigest, type StillThere } from './squad-artifacts';
 import { isDigestName } from './spec-digest';
 import { approveAllKinds, approveBatch, executeOffer, implementCommandsOf, offerSourceOf, pendingApprovals, type BatchKind, type PendingList } from './squad-approve-all';
 import { skillHash } from './skill-sync';
 import { webBy, type SquadChat } from './squad-chat';
-import { skillDescriptionLimit, skillInstructionsLimit, skillNameLimit } from './squad-customizations';
-import { refusalStart, refusedSummary, type MemoryNote } from './squad-memory';
+import { skillDescriptionLimit, skillInstructionsLimit, skillLimit, skillNameLimit } from './squad-customizations';
+import { noteLimit, refusalStart, refusedSummary, type MemoryNote } from './squad-memory';
+import { FileMemento, workspaceKey } from './squad-state';
 import { gitIn } from './team-git';
 
 /** The token with the address it was issued for: it is never sent anywhere else. */
@@ -277,6 +278,10 @@ export function machineLabel(here: ObserveParts['here'], name = hostname()): str
 export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog, 'record' | 'read'>, parts: ObserveParts): ObserveLink {
   const { ui } = host;
   const { workspaceState } = host.store;
+  const identity = host.workspace.identity();
+  // What this computer and the site last agreed on stands beside the skills, notes and artifacts it is about: VS Code and the daemon
+  // may share those, and a host with a record of its own would take what the person did in the other one for a teammate's change.
+  const shared = identity ? new FileMemento(join(host.paths.dataFolder(), 'squad-state', `${workspaceKey(identity)}.library.json`), workspaceState) : workspaceState;
   const page = parts.here === 'page';
   /** How a person connects, as a request and as the name of the place. */
   const connectNow = page ? 'Press Connect in the section Team of the Project tab' : 'Run “xDev AI: Connect Operations Web”';
@@ -424,6 +429,13 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     return link;
   }
 
+  /** Ends a sync under way when what it started with holds no longer: the person disconnected, took the trust back, or shares no library. */
+  function mayGoOn(link: Link): void {
+    const reason = ended ? 'This project is closed.' : !host.workspace.trusted() ? `This ${workspace} is not trusted any more.`
+      : !flag('enabled') || agreed()?.base !== link.base ? 'This project is not sent to the operations web any more.' : !flag('library') ? 'The library is not shared any more.' : undefined;
+    if (reason) throw new Error(`The sync stopped. ${reason}`);
+  }
+
   async function project(): Promise<{ id: string; name: string }> {
     const folder = workspaceFolder() ?? '';
     if (named && named.folder === folder && Date.now() - named.time < 10 * 60_000) return named.project;
@@ -488,8 +500,10 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     }), hide());
   }
 
+  const linkKey = (link: Link) => `${link.base}\n${link.token}`;
+
   function senderFor(link: Link): ObserveSender {
-    const key = `${link.base}\n${link.token}`;
+    const key = linkKey(link);
     if (!sender || senderKey !== key) {
       senderKey = key;
       warned = false;
@@ -544,7 +558,9 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     if (saved?.server === link.base && saved.hash === hash && Date.now() - saved.at < knowledgeAgainMs) return;
     const report = { at: Date.now(), head: found.index.head, documents: found.index.total };
     try {
-      const answer = await request(link, '/api/machine/knowledge', { v: 1, project: await project(), knowledge: mapTexts(found.index, hide()) });
+      const where = await project(), index = { ...found.index, entries: found.index.entries.map(entry => ({ ...entry, title: redactSecrets(entry.title) })) };
+      mayGoOn(link);
+      const answer = await request(link, '/api/machine/knowledge', { v: 1, project: where, knowledge: mapTexts(index, hide()) });
       if (answer.status !== 200) {
         knowledgeSent = { ...report, error: answer.status === 404 || answer.status === 403 ? 'This operations web does not take a knowledge list yet. Update the server.' : serverError(answer).message };
         return;
@@ -557,7 +573,7 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
   }
 
   /** What one pass of a sync moved. `copied` and `versioned`: texts of a teammate that this machine's replaced, by where they are kept. */
-  interface Pass { sent: number; received: number; removed: number; conflicts: number; refused: string[]; skipped: string[]; copied: number; versioned: number }
+  interface Pass { sent: number; received: number; removed: number; conflicts: number; refused: string[]; skipped: string[]; copied: number; versioned: number; left: { skills: number; notes: number } }
 
   /** One pass: takes teammates' changes, sends this machine's, and remembers what both now agree on. */
   async function syncPass(link: Link): Promise<Pass> {
@@ -568,7 +584,9 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     // With a memory folder, what `git pull` changed since the last sync.
     await squad.memory.reload();
     const local = await localLibrary();
-    const saved = workspaceState.get<{ server: string; rev: number; restored?: number; base: LibraryBase }>(libraryKey);
+    // Nothing waits from here until the skills are written: one that a person saves meanwhile would be lost.
+    mayGoOn(link);
+    const saved = shared.get<{ server: string; rev: number; restored?: number; base: LibraryBase }>(libraryKey);
     // A server that lost its library, or came back from a backup, must not look like teammates who deleted everything: then nothing is
     // removed here. The number of changes alone does not tell: the others may have made more since the backup than this machine knew.
     const older = saved?.server === link.base && (remote.rev < saved.rev || (remote.restored ?? 0) !== (saved.restored ?? 0));
@@ -600,29 +618,29 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
         return 0;
       });
     }
-    if (plan.memory.pull.some(note => !mine.has(note.id))) {
-      counts.received += await squad.memory.merge(plan.memory.pull.filter(note => !mine.has(note.id)), reason => refusedNotes.push(reason));
-    }
+    // Pinned notes and new ones first, as far as there is room; the others are asked for again by the next sync.
+    const news = plan.memory.pull.filter(note => !mine.has(note.id)).sort((x, y) => Number(y.pinned) - Number(x.pinned) || y.time - x.time), room = squad.memory.room();
+    const notesLeft = Math.max(0, news.length - room);
+    if (news.length > notesLeft) counts.received += await squad.memory.merge(news.slice(0, room), reason => refusedNotes.push(reason));
     for (const id of plan.memory.removeLocal) if (sameNote(id)) await squad.memory.remove(id);
-    const hashHere = async (name: string) => {
-      const read = await squad.artifacts?.read(name).catch(() => undefined);
-      return read && artifactHash(read.kind, read.description ?? '', read.content);
-    };
     const seen = new Map(local.artifacts.map(item => [item.name.toLowerCase(), item.hash]));
-    const sameArtifact = async (name: string) => await hashHere(name) === seen.get(name.toLowerCase());
+    /** Whether an artifact is still as the plan saw it, asked at the moment it is written over. */
+    const sameArtifact = (name: string): StillThere => there => (there && artifactHash(there.kind, there.description, there.content)) === seen.get(name.toLowerCase());
     for (const item of plan.artifacts.pull) {
       // Half a character, in a name that a site of before cut: no address can hold it, and the other items go on.
       if (/\p{Surrogate}/u.test(item.name)) continue;
+      mayGoOn(link);
       const got = await request(link, `/api/machine/artifact?project=${where.id}&name=${encodeURIComponent(item.name)}`);
       const content = (got.data.artifact as { content?: unknown } | undefined)?.content;
-      if (got.status !== 200 || typeof content !== 'string' || !await sameArtifact(item.name)) continue;
-      counts.received += await squad.artifacts?.save({ name: item.name, kind: item.kind, description: item.description, content }, item.by ?? 'Teammate', undefined, true)
+      mayGoOn(link);
+      if (got.status !== 200 || typeof content !== 'string') continue;
+      counts.received += await squad.artifacts?.save({ name: item.name, kind: item.kind, description: item.description, content }, item.by ?? 'Teammate', undefined, true, sameArtifact(item.name))
         .then(() => {
           had.add(libraryMark('artifact', item.name.toLowerCase(), artifactHash(item.kind, item.description, content)));
           return 1;
         }, () => 0) ?? 0;
     }
-    for (const name of plan.artifacts.removeLocal) if (await sameArtifact(name)) await squad.artifacts?.remove(name).catch(() => undefined);
+    for (const name of plan.artifacts.removeLocal) await squad.artifacts?.remove(name, sameArtifact(name)).catch(() => undefined);
 
     // The server compares what it holds with what both sides last agreed on, so a teammate's change that this one replaces is kept as
     // a copy, also one that landed after the read above. A server that went back holds texts nobody changed, which are replaced without
@@ -658,6 +676,7 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     const sending = counts.sent || plan.skills.remove.length || plan.memory.remove.length || plan.artifacts.remove.length;
     counts.sent = plan.skills.upsert.length + plan.memory.upsert.length + batches.flat().length;
     for (const [at, batch] of (sending ? batches : []).entries()) {
+      mayGoOn(link);
       const answer = await request(link, '/api/machine/library', {
         v: 1, project: where, ...(at === 0 ? first : {}), artifacts: { upsert: batch, ...removal('artifact', at === 0 ? plan.artifacts.remove : []) }
       });
@@ -668,16 +687,18 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
       if (Array.isArray(answer.data.kept)) kept.push(...answer.data.kept.filter(item => item && typeof item === 'object') as { copy?: unknown }[]);
     }
 
-    // A server that went back while this machine sent says nothing about what teammates removed.
-    const agreed = index.rev < remote.rev || index.restored !== remote.restored ? libraryBase(await localLibrary(), index) : libraryBase(await localLibrary(), index, before, had);
-    await workspaceState.update(libraryKey, { server: link.base, rev: index.rev, ...(index.restored ? { restored: index.restored } : {}), base: agreed });
+    // What was agreed on when the sync began to send comes first: an item that this machine took, and that a teammate removes or changes
+    // before the answer, is then the teammate's to decide. A server that went back meanwhile says nothing about what teammates removed.
+    const here = await localLibrary(), back = index.rev < remote.rev || index.restored !== remote.restored;
+    const agreed = back ? libraryBase(here, index) : libraryBase(here, index, libraryBase(here, remote, before, had), had);
+    await shared.update(libraryKey, { server: link.base, rev: index.rev, ...(index.restored ? { restored: index.restored } : {}), base: agreed });
     const changedHere = plan.skills.changed || counts.received || plan.memory.removeLocal.length || plan.artifacts.removeLocal.length;
     if (plan.skills.changed) await squad.delivery?.skillsChanged?.();
     else if (changedHere) await squad.delivery?.refresh?.();
     const copied = kept.filter(item => typeof item.copy === 'string').length;
     return {
       sent: Math.max(0, counts.sent - skipped.length), received: counts.received, removed: counts.removed, conflicts: plan.skills.conflicts,
-      refused: refusedNotes, skipped, copied, versioned: kept.length - copied
+      refused: refusedNotes, skipped, copied, versioned: kept.length - copied + plan.skills.uncopied, left: { skills: plan.skills.left.length, notes: notesLeft }
     };
   }
 
@@ -690,16 +711,19 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
       if (more) {
         for (const key of ['sent', 'received', 'removed', 'conflicts', 'copied', 'versioned'] as const) done[key] += more[key];
         done.refused = more.refused;
+        done.left = more.left;
         done.skipped = [...new Set([...done.skipped, ...more.skipped])];
       }
     }
-    const { sent, received, removed, conflicts, refused, skipped, copied, versioned } = done;
+    const { sent, received, removed, conflicts, refused, skipped, copied, versioned, left } = done;
+    const leftOut = [left.skills ? `${left.skills} skill${left.skills === 1 ? '' : 's'}` : '', left.notes ? `${left.notes} note${left.notes === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
     const counts = { sent, received, removed, conflicts, ...(copied + versioned ? { kept: copied + versioned } : {}) };
-    const summary = sent + received + removed === 0 && !refused.length && !skipped.length ? 'In step with the operations web'
+    const summary = sent + received + removed + versioned === 0 && !refused.length && !skipped.length && !leftOut ? 'In step with the operations web'
       : [`${sent} sent`, `${received} received`, removed ? `${removed} removed` : '',
         conflicts ? `${conflicts} skill conflict${conflicts === 1 ? '' : 's'} kept as “(sync copy)”` : '',
         copied ? `${copied} changed on both sides: the teammate’s text is kept as a copy` : '',
         versioned ? `${versioned} changed on both sides: the teammate’s text is among the earlier versions on the operations web` : '',
+        leftOut ? `${leftOut} of the team do${left.skills + left.notes === 1 ? 'es' : ''} not fit here: a project keeps at most ${skillLimit} skills and ${noteLimit} notes on a computer` : '',
         refusedSummary(refused) ?? '',
         skipped.length ? `not taken by the server: ${skipped.slice(0, 5).join(', ')}` : ''].filter(Boolean).join(' · ');
     if (sent + received + removed) void audit.record('team', 'observe_library_sync', true, counts);
@@ -719,10 +743,17 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
 
   /** The other host of this computer that sends this project now, as it was at the last look. */
   let sentBy: string | undefined;
-  const elsewhere = async (): Promise<boolean> => {
+  const elsewhere = async (link: Link): Promise<boolean> => {
+    // A host whose token is refused sends nothing until it connects again: it leaves the turn to the other one.
+    if (refused(link)) {
+      parts.turn?.release();
+      sentBy = await parts.turn?.look();
+      return false;
+    }
     sentBy = await parts.turn?.other();
     return sentBy !== undefined;
   };
+  const refused = (link: Link) => sender?.rejected === true && senderKey === linkKey(link);
   const sentElsewhere = () => `${sentBy} on this computer sends this project now. ${page ? 'This page' : 'This window'} goes on when that one stops.`;
 
   /** One round: sends the picture, and syncs the library when its turn has come. With `force`, a problem is thrown. */
@@ -733,17 +764,19 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
       if (force) throw new Error(link.reason);
       return { result: 'waiting' };
     }
-    if (await elsewhere()) {
+    if (await elsewhere(link)) {
       if (force) throw new Error(sentElsewhere());
       return { result: 'waiting' };
     }
     const sending = senderFor(link);
     const picture = await payload();
-    // The project may have been closed, or its trust taken back, while its picture was put together.
-    if (ended || !host.workspace.trusted()) return { result: 'waiting' };
+    // The project may have been closed or disconnected, or its trust taken back, while its picture was put together.
+    const now = await connection();
+    if ('reason' in now || linkKey(now) !== linkKey(link)) return { result: 'waiting' };
     // Of this round: another one may end while this one waits for the library.
     const result = await sending.send(picture, force);
     lastResult = result;
+    if (result === 'rejected') parts.turn?.release();
     // The answers to decisions that this picture carried are with the server now.
     if (result === 'sent' && picture.decided) answers = answers.filter(item => !picture.decided!.some(sent => sent.id === item.id));
     if (result === 'rejected' && !warned) {
@@ -783,8 +816,11 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     busy = true;
     try {
       const waited = sentBy !== undefined;
-      if ('reason' in await connection()) return;
-      if (!await elsewhere() && waited) lastRound = 0;
+      const link = await connection();
+      if ('reason' in link) {
+        parts.turn?.release();
+        sentBy = undefined;
+      } else if (!await elsewhere(link) && waited) lastRound = 0;
     } finally {
       busy = false;
       tell();
@@ -848,7 +884,7 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
   async function askDecisions(): Promise<void> {
     const link = await connection();
     // Offers are made by the host that sends; a yes to one of them is for that host.
-    if ('reason' in link || await elsewhere()) return;
+    if ('reason' in link || refused(link) || await elsewhere(link)) return;
     const where = await project();
     const answer = await request(link, `/api/machine/decisions?project=${where.id}`);
     // An operations web from before approvals: nothing to ask for, and it keeps working with what is sent.
@@ -860,8 +896,8 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     const next = Number(answer.data.next);
     askEvery = Number.isFinite(next) ? Math.min(60, Math.max(3, Math.round(next))) : 3;
     for (const decision of readDecisions(answer.data.decisions)) {
-      // Closed, or its trust taken back, while the site was asked: nothing is started in it any more.
-      if (ended || !host.workspace.trusted()) return;
+      // Closed, disconnected, or its trust taken back, while the site was asked: nothing is started in it any more.
+      if ('reason' in await connection()) return;
       await carryOut(decision);
     }
   }
@@ -1031,7 +1067,7 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
       if (!flag('library')) throw new Error(`The library is not shared. The user picks “Team library” in ${connectPlace}, which turns on xdevAi.observe.library and records the agreement on this computer.`);
       const link = await connection();
       if ('reason' in link) throw new Error(link.reason);
-      if (await elsewhere()) throw new Error(sentElsewhere());
+      if (await elsewhere(link)) throw new Error(sentElsewhere());
       return syncLibrary(link).finally(tell);
     },
     line
@@ -1137,12 +1173,16 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     await set('enabled', true);
     void audit.record('user', 'observe_connect', true, { url: address.base, ...chosen, ...(chosen.approvals ? { approvalKinds: kinds } : {}) });
     lastRound = Date.now();
-    const other = await elsewhere();
+    // A new agreement starts anew, also with a token that was refused before.
+    sender = undefined;
+    lastResult = undefined;
+    const other = await elsewhere(link);
     const { result } = other ? { result: 'waiting' } : await round(true).finally(tell);
     tell();
     const open = 'Open Operations Web';
-    const choice = await say('info', `This project is ${result === 'sent' ? 'now sent' : 'connected'} to ${address.base}.${other ? ` ${sentElsewhere()}` : ''}`, open);
-    if (choice === open) void ui.openExternal(address.base);
+    // The notice may stay for long, and Connect can be asked for again meanwhile.
+    void Promise.resolve(say('info', `This project is ${result === 'sent' ? 'now sent' : 'connected'} to ${address.base}.${other ? ` ${sentElsewhere()}` : ''}`, open))
+      .then(choice => choice === open ? ui.openExternal(address.base) : undefined).then(undefined, () => undefined);
   }
 
   async function disconnect(): Promise<void> {
@@ -1172,8 +1212,8 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     const names: Record<Extra, string> = { activity: 'live log', documents: 'stage documents', library: 'team library', approvals: 'approvals from the web' };
     const extras = (Object.keys(names) as Extra[]).filter(key => flag(key)).map(key => names[key]);
     return {
-      state: sentBy ? 'waiting' : lastResult === 'rejected' ? 'problem' : 'on',
-      text: `Connected to ${link.base}${space ? `, workspace “${space}”` : ''}.${sentBy ? ` ${sentElsewhere()}` : lastResult === 'rejected' ? ` The site no longer accepts this machine’s token, so nothing is sent. ${connectNow} again.` : ''}`,
+      state: lastResult === 'rejected' ? 'problem' : sentBy ? 'waiting' : 'on',
+      text: `Connected to ${link.base}${space ? `, workspace “${space}”` : ''}.${lastResult === 'rejected' ? ` The site no longer accepts this machine’s token, so ${sentBy ? `only ${sentBy} on this computer sends this project` : 'nothing is sent'}. ${connectNow} again.` : sentBy ? ` ${sentElsewhere()}` : ''}`,
       ...(extras.length ? { extras } : {}),
       ...(sender?.lastSentAt ? { sentAt: new Date(sender.lastSentAt).toISOString() } : {}),
       ...(!sentBy && lastResult !== 'rejected' && sender?.lastError ? { error: sender.lastError } : {}),
@@ -1185,6 +1225,8 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
   const askTimer = setInterval(() => void askLoop(), loopMs);
   // An artifact saved here reaches teammates on the next look instead of the next minute.
   const saved = squad.artifacts?.onDidSave(() => { lastLibrary = 0; lastRound = 0; });
+  // Changed in the settings file: the section Team says so at once.
+  const settings = host.settings.onDidChange(event => { if (event.affects('xdevAi.observe')) parts.changed?.(); });
   return {
     connect, disconnect, line,
     async open() {
@@ -1204,6 +1246,7 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
       clearInterval(timer);
       clearInterval(askTimer);
       saved?.dispose();
+      settings.dispose();
       parts.turn?.release();
     }
   };

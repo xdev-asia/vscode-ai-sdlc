@@ -276,6 +276,9 @@ function accountTotals(steps) {
   return accounts;
 }
 
+/** An entry of the log once, also when VS Code and the daemon of one computer, two machines here, both send it. */
+const auditKey = (m, entry) => `${m}|${entry.t}|${entry.source}|${entry.action}`;
+
 class Store {
   constructor(dir, { now = Date.now, keepEventsDays = 730, keepAuditDays = 1095, keepLogDays = 90 } = {}) {
     this.dir = dir;
@@ -317,7 +320,7 @@ class Store {
     for (const [id, value] of saved.machines ?? []) this.machines.set(id, value);
     for (const row of saved.daily ?? []) this.daily.set(`${row.day}|${row.p}|${row.m}`, { ...row, groups: new Map(row.groups), acct: new Map(row.acct ?? []) });
     this.audit = saved.audit ?? [];
-    for (const entry of this.audit) this.auditKeys.add(`${entry.machine}|${entry.t}|${entry.source}|${entry.action}`);
+    for (const entry of this.audit) this.auditKeys.add(auditKey(entry.m, entry));
     for (const entry of saved.offers ?? []) this.offers.set(`${entry.machine}/${entry.p}`, entry);
     this.decisions = saved.decisions ?? [];
   }
@@ -499,7 +502,7 @@ class Store {
 
     let entries = 0;
     for (const entry of payload.audit) {
-      const key = `${machine.id}|${entry.t}|${entry.source}|${entry.action}`;
+      const key = auditKey(m, entry);
       if (this.auditKeys.has(key)) continue;
       this.auditKeys.add(key);
       this.audit.push({ ...entry, m, machine: machine.id, w: machine.w });
@@ -519,6 +522,14 @@ class Store {
   takeOffers(machine, p, offers, now) {
     const key = `${machine.id}/${p}`, old = this.offers.get(key), ids = new Set(offers.map(offer => offer.id));
     const gone = [...(old?.list ?? []).map(({ id, kind }) => ({ id, kind })), ...(old?.gone ?? [])].filter((item, index, all) => !ids.has(item.id) && all.findIndex(other => other.id === item.id) === index).slice(0, 100);
+    // VS Code and the daemon of one computer hold the same runs and take turns: an offer is of the one that sent it last, and so is
+    // a yes that the other one has not fetched.
+    for (const [other, entry] of this.offers) {
+      if (other === key || entry.p !== p || entry.m !== machine.owner || entry.w !== machine.w || !entry.list.some(offer => ids.has(offer.id))) continue;
+      entry.list = entry.list.filter(offer => !ids.has(offer.id));
+      if (!entry.list.length && !entry.gone.length) this.offers.delete(other);
+      for (const decision of this.decisions) if (decision.state === 'waiting' && decision.machine === entry.machine && ids.has(decision.offer)) decision.machine = machine.id;
+    }
     if (!offers.length && !gone.length) this.offers.delete(key);
     else this.offers.set(key, { machine: machine.id, m: machine.owner, w: machine.w, p, at: now, list: offers, gone });
   }
@@ -549,12 +560,15 @@ class Store {
    */
   findOffer(user, id) {
     const scope = this.scope(user);
+    let past;
     for (const entry of this.offers.values()) {
       if (entry.w !== user.w || !scope.project(entry.p)) continue;
       const offer = entry.list.find(item => item.id === id), gone = entry.gone.find(item => item.id === id);
-      if (offer || gone) return { entry, offer, gone, last: this.machines.get(entry.machine)?.last ?? 0 };
+      const found = { entry, offer, gone, last: this.machines.get(entry.machine)?.last ?? 0 };
+      if (offer) return found;
+      if (gone) past ??= found;
     }
-    return undefined;
+    return past;
   }
 
   /**
@@ -653,7 +667,7 @@ class Store {
     const kept = this.audit.filter(entry => entry.t >= audit);
     if (kept.length !== this.audit.length) {
       this.audit = kept;
-      this.auditKeys = new Set(kept.map(entry => `${entry.machine}|${entry.t}|${entry.source}|${entry.action}`));
+      this.auditKeys = new Set(kept.map(entry => auditKey(entry.m, entry)));
       changed = true;
     }
     // The record of decisions is kept as long as audit entries.

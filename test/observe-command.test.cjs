@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { mkdirSync, mkdtempSync, rmSync } = require('node:fs');
+const { mkdirSync, mkdtempSync, readdirSync, rmSync } = require('node:fs');
 const http = require('node:http');
 const Module = require('node:module');
 const { tmpdir } = require('node:os');
@@ -12,9 +12,11 @@ const squadApproveAll = require('../dist/squad-approve-all.js');
 const { ApproveSnapshots, offerSourceOf, refOf } = squadApproveAll;
 const { defaultSkills } = require('../dist/default-skills.js');
 const { artifactHash, noteHash } = require('../dist/observe-library.js');
+const { ObserveTurn } = require('../dist/observe-turn.js');
 const { SquadArtifacts } = require('../dist/squad-artifacts.js');
 const { SquadCustomizations } = require('../dist/squad-customizations.js');
 const { SquadMemory } = require('../dist/squad-memory.js');
+const { FileMemento } = require('../dist/squad-state.js');
 
 const password = 'correct horse 1';
 
@@ -36,8 +38,16 @@ const vscode = {
       return {
         get: (key, fallback) => machine.settings[`${section}.${key}`] ?? fallback,
         inspect: key => ({ key: `${section}.${key}`, defaultValue: machine.staleSettings ? undefined : '' }),
-        update: async (key, value) => { machine.settings[`${section}.${key}`] = value; }
+        update: async (key, value) => {
+          machine.settings[`${section}.${key}`] = value;
+          for (const listener of machine.listeners) listener({ affectsConfiguration: name => `${section}.${key}` === name || `${section}.${key}`.startsWith(`${name}.`) });
+        }
       };
+    },
+    onDidChangeConfiguration: listener => {
+      const { listeners } = current;
+      listeners.add(listener);
+      return { dispose: () => listeners.delete(listener) };
     }
   },
   window: {
@@ -94,20 +104,21 @@ async function site(t) {
   await page('/api/login', { username: 'admin', password });
 
   /** A member's machine: its own account on the web, token, clone of the project, and xDev AI window. */
-  const machine = async name => {
-    await page('/api/admin/users', { username: name, name: name.toUpperCase(), role: 'Member', password });
-    const made = await page('/api/admin/machines', { label: `${name}-pc`, owner: name });
+  /** With `like`, another host of that machine's person on the same computer: it has the same files, and its own state and token. */
+  const machine = async (name, like) => {
+    if (!like) await page('/api/admin/users', { username: name, name: name.toUpperCase(), role: 'Member', password });
+    const made = await page('/api/admin/machines', { label: `${name}-pc`, owner: like?.name ?? name });
     // Clones of one repository share its name; without a remote, the name is what makes them one project.
-    const folder = join(root, name, 'shop-api');
+    const home = like?.name ?? name, folder = join(root, home, 'shop-api');
     mkdirSync(folder, { recursive: true });
-    const storage = memento(), secrets = new Map(), asked = [], audited = [];
+    const storage = like?.storage ?? memento(), secrets = new Map(), asked = [], audited = [];
     const squad = {
       runs: [], busyRuns: [], activity: undefined, refreshed: [],
       snapshot() { return { runs: this.runs, busyRuns: this.busyRuns, workflow: this.workflow, plan: this.plan, approver: this.approver }; },
       currentStep: () => 0,
       stepActivity: async () => squad.activity,
       workflowReport: () => '# Report',
-      customizations: new SquadCustomizations(storage), memory: new SquadMemory(storage), artifacts: new SquadArtifacts(join(root, name, 'artifacts'))
+      customizations: new SquadCustomizations(storage), memory: new SquadMemory(storage), artifacts: new SquadArtifacts(join(root, home, 'artifacts'))
     };
     squad.delivery = { skillsChanged: async () => { squad.refreshed.push('skills'); }, refresh: async () => { squad.refreshed.push('view'); } };
     // What approve-all asks of the window: its snapshots, the source its list is made from, and the call that closes confirmations.
@@ -116,14 +127,14 @@ async function site(t) {
     squad.batchApplied = results => { squad.batches.push(results); };
     squad.pendingSource = () => ({ ...offerSourceOf(squad), maxParallel: 3, working: squad.busyRuns.length });
     const self = {
-      name, id: made.machine.id, token: made.token, folder, trusted: true, settings: {}, commands: new Map(), opened: [], asked, audited, squad, answers: {},
+      name, id: made.machine.id, token: made.token, folder, storage, trusted: true, settings: {}, listeners: new Set(), commands: new Map(), opened: [], asked, audited, squad, answers: {},
       ask(kind, options, items) {
         asked.push({ kind, ...options });
         const answer = self.answers[kind];
         return typeof answer === 'function' ? answer(options, items) : answer;
       },
       context: {
-        subscriptions: [], extension: { packageJSON: { version: '0.38.0' } }, workspaceState: memento(), globalStorageUri: { fsPath: join(root, name, 'storage') },
+        subscriptions: [], extension: { packageJSON: { version: '0.38.0' } }, workspaceState: memento(), globalStorageUri: { fsPath: join(root, home, 'storage') },
         secrets: { get: async key => secrets.get(key), store: async (key, value) => { secrets.set(key, value); }, delete: async key => { secrets.delete(key); } }
       },
       secrets,
@@ -521,6 +532,28 @@ test('a change that lands while something else is sent comes down at the next sy
   for (const one of [a, b]) assert.deepEqual([await documents(one), notes(one)], [{ Design: '# Design v2' }, ['Node 24 only.', 'Use pnpm 9.']], one.name);
 });
 
+test('an item that a teammate removes or changes while this machine takes it and sends something else follows the teammate', { timeout: 60_000 }, async t => {
+  for (const [what, then] of [['removed', {}], ['changed', { Design: '# Design v3' }]]) {
+    await t.test(what, async t => {
+      const { a, b, sync, write, documents, before } = await shared(t);
+      await write(a, '# Design v2');
+      await sync(a);
+      await b.squad.memory.add(['Node 24 only.'], 'You');
+      // Khoa's sync has taken v2 and is about to send the note.
+      const landed = before(sends, async () => {
+        if (what === 'removed') await a.squad.artifacts.remove('Design');
+        else await write(a, '# Design v3');
+        await sync(a);
+        current = b;
+      });
+      await sync(b);
+      assert.ok(landed());
+      for (const one of [b, a, b]) assert.equal((await sync(one)).kept, undefined, one.name);
+      for (const one of [a, b]) assert.deepEqual(await documents(one), then, one.name);
+    });
+  }
+});
+
 test('a machine that joins with a document of the same name keeps the teammates’ text too', { timeout: 60_000 }, async t => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const { machine } = await site(t);
@@ -615,6 +648,165 @@ test('one name of the site that no address can hold does not end every sync', { 
   assert.deepEqual(await documents(b), { Design: '# Design v2' });
 });
 
+test('a team library that does not fit on a machine loses nothing: what is left out there is no deletion', { timeout: 60_000 }, async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { machine, page } = await site(t);
+  const a = await machine('linh'), b = await machine('khoa');
+  const sync = one => one.as(() => one.squad.observe.syncLibrary());
+  const skills = (who, count) => Array.from({ length: count }, (_, index) => ({ id: `${who}-${index}`, name: `${who} ${index}`, description: '', instructions: `Do ${index}.`, enabled: true }));
+  const mine = (one, who) => one.squad.customizations.read().skills.filter(({ name }) => name.startsWith(who)).length;
+  await a.squad.customizations.replaceSkills(skills('Team', 35));
+  await b.squad.customizations.replaceSkills([...skills('Team', 1).map(skill => ({ ...skill, instructions: 'Khoa does it so.' })), ...skills('Khoa', 9)]);
+  const notes = (one, who, count) => one.squad.memory.merge(Array.from({ length: count }, (_, index) => ({ id: `${who}-${index}`, text: `${who} ${index}`, source: 'You', time: 1_000 + index })));
+  await notes(a, 'team', 150);
+  await notes(b, 'khoa', 60);
+  await a.connect();
+  await b.connect();
+  const joined = (await b.as(() => b.squad.observe.status())).library.summary;
+  assert.match(joined, /5 skills and 10 notes of the team do not fit here/, joined);
+  for (let round = 0; round < 2; round++) for (const one of [a, b]) assert.equal((await sync(one)).removed, 0, one.name);
+  assert.deepEqual([mine(a, 'Team'), mine(b, 'Khoa'), b.squad.customizations.read().skills.length], [35, 9, 40]);
+  assert.equal(a.squad.memory.read().filter(({ id }) => id.startsWith('team')).length, 150);
+  assert.equal(b.squad.memory.read().filter(({ id }) => id.startsWith('khoa')).length, 60);
+  const shelf = (await page('/api/library')).projects[0];
+  assert.equal(shelf.skills.filter(({ name }) => name.startsWith('Team')).length, 35);
+  assert.equal(shelf.memory.filter(({ id }) => id.startsWith('team')).length, 150);
+  // Once there is room, the rest comes.
+  for (const { id, name } of b.squad.customizations.read().skills) if (name.startsWith('Khoa')) await b.squad.customizations.removeSkill(id);
+  await sync(b);
+  await sync(b);
+  assert.equal(b.squad.customizations.read().skills.filter(({ name }) => /^Team \d+$/.test(name)).length, 35);
+});
+
+test('a sync under way stops when the project is not to be sent any more: nothing is written here and nothing goes out', { timeout: 60_000 }, async t => {
+  const { a, b, sync, write, documents, before, page, answerWith } = await shared(t);
+  await write(b, '# Design of Khoa');
+  await sync(b);
+  const ways = {
+    trust: () => { a.trusted = false; return () => { a.trusted = true; }; },
+    library: () => { a.settings['xdevAi.observe.library'] = false; return () => { a.settings['xdevAi.observe.library'] = true; }; },
+    disconnected: async () => { await a.as(() => vscode.commands.executeCommand('xdevAi.observe.disconnect')); return async () => { await a.connect(); }; }
+  };
+  for (const [name, stop] of Object.entries(ways)) {
+    for (const at of [request => request.method === 'GET' && request.url.startsWith('/api/machine/library'), request => request.url.startsWith('/api/machine/artifact')]) {
+      await a.squad.artifacts.save({ name: 'Private', kind: 'text', description: '', content: `not yet ${name}` }, 'Linh');
+      let again;
+      const stopped = before(at, async () => { again = await stop(); current = a; });
+      await assert.rejects(sync(a), /not sent|Trust|turned off|agreed|library/i, name);
+      assert.ok(stopped(), name);
+      answerWith(undefined);
+      assert.ok(!(await page('/api/library')).projects[0].artifacts.some(item => item.name === 'Private'), name);
+      assert.equal((await documents(a)).Design, '# Design v1', name);
+      // Back on, for the next way; the next sync of this test is stopped again before it sends.
+      if (name === 'disconnected') break;
+      await again();
+    }
+  }
+});
+
+test('a picture that is put together while the person disconnects is not sent', { timeout: 60_000 }, async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { machine, page } = await site(t);
+  const a = await machine('linh');
+  await a.connect(['activity']);
+  a.squad.runs = [run('run-2', 'Buy the other company', { status: 'active' })];
+  a.squad.busyRuns = ['run-2'];
+  // The live log is read while the picture is made: that is when the person disconnects.
+  a.squad.stepActivity = async () => { await a.as(() => vscode.commands.executeCommand('xdevAi.observe.disconnect')); return undefined; };
+  assert.equal((await a.as(() => a.squad.observe.push())).result, 'waiting');
+  assert.ok(!JSON.stringify(await page('/api/state')).includes('Buy the other company'));
+});
+
+test('Connect asks again while the notice of the last connection is still open', { timeout: 60_000 }, async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { machine } = await site(t);
+  const a = await machine('linh');
+  let open;
+  const notice = new Promise(resolve => { open = resolve; });
+  const connect = a.connect;
+  const connected = connect().then(() => 'done');
+  a.answers.information = () => { open(); return new Promise(() => {}); };
+  await notice;
+  assert.equal(await Promise.race([connected, wait(2_000, 'waits')]), 'done');
+  const asked = () => a.asked.filter(({ kind }) => kind === 'input').length, before = asked();
+  await connect();
+  assert.ok(asked() > before);
+});
+
+test('a host whose token is refused gives the turn to the other one, and says what is wrong', { timeout: 60_000 }, async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { machine, page } = await site(t);
+  const a = await machine('linh');
+  await a.connect();
+  const [name] = readdirSync(join(a.context.globalStorageUri.fsPath, 'squad-state')).filter(item => item.endsWith('.observe.json'));
+  const other = new ObserveTurn(join(a.context.globalStorageUri.fsPath, 'squad-state', name), 'The xDev AI page');
+  assert.equal(await other.other(), 'VS Code');
+  await page(`/api/admin/machines/${a.id}`, undefined, 'DELETE');
+  await assert.rejects(a.as(() => a.squad.observe.push()), /did not accept the token/);
+  assert.equal(await other.other(), undefined, 'the page goes on at once');
+  await assert.rejects(a.as(() => a.squad.observe.push()), /did not accept the token/);
+  const line = await a.as(() => a.squad.observe.line());
+  assert.equal(line.state, 'problem');
+  assert.match(line.text, /no longer accepts this machine’s token/);
+  assert.equal(await other.other(), undefined, 'and is not taken back');
+});
+
+test('a person who goes from one host of the computer to the other has no conflict with their own changes', { timeout: 60_000 }, async t => {
+  const { a, b, sync, write, noted, documents, notes, machine } = await shared(t);
+  const rules = { name: 'API rules', description: '', enabled: true, instructions: 'One' };
+  const skills = one => one.squad.customizations.read().skills.map(({ name, instructions }) => [name, instructions]);
+  await a.squad.customizations.saveSkill(rules);
+  await sync(a);
+  const page = await machine('linh-page', a);
+  await page.connect();
+  for (const [host, text] of [[page, 'Two'], [a, 'Three'], [page, 'Four']]) {
+    await write(host, `# ${text}`);
+    await noted(host, `Use pnpm ${text}.`);
+    await host.squad.customizations.saveSkill({ ...host.squad.customizations.read().skills.find(({ name }) => name === rules.name), instructions: text });
+    const done = await sync(host);
+    assert.deepEqual([done.conflicts, done.kept], [0, undefined], done.summary);
+  }
+  await sync(b);
+  assert.deepEqual([await documents(b), notes(b), skills(b)], [{ Design: '# Four' }, ['Use pnpm Four.'], [['API rules', 'Four']]]);
+});
+
+test('with a memory folder, the kept copy of a note is one note everywhere: who deletes or changes it does so for all', { timeout: 60_000 }, async t => {
+  const { machine, sync, noted, notes } = await shared(t), a = await machine('mai'), b = await machine('an');
+  const root = mkdtempSync(join(tmpdir(), 'xdev-observe-memory-')), values = new Map();
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  b.squad.memory = new SquadMemory({ get: key => values.get(key), update: async (key, value) => { values.set(key, value); } }, {
+    folder: () => ({ status: 'ok', folder: join(root, 'memory'), relative: 'docs/memory' }), accountNames: async () => []
+  });
+  await a.connect();
+  await b.connect();
+  await noted(a, 'Use pnpm 9.');
+  await noted(b, 'Use pnpm 10.');
+  await sync(a);
+  await sync(b);
+  await sync(a);
+  for (const one of [a, b]) assert.deepEqual(notes(one), ['Use pnpm 10.', 'Use pnpm 9.'], one.name);
+  const copy = one => one.squad.memory.read().find(({ text }) => text.startsWith('Use pnpm 9'))?.id;
+  assert.equal(copy(a), copy(b));
+  await b.squad.memory.edit(copy(b), { text: 'Use pnpm 9.1.' });
+  for (const one of [b, a, b]) await sync(one);
+  for (const one of [a, b]) assert.deepEqual(notes(one), ['Use pnpm 10.', 'Use pnpm 9.1.'], one.name);
+  await a.squad.memory.remove(copy(a));
+  for (const one of [a, b, a]) await sync(one);
+  for (const one of [a, b]) assert.deepEqual(notes(one), ['Use pnpm 10.'], one.name);
+});
+
+test('the view is drawn again when a setting of the operations web changes', { timeout: 60_000 }, async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { machine } = await site(t);
+  const a = await machine('linh');
+  await a.connect();
+  const views = () => a.squad.refreshed.filter(item => item === 'view').length, before = views();
+  await a.as(() => vscode.workspace.getConfiguration('xdevAi.observe').update('enabled', false));
+  assert.equal(views(), before + 1);
+  await a.as(() => vscode.workspace.getConfiguration('xdevAi.squad').update('team', true));
+  assert.equal(views(), before + 1);
+});
+
 test('a change made here while the sync asks is not written over', { timeout: 60_000 }, async t => {
   const { a, b, sync, write, noted, documents, notes, before } = await shared(t);
   await write(a, '# Design by Linh');
@@ -650,11 +842,12 @@ test('a site restored from an older copy is filled from the machines without a c
   await noted(a, 'Use pnpm 9.');
   await sync(a);
   await sync(b);
-  const saved = a.context.workspaceState.get('xdevAi.observe.library');
-  assert.ok(saved.rev > 1);
+  // What the two machines agreed on with the site, in the file that VS Code and the daemon of a computer share.
+  const agreed = one => new FileMemento(join(one.context.globalStorageUri.fsPath, 'squad-state', readdirSync(join(one.context.globalStorageUri.fsPath, 'squad-state')).find(name => name.endsWith('.library.json'))));
+  assert.ok(agreed(a).get('xdevAi.observe.library').rev > 1);
   const old = { v: 1, project: { id: library.id, name: library.name }, memory: { upsert: library.memory.map(({ id, text }) => ({ id, text })) }, artifacts: { upsert: [{ name: 'Design', kind: 'markdown', description: '', content: '# Design v1' }] } };
   await fetch(`${a.settings['xdevAi.observe.url']}/api/machine/library`, { method: 'POST', headers: { Authorization: `Bearer ${a.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(old) });
-  for (const one of [a, b]) await one.context.workspaceState.update('xdevAi.observe.library', { ...one.context.workspaceState.get('xdevAi.observe.library'), rev: 1000 });
+  for (const one of [a, b]) await agreed(one).update('xdevAi.observe.library', { ...agreed(one).get('xdevAi.observe.library'), rev: 1000 });
   let sent;
   answerWith(request => {
     if (sends(request)) {
@@ -797,9 +990,9 @@ test('the list of the knowledge repository goes up with the library; the newer c
   const sentAt = (await a.as(() => a.squad.observe.status())).knowledge.sentAt;
   await sync(a);
   assert.equal((await a.as(() => a.squad.observe.status())).knowledge.sentAt, sentAt);
-  a.knowledge = index(newer, [newer, older], ['Rules', 'Git conventions']);
+  a.knowledge = index(newer, [newer, older], ['Rules', 'Git conventions', 'Use glpat-ABCDEFGHIJKLMNOPQRST']);
   await sync(a);
-  assert.deepEqual((await page('/api/library')).knowledge.entries.map(item => item.title), ['Rules', 'Git conventions']);
+  assert.deepEqual((await page('/api/library')).knowledge.entries.map(item => item.title), ['Rules', 'Git conventions', 'Use ***']);
 
   // Reading the repository fails: the library still syncs, the status says why no list went up, and the web keeps the list it has.
   await a.squad.memory.add(['Note made while the repository cannot be read'], 'You');
@@ -810,7 +1003,7 @@ test('the list of the knowledge repository goes up with the library; the newer c
   const status = await a.as(() => a.squad.observe.status());
   assert.equal(status.library.error, undefined);
   assert.deepEqual(status.knowledge, { error: 'The knowledge repository could not be read: fatal: not a repository' });
-  assert.deepEqual((await page('/api/library')).knowledge.entries.map(item => item.title), ['Rules', 'Git conventions']);
+  assert.deepEqual((await page('/api/library')).knowledge.entries.map(item => item.title), ['Rules', 'Git conventions', 'Use ***']);
 
   // No repository is chosen any more: the status says nothing about one.
   a.knowledge = undefined;

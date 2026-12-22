@@ -387,6 +387,11 @@ test('offers name what a person may say yes to on the web, sealed by what the ye
   const edited = approvable({ workflow: { ...approvable().workflow, draft: 'Design: another probe.' } });
   assert.notEqual(observeOffers(edited)[1].seal, stage.seal);
 
+  // The title of a merge request is written by a worker: a secret in it is hidden in both places where it is shown.
+  const secret = 'glpat-ABCDEFGHIJKLMNOPQRST', named = observeOffers(approvable({ pushes: { r2: { target: 'main', title: `Use ${secret} for CI` } } })).find(offer => offer.kind === 'push');
+  assert.equal(named.shown.title, 'Use *** for CI');
+  assert.ok(!JSON.stringify(named).includes(secret));
+
   // Only the kinds this computer allows; a working run waits for no one; a run that is pushed is not offered for a push.
   assert.deepEqual(observeOffers(approvable({ kinds: ['plan'] })).map(offer => offer.kind), ['plan']);
   assert.deepEqual(observeOffers(approvable({ kinds: [] })), []);

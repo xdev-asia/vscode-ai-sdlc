@@ -15,7 +15,7 @@ import { workspaceKey } from './squad-state';
  * Now**, **Sync Library**, and **Open Operations Web**.
  */
 export function registerObserve(
-  context: vscode.ExtensionContext, squad: SquadChat, audit: AuditLog, overview: () => Promise<Overview>,
+  context: vscode.ExtensionContext, squad: SquadChat, audit: Pick<AuditLog, 'record' | 'read'>, overview: () => Promise<Overview>,
   /** The knowledge repository chosen in this window; its list of documents goes up with the library. */
   knowledge?: () => Promise<{ index: KnowledgeIndex } | undefined>
 ): void {

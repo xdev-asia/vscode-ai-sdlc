@@ -1527,6 +1527,30 @@ test('a decision waits ten minutes; the record of decisions is kept with the aud
   await again.site.stop();
 });
 
+test('when another host of the same person goes on with a project, its offers and the yes that waits are its own, and an entry of the log is there once', async t => {
+  const { clock, addUser, addMachine } = await withAdmin(t);
+  const linh = await addUser('linh', 'Member'), code = await addMachine('linh'), page = await addMachine('linh', 'linh-pc (xDev AI web)');
+  const offers = offered(), shot = () => picture(clock.now, projectA, { offers });
+  const log = shot();
+  assert.equal((await code.send('/api/ingest', log)).status, 200);
+  assert.equal((await linh('/api/decide', { offer: offers[0].id, seal: offers[0].seal })).status, 200);
+  // VS Code closes before it asks; the page sends the same offers.
+  clock.now += 5_000;
+  assert.equal((await page.send('/api/ingest', { ...shot(), audit: log.audit })).status, 200);
+  const state = (await linh('/api/state')).data;
+  assert.deepEqual([...new Set(state.offers.map(({ machine }) => machine))], ['linh-pc (xDev AI web)']);
+  assert.equal(state.offers.length, offers.length);
+  assert.equal(state.audit.length, log.audit.length);
+  assert.equal((await linh('/api/decide', { offer: offers[1].id, seal: offers[1].seal })).status, 200);
+  const waiting = async machine => (await machine.send(`/api/machine/decisions?project=${projectA}`)).data.decisions.map(({ offer }) => offer);
+  assert.deepEqual(await waiting(code), []);
+  assert.deepEqual(await waiting(page), [offers[0].id, offers[1].id]);
+  // One that a machine has taken is not started on another.
+  clock.now += 1_000;
+  await code.send('/api/ingest', shot());
+  assert.deepEqual(await waiting(code), []);
+});
+
 test('a user of another workspace sees no offer and cannot decide one', async t => {
   const site = await withAdmin(t), { admin, clock } = site;
   const second = (await admin('/api/admin/workspaces', { name: 'Team B' })).data.workspace.id;

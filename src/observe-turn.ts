@@ -12,6 +12,8 @@ import { dirname } from 'node:path';
 /** How often the file is renewed, and how old it is when its host is taken to be gone. */
 export const turnRenewMs = 30_000;
 export const turnOldMs = 90_000;
+/** How long a host that takes the turn waits to see whether another one took it at the same moment. */
+const settleMs = 150;
 
 interface Turn { id: string; host: string; at: number }
 
@@ -28,21 +30,21 @@ function readTurn(text: string): Turn | undefined {
 export class ObserveTurn {
   private readonly id = randomUUID();
   private held = false;
+  /** How often this host gave the turn back: one that does so while it takes the turn leaves no file. */
+  private releases = 0;
 
   /** `host` is what the other one calls this host in a sentence, such as “VS Code”. */
   constructor(private readonly file: string, readonly host: string, private readonly now: () => number = Date.now) {}
 
   /** Takes the turn, or renews it. Gives back the name of another host while that one sends. A folder that cannot be written keeps nobody from sending. */
   async other(): Promise<string | undefined> {
-    const now = this.now();
-    const turn = readTurn(await readFile(this.file, 'utf8').catch(() => ''));
-    // A clock that was set back leaves a time ahead of now: that file is old too.
-    const fresh = turn && Math.abs(now - turn.at) < turnOldMs;
-    if (fresh && turn.host !== this.host) {
+    const now = this.now(), { releases } = this;
+    const turn = await this.fresh(now);
+    if (turn && turn.host !== this.host) {
       this.held = false;
       return turn.host;
     }
-    if (fresh && turn.id === this.id && now - turn.at < turnRenewMs) return undefined;
+    if (turn?.id === this.id && now - turn.at < turnRenewMs) return undefined;
     const temporary = `${this.file}.${process.pid}.${this.id}.tmp`;
     try {
       await mkdir(dirname(this.file), { recursive: true, mode: 0o700 });
@@ -52,13 +54,36 @@ export class ObserveTurn {
     } catch {
       await rm(temporary, { force: true }).catch(() => undefined);
     }
-    // Two hosts that start together both find no file: the later write stands, and the other one sees it here or at its next round.
-    const after = readTurn(await readFile(this.file, 'utf8').catch(() => ''));
-    return after && after.host !== this.host && Math.abs(now - after.at) < turnOldMs ? after.host : undefined;
+    if (releases !== this.releases) {
+      this.giveBack();
+      return undefined;
+    }
+    // Two hosts that start together both find no file. The later write stands, and the other one waits long enough to see it.
+    if (turn?.id !== this.id) await new Promise(resolve => setTimeout(resolve, settleMs));
+    const other = await this.look();
+    if (other) this.held = false;
+    return other;
+  }
+
+  /** The other host that sends now, without taking the turn: for one that cannot send. */
+  async look(): Promise<string | undefined> {
+    const turn = await this.fresh(this.now());
+    return turn && turn.host !== this.host ? turn.host : undefined;
+  }
+
+  /** The turn that counts. A clock that was set back leaves a time ahead of now: that file is old too. */
+  private async fresh(now: number): Promise<Turn | undefined> {
+    const turn = readTurn(await readFile(this.file, 'utf8').catch(() => ''));
+    return turn && Math.abs(now - turn.at) < turnOldMs ? turn : undefined;
   }
 
   /** This host sends no longer: the other one may go on at once. */
   release(): void {
+    this.releases++;
+    this.giveBack();
+  }
+
+  private giveBack(): void {
     if (!this.held) return;
     this.held = false;
     try {

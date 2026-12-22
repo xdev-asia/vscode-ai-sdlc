@@ -31,7 +31,12 @@
 
 ### Fixed
 
-- **A teammate's change to a note or an artifact is no longer lost when it arrives while your machine syncs**, nor when your memory folder's filter refuses it. The next sync wrote the old text over it.
+- **A teammate's change to a note or an artifact is no longer lost when it arrives while your machine syncs**, nor when your memory folder's filter refuses it. The next sync wrote the old text over it. One that a teammate deletes at that moment stays deleted, and does not come back from your machine.
+- **Only what was done in the connected project is sent from the audit log.** VS Code sent the log of the whole computer, so a failed action of another project could show on the site.
+- **A sync that is under way ends when you disconnect, take the trust back, or stop sharing the library.** It went on to its end and still sent.
+- **Skills beyond the 40 of a project are no longer deleted in the skills folder.** One that did not fit was read as deleted at the next sync, and removed for everyone who uses the folder.
+- **A second conflict on the same skill is kept as “(sync copy 2)”.** The other text was dropped without a word. A description of a shared artifact that someone clears stays cleared.
+- **Connect can be pressed again while the notice of the last connection is open.**
 - **Sending to the operations web by hand says what it did.** It could answer “nothing new to send” after it had sent, when a sync in the background ended meanwhile.
 - **The question of Discard Changes on a finished run reads right again:** it ended with “A new local commit records view.”
 - **A relative `--data` of the standalone daemon works for the terminals too.** They did not start, because the terminal host looked for that folder in the home folder.

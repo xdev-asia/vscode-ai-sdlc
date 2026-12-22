@@ -68,6 +68,22 @@ test('shared artifacts are saved, replaced by name, read, and removed', async t 
   assert.equal((await new SquadArtifacts(artifacts.dir).list()).length, 2);
 });
 
+test('a save or a removal of a sync does nothing when the artifact is not the one it looked at any more', async t => {
+  const { artifacts: shelf } = await store(t);
+  const seen = content => there => there?.content === content;
+  await shelf.save({ name: 'Design', kind: 'markdown', description: 'Old words', content: 'One' }, 'Linh');
+  // The person saves in the moment between the look and the write.
+  await Promise.allSettled([shelf.save({ name: 'Design', content: 'Two' }, 'Linh'), shelf.save({ name: 'Design', content: 'Theirs' }, 'Khoa', undefined, true, seen('One')), shelf.remove('Design', seen('One'))])
+    .then(done => assert.deepEqual(done.map(({ status }) => status), ['fulfilled', 'rejected', 'rejected']));
+  assert.equal((await shelf.read('Design')).content, 'Two');
+  await assert.rejects(shelf.save({ name: 'New', content: 'x' }, 'Khoa', undefined, true, there => there !== undefined), /changed meanwhile/);
+  // What it brings is taken as it is: a description that was cleared is cleared here too.
+  await shelf.save({ name: 'Design', kind: 'markdown', description: '', content: 'Theirs' }, 'Khoa', undefined, true, seen('Two'));
+  assert.deepEqual([(await shelf.read('Design')).content, (await shelf.read('Design')).description], ['Theirs', '']);
+  await shelf.remove('Design', seen('Theirs'));
+  assert.deepEqual(await shelf.list(), []);
+});
+
 test('a project keeps a fixed number of artifacts and refuses more', async t => {
   const { artifacts } = await store(t);
   for (let index = 0; index < artifactLimit; index++) await artifacts.save({ name: `Doc ${index}`, content: 'x' }, 'a');

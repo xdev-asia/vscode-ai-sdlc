@@ -481,7 +481,7 @@ export function observeOffers(source: OfferSource): ObserveOffer[] {
     const push = source.pushes?.[run.id];
     if (push && committed.some(tree => !tree.pushed) && allowed.has('push')) {
       const check = checkOf('push'), full = deliveryCheck(run, 'push');
-      add({ kind: 'push', run: run.id, title: runTitle(run), check, shown: { trees: treesOf(committed), ...(push.target ? { target: push.target } : {}), title: clip(push.title, 200) } },
+      add({ kind: 'push', run: run.id, title: runTitle(run), check, shown: { trees: treesOf(committed), ...(push.target ? { target: push.target } : {}), title: clip(redactSecrets(push.title), 200) } },
         [committed.map(tree => [tree.target, tree.branch, tree.commit, Boolean(tree.pushed)]), push.target ?? '', push.title, full.state, full.reasons]);
     }
     // A deploy is offered for a push that was not deployed yet.

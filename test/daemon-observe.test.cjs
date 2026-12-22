@@ -9,6 +9,7 @@ const { open } = require('./daemon-page.cjs');
 const { openFlow, until } = require('./daemon-flow.cjs');
 const { withAdmin } = require('./ops-site.cjs');
 const { connect, connecting, failed, labels, person } = require('./team-page.cjs');
+const { AuditLog } = require('../dist/audit.js');
 const { startDaemon } = require('../dist/daemon/main.js');
 const { machineLabel } = require('../dist/observe-link.js');
 const { ObserveTurn } = require('../dist/observe-turn.js');
@@ -38,10 +39,10 @@ test('a project is connected from the page with a machine token: what is sent is
   assert.match(consent.detail, /Never sent: API keys/);
   const settings = JSON.parse(readFileSync(join(path, '.vscode', 'settings.json'), 'utf8'));
   assert.deepEqual([settings['xdevAi.observe.enabled'], settings['xdevAi.observe.url'], settings['xdevAi.observe.activity'], settings['xdevAi.observe.documents'], settings['xdevAi.observe.library'], settings['xdevAi.observe.approvals']], [true, site.base, true, false, true, false]);
-  const line = await until(() => user.team().observe.state === 'on' && user.team().observe, 'the line of the tab');
+  // The tab is drawn as soon as the settings are written; the first picture is on its way then.
+  const line = await until(() => user.team().observe.state === 'on' && user.team().observe.sentAt && user.team().observe, 'the line of the tab');
   assert.match(line.text, new RegExp(`^Connected to ${site.base}`));
   assert.deepEqual(line.extras, ['live log', 'team library']);
-  assert.ok(line.sentAt);
   await until(() => user.team().observe.library?.summary, 'the summary of the library');
   // The token is in the secret file only.
   for (const text of [JSON.stringify(user.tab.got), readFileSync(join(path, '.vscode', 'settings.json'), 'utf8'), readFileSync(join(data, 'audit', 'audit.jsonl'), 'utf8')]) assert.ok(!text.includes(site.machine.token));
@@ -190,7 +191,7 @@ test('a yes on the web approves the plan that waits on the page, once, and the g
   assert.deepEqual([entry.source, entry.ok, entry.details.by, entry.project], ['web', true, 'LINH', flow.path]);
 });
 
-test('the audit log of the daemon names the project of an entry, and a project sends its own entries and those of none', { timeout: 60_000 }, async t => {
+test('the audit log of the daemon names the project of an entry, and a project sends its own entries only', { timeout: 60_000 }, async t => {
   const site = await web(t);
   const { project, page, daemon, data } = await open(t);
   const shop = await project('shop'), bank = await project('bank');
@@ -199,10 +200,13 @@ test('the audit log of the daemon names the project of an entry, and a project s
   const secret = await daemon.cores.open(bank), own = await daemon.cores.open(shop);
   await secret.audit.record('user', 'bank_only', true);
   await own.audit.record('user', 'shop_only', true);
+  // As VS Code wrote them before its entries named the project: this one can be of any.
+  await new AuditLog(join(data, 'audit', 'audit.jsonl')).record('mcp', 'unnamed_only', true);
   await own.controller.teamChat.observe.push();
   const sent = JSON.stringify((await site.state()).audit ?? (await site.admin('/api/audit')).data);
   assert.ok(sent.includes('shop_only'), sent);
   assert.ok(!sent.includes('bank_only'), 'nothing of another project');
+  assert.ok(!sent.includes('unnamed_only'), 'nothing that may be of another project');
   assert.ok(!sent.includes(shop), 'the folder is not sent');
   assert.ok(readFileSync(join(data, 'audit', 'audit.jsonl'), 'utf8').includes('bank_only'), 'the log of the computer has both');
 });
