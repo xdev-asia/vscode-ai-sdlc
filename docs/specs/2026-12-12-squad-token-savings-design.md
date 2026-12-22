@@ -1,6 +1,6 @@
 # Squad token savings design
 
-Status: **draft for the human reviewer. Nothing here is built, and no saving is measured.** The reviewer chose four features after comparing Squad with similar tools; this document is their design.
+Status: **approved by the reviewer on 2026-12-13. The four features were built in 0.41.0; no saving is measured yet.** The reviewer chose four features after comparing Squad with similar tools; this document is their design.
 
 Read from: branch `xdev/squad/4bed208c` at `5c0dcef` (`main`). A claim about current behaviour cites `file:line` and was read in that file. **[Unverified]** marks something not read or measured here; **[Inference]** is a conclusion drawn from what was read; **[Speculation]** is a guess. Numbers that come from the request, not from this repository (the 890+ tests, the 447-line spec), are marked "per the request".
 

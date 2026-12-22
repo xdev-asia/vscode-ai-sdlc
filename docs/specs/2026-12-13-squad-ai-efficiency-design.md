@@ -1,6 +1,6 @@
 # Squad AI efficiency design
 
-Status: **draft for the human reviewer. Nothing here is built, and no saving or quality gain is measured.** The reviewer asked for research on how to get more from the AI in xDev (tokens, memory, quality per dollar), chose four groups from it (A to D, ten features), and asked for one design. This document is that design.
+Status: **A1 to A3, B1, B2, C1, D1 and D2 were built in 0.41.0 and D3 (phase 1) in 0.42.0; C2 is not built. No saving or quality gain is measured yet.** The reviewer's approval is not recorded here. The reviewer asked for research on how to get more from the AI in xDev (tokens, memory, quality per dollar), chose four groups from it (A to D, ten features), and asked for one design. This document is that design.
 
 Read from: branch `xdev/squad/52297286` at `28950b6`. A claim about current behaviour cites `file:line` and was read in that file. **[Unverified]** marks something not read or not measured here; **[Inference]** is a conclusion drawn from what was read; **[Speculation]** is a guess. I had no network tool in this run: every statement about Claude Code flags, Claude Code's own prompt, billing, caches, `https://code.claude.com/docs/...`, arXiv 2506.14852 and Devin is from the request or from memory, and is **[Unverified]**.
 
