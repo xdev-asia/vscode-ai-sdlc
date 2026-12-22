@@ -24,7 +24,7 @@ Tests: `test/sdlc-workflow.test.cjs`, `e2e/suite-sdlc.cjs` (`node e2e/run.cjs sd
 - Code: `src/sdlc-issues.ts`. Tests: `test/sdlc-issues.test.cjs`, and the fake `gh` in `e2e/suite-sdlc.cjs`.
 - Next: Jira (REST with an API token in SecretStorage, with transitions instead of closing references).
 
-## Phase S: Stabilize (approved 2026-12-09, next)
+## Phase S: Stabilize (approved 2026-12-09, built in 0.40.0)
 
 Before anything new. Spec: `docs/specs/2026-12-09-platform-gaps-design.md`.
 
@@ -43,7 +43,9 @@ Order, decided by the reviewer on 2026-12-10: S8 and Phase V come before S5, for
 
 Done on 2026-12-09, outside the roadmap: several folders in one workspace, and continuing a Remote SDLC Review after a restart (`docs/specs/2026-12-09-multi-root-design.md`).
 
-## Phase T: Team data and administration (approved 2026-12-09, after S)
+## Phase T: Team data and administration (approved 2026-12-09, in progress)
+
+Built: T5 (0.44.0) and T7. Not built: T1, T2, T3, T4 and T6.
 
 Each machine holds the working copy; the operations server (`server/`) keeps the team in step.
 
@@ -51,11 +53,13 @@ Each machine holds the working copy; the operations server (`server/`) keeps the
 - T2: earlier versions of notes and artifacts are kept; a change on both sides is kept as a copy.
 - T3: team settings and policies set on the server and received by every machine, which may tighten and not loosen them.
 - T4: specs and the roadmap shown on the site, read from the repository.
-- T5: sign-in with the company's identity provider, and a record of reads. First in this phase. The spec plan was approved on 2026-12-11; the spec (`docs/specs/2026-12-11-oidc-sign-in-design.md`) waits for the reviewer.
+- T5: sign-in with the company's identity provider, and a record of reads. First in this phase. Approved 2026-12-11 (`docs/specs/2026-12-11-oidc-sign-in-design.md`), built in 0.43.1 and 0.44.0.
 - T6: backup and restore.
 - T7: a knowledge repository that Lead and workers read and the operations web lists. Approved and built on 2026-12-09 (`docs/specs/2026-12-09-knowledge-repository-design.md`); a step continued in a terminal and the line in the Squad view were approved and built on 2026-12-11. Four follow-ups, approved 2026-12-11 and built the same day: a resumed worker session gets the repository, **Skip step** and **Finish run** compare it, a headless worker that edits does not get a repository git cannot check first, and `xdev_knowledge_update`.
 
 ## Phase U: One place to look (approved 2026-12-09, after T)
+
+Built in part: U1 (Overview lists what needs the person; there is no badge) and U4 (**xDev AI: Check Setup**, 0.40.0, with S3; there is no walkthrough). Not built: U2, U3, U5 and U6.
 
 - U1: Overview is the home, ordered by attention, with a badge on the Squad view.
 - U2: comments on diff lines, sent to Implement as one batch.
@@ -64,7 +68,7 @@ Each machine holds the working copy; the operations server (`server/`) keeps the
 - U5: English on every surface, the operations web included.
 - U6: a worker that changes a screen adds a screenshot to its step.
 
-## Phase V: Proof (approved 2026-12-10, before S5)
+## Phase V: Proof (approved 2026-12-10, built in 0.40.0)
 
 What a team shows to the person who decides about it: what the work cost and what it saved, who approved what, and the result running. Each line gets its own spec.
 
@@ -75,6 +79,21 @@ What a team shows to the person who decides about it: what the work cost and wha
 - V5: the operations web as an app on a phone: it installs to the home screen, tells its user by a push notification when something waits for them, and opens at that item, where the user approves it (V4). No app for a store. Approved 2026-12-10, for 2026-12-17.
 
 A request that is not on this page gets a line here, approved by the reviewer, before its spec.
+
+## Built or specified outside the phases (recorded 2026-12-22)
+
+These had no line here before their specs. The state is read from `CHANGELOG.md` and git.
+
+| Work | Spec | State |
+| --- | --- | --- |
+| xDev AI without VS Code: a daemon and a web page | `docs/specs/2026-12-12-standalone-web-design.md` | Phases 0a and 1 built (preview, 0.41.0 and 0.42.0). The plan of phase 2, Squad and MCP, waits for the reviewer (`docs/specs/2026-12-18-standalone-phase-2-plan.md`) |
+| Desktop app | `docs/specs/2026-12-15-desktop-app-design.md` | Built for Windows x64 and macOS arm64 (preview, 0.42.0) |
+| Desktop app: Linux installers, a Browse button | `docs/specs/2026-12-18-desktop-linux-design.md`, `docs/specs/2026-12-18-desktop-browse-folder-design.md` | Approved 2026-12-18, not built |
+| Fewer tokens in Squad | `docs/specs/2026-12-12-squad-token-savings-design.md` | Built (0.41.0), saving not measured |
+| Quality per dollar in Squad | `docs/specs/2026-12-13-squad-ai-efficiency-design.md` | Built (0.41.0 and 0.42.0) except C2, gain not measured |
+| Approve several things at once | `docs/specs/2026-12-15-approve-all-design.md` | Built (0.42.0 and 0.43.0) |
+| Memory in the project folder | `docs/specs/2026-12-15-project-memory-folder-design.md` | Squad notes built (0.42.0); Claude Code's auto-memory not built |
+| Approver `ai-batch`, one commit message for a run | `docs/specs/2026-12-16-squad-run-batch-design.md` | Waits for the reviewer |
 
 ## Phase 3: CI and merge gates
 

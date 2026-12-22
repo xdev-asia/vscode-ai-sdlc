@@ -1,6 +1,6 @@
 # Sign-in with the company's identity provider design (T5)
 
-Status: approved by the reviewer on 2026-12-11, after a security review the same day, with the decisions below. Code is written after the reviewer approves its plan.
+Status: approved by the reviewer on 2026-12-11, after a security review the same day, with the decisions below. Built: the first modules in 0.43.1, not turned on, and the rest in 0.44.0.
 
 Roadmap line T5: "Sign-in with the company's identity provider (OIDC), and a record of who read a document." It is built first in Phase T (decision 10 of `docs/specs/2026-12-09-platform-gaps-design.md`).
 

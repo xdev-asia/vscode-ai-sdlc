@@ -1,6 +1,6 @@
 # xDev AI as a desktop app: a window over the standalone daemon
 
-Status: **approved by the reviewer on 2026-12-15**, with the recommendation of every open question (see Open questions). The facts of §10 that a runner can measure were checked on 2026-12-15 (results in §10); the code plan follows.
+Status: **approved by the reviewer on 2026-12-15**, with the recommendation of every open question (see Open questions). The facts of §10 that a runner can measure were checked on 2026-12-15 (results in §10). Built as a preview for Windows x64 and macOS arm64 in 0.42.0 and 0.42.1; the update check is on `main`, not released.
 
 Request (reviewer, 2026-12-15): "@xdev-asia/ai-web đóng gói này thành app desktop luôn". The package is the standalone daemon, the pty host, and the React page of `docs/specs/2026-12-12-standalone-web-design.md` (part 3.11; built in step F of its phase 1).
 
