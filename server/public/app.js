@@ -607,7 +607,7 @@ const ACCESS_PERIODS = [7, 30, 90, 365];
 const ACCESS_WHAT = {
   document: ['Đọc tài liệu giai đoạn'], artifact: ['Đọc tài liệu dùng chung'], log: ['Đọc log của run'], library: ['Đọc thư viện'], draft: ['Đọc bản nháp'], export: ['Xuất CSV'],
   signin: ['Đăng nhập'], signout: ['Đăng xuất'], recheck: ['Đăng nhập lại để duyệt'], password: ['Mật khẩu'], breakglass: ['Break-glass'], setup: ['Tạo Admin đầu tiên'],
-  account: ['Tài khoản'], waiting: ['Chờ Admin'], link: ['Liên kết danh tính'], lock: ['Khoá danh tính'], machine: ['Máy'], workspace: ['Workspace'], project: ['Dự án'], dropped: ['Bản ghi bị bỏ vì quá hạn mức']
+  account: ['Tài khoản'], waiting: ['Chờ Admin'], link: ['Liên kết danh tính'], lock: ['Khoá danh tính'], machine: ['Máy'], workspace: ['Workspace'], project: ['Dự án'], versions: ['Xoá các bản cũ'], dropped: ['Bản ghi bị bỏ vì quá hạn mức']
 };
 const accessQuery = () => {
   const params = new URLSearchParams({ w: SPACE, days: String(ACC.days) });
@@ -949,7 +949,7 @@ async function openVersions(shelf, kind, key, sub) {
       el('summary', {}, el('span', { class: 't', text: `Bản ${version.version}` }), el('span', { class: 'sub', text: ` ${version.by} · ${ago(mins(version.updated))}${version.pinned ? ' · ghim' : ''}${version.description ? ` · ${version.description}` : ''}` })),
       el('pre', { class: 'doc', tabindex: 0, text: version.content ?? version.instructions ?? version.text }))),
     count && LIB?.canShare ? el('button', { class: 'btn danger', type: 'button', id: 'versions-forget', text: 'Xoá các bản cũ', onclick: async () => {
-      if (!confirm(`Xoá ${count} bản cũ của “${found.name.slice(0, 60)}”? Không khôi phục được. Bản đang dùng không đổi.`)) return;
+      if (!confirm(`Xoá ${count} bản cũ của “${found.name.slice(0, 60)}”? Không khôi phục được. Bản đang dùng không đổi, và một bản sao đang có trong thư viện, như “(kept copy)”, cũng vậy.`)) return;
       try { await api('/api/library/versions/forget', { shelf, kind, key }); closeDrawer(); await loadLibrary(true); } catch (error) { alert(error.message); }
     } }) : null);
 }

@@ -73,9 +73,11 @@ node server/ops-server.cjs restore /backups/xdev-ops-2026-12-23.tar.gz --data /v
 - **`backup`** writes one file with everything in the data folder. The server may run meanwhile. It never writes over a file, so give each backup its own name. When and where it runs is up to you, for example a daily `cron` job and a copy on another computer.
 - **Keep the file as safe as the server.** It holds all of the team's data, the hashes of passwords and machine tokens, and the key that signs pushes. It is made with mode `0600`.
 - **`restore`** checks the whole file first and then fills a data folder that has no records. A file that is cut, changed, or not a backup changes nothing, and a folder that is in use is refused. Stop the old server, restore into a new folder, and start the server with `--data` on that folder. People sign in again; machines go on with their tokens.
-- What the team changed after the backup comes back from the machines: the library is filled from them, and each run they still have is sent again. An item that was deleted after the backup comes back too.
+- What the team changed after the backup comes back from the machines: the library is filled from them, and each run they still have is sent again. An item that was deleted after the backup comes back too. The restored library carries a mark, so a machine that was away for days also sees that the server went back, and deletes nothing. A folder that you copy back by hand has no such mark: use the command.
+- A backup and a restore take files of at most 1 GiB, and 64 GiB in all. A backup that would hold more is not made, and the message names the file.
 - A backup of a running server can be a second behind for the records.
 - On Kubernetes, run it in the pod and copy the file out: `kubectl -n xdev-ops exec deploy/xdev-ops -- node /app/ops-server.cjs backup /data/backup-2026-12-23.tar.gz --data /data`, then `kubectl cp`. Remove the file from the volume afterwards; a backup does not hold the backups beside it.
+- To restore on Kubernetes, use a new folder on the same volume, because the folder of a server that has started is refused: `kubectl cp` the file to `/data/backup.tar.gz` in the pod, run `node /app/ops-server.cjs restore /data/backup.tar.gz --data /data/restored` in it, change `--data /data` in `server/deploy/k8s.yaml` to `--data /data/restored`, and apply. The pod starts again with the restored data.
 
 ### Sign in with the company's provider
 
@@ -112,8 +114,8 @@ A session opened at the provider carries the time of that sign-in. A merge, a pu
 The server records who read what, and every security event, with or without company sign-in. **Truy cập** (next to **Audit**) lists it with the filters period, kind (**Tất cả**, **Đọc**, **Bảo mật**), person, **Việc** (what was read or changed), and project; **Tải thêm** loads older entries. Entries show text only.
 
 - **Reads:** a stage document, an artifact, a run's log, the skills of the library, a stage draft, a value export, and what a machine fetches from the library. A repeat read of one object within an hour is one entry with a `count`. The record says who received the content, not who read it on screen. `/api/state` is not recorded.
-- **Security entries:** sign-ins (also failed ones, merged per address per minute), sign-outs, re-checks, password changes, setup, accounts, the waiting list, links, locks, machines, workspaces, projects, and break-glass.
-- **Who sees it**, in the open workspace: an Admin sees every read of the workspace and the security entries of people who were in it; a Lead the reads of their projects and the same security entries; a Member their own reads; a Viewer nothing. An owner sees every workspace and the entries that have none (waiting people, failed sign-ins and their reasons).
+- **Security entries:** sign-ins (also failed ones, merged per address per minute), sign-outs, re-checks, password changes, setup, accounts, the waiting list, links, locks, machines, workspaces, projects, erased versions of the library, and break-glass.
+- **Who sees it**, in the open workspace: an Admin sees every read of the workspace and the security entries of people who were in it; a Lead the reads of their projects and the same security entries, those about erased versions for their projects only; a Member their own reads; a Viewer nothing. An owner sees every workspace and the entries that have none (waiting people, failed sign-ins and their reasons).
 - Entries made without a session are capped at 2 MB a day, and reads at 50 MB a day; above a cap one `dropped` entry with the count is written. Changes of accounts by a signed-in person are never dropped.
 - **It is not signed:** someone who takes over the server can change the files. Read `GET /api/access` and **Truy cập** with that in mind.
 
@@ -255,8 +257,9 @@ With `xdevAi.observe.library`, a machine syncs about once a minute and when you 
 - What changed on the machine goes up; what teammates changed comes down. A skill, note or artifact that someone deleted is deleted for everyone.
 - When you and a teammate changed the same skill, yours stays and theirs is added as a disabled “(sync copy)”.
 - When you and a teammate changed the same note or artifact, the text of the machine that syncs later keeps its place, and the other one is kept as a copy that every machine gets: a second note, or an artifact named “(kept copy)”. The sync says so. A pin alone makes no copy. A machine with an older version of xDev AI does not say which text it knew: its text wins, and the other one is among the earlier versions only.
-- **Earlier versions.** **Thư viện** keeps the newest 20 texts of each skill, note and artifact, at most 2,000,000 characters of each item, with who saved them; **Bản cũ** shows them. Those of a deleted item stay 90 days, in the list of deleted items. Members, Leads and Admins who see the project read them, and it is in the record. To put one back, save its text again on a machine.
-- **A secret that was saved by mistake** stays in the earlier versions after you change or delete the item. An Admin or a Lead removes them with **Xoá các bản cũ**.
+- **Earlier versions.** **Thư viện** keeps the newest 20 texts of each skill, note and artifact, at most 2,000,000 characters of each item, with who saved them; **Bản cũ** shows them. Those of a deleted item stay 90 days, in the list of deleted items, which holds the newest 1,000 of a project. Members, Leads and Admins who see the project read them, and it is in the record. To put one back, save its text again on a machine.
+- **A secret that was saved by mistake** stays in the earlier versions after you change or delete the item. An Admin or a Lead removes them with **Xoá các bản cũ**, and the record says who did. What is in the library now stays: look for a “(kept copy)” with the same secret, delete it on a machine, and remove its earlier versions too. Backups made before still hold it.
+- An item that a teammate changes while your deletion of it is on its way stays, and comes back to your machine.
 - A server whose library is empty or was restored from an older copy is filled again from the machines. Nothing is deleted on them.
 
 ### What the workspace shares
@@ -306,7 +309,7 @@ Everything is in the data folder. **Back up and restore** above says how to keep
 | Step logs | 3 months, 4,000 lines per run |
 | Stage documents | Until the folder is cleared |
 | Library | Until a member deletes the item on a machine, or an Admin or a Lead takes a shared item back |
-| Earlier versions of the library (`library/<project>/history/`) | The newest 20 of an item, at most 2,000,000 characters; 90 days after the item was deleted |
+| Earlier versions of the library (`library/<project>/history/`) | The newest 20 of an item, at most 2,000,000 characters; 90 days after the item was deleted, for the newest 1,000 deleted items of a project |
 | Users, machines, and workspaces (`users.json`) | Passwords as scrypt hashes, tokens as SHA-256 hashes. With company sign-in: each account's email and provider identity (`iss`, `sub`), the identity lock list, and the names of deleted accounts. No provider token is kept |
 | The record of reads and the security log (`access/`, one `YYYY-MM.jsonl` file per month) | 12 months (365 days); the daily prune deletes older months. Removing a project or a machine leaves its entries |
 

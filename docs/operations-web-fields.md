@@ -224,6 +224,7 @@ What changed here since the last sync, with the library on. Spec digests stay on
 | `skills.upsert[].description` | Its description |
 | `skills.upsert[].instructions` | Its whole text |
 | `skills.remove[]` | The name of a skill that was removed here |
+| `skills.removeVersions[]` | The version of that skill the site had when the sync began, so that a newer one stays |
 | `memory.upsert[].id` | The id of a memory note |
 | `memory.upsert[].text` | Its whole text |
 | `memory.upsert[].source` | Who wrote it: a role, or a person |
@@ -235,12 +236,14 @@ What changed here since the last sync, with the library on. Spec digests stay on
 | `memory.upsert[].tags[]` | Its tags. The site does not keep it yet |
 | `memory.upsert[].base` | A hash of the text both sides last agreed on, so that the server sees a change on both sides |
 | `memory.remove[]` | The id of a note that was removed here |
+| `memory.removeVersions[]` | The version of that note the site had when the sync began, so that a newer one stays |
 | `artifacts.upsert[].name` | The name of an artifact |
 | `artifacts.upsert[].kind` | Its kind |
 | `artifacts.upsert[].description` | Its description |
 | `artifacts.upsert[].content` | Its whole text |
 | `artifacts.upsert[].base` | A hash of the text both sides last agreed on |
 | `artifacts.remove[]` | The name of an artifact that was removed here |
+| `artifacts.removeVersions[]` | The version of that artifact the site had when the sync began, so that a newer one stays |
 
 ## `POST /api/machine/knowledge`
 

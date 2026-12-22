@@ -391,7 +391,9 @@ class Store {
     lines.push(...added);
     if (lines.length > limits.logFile) {
       lines.splice(0, lines.length - limits.logFile / 2);
-      writeFileSync(file, `${lines.map(item => JSON.stringify(item)).join('\n')}\n`, { mode: 0o600 });
+      // Beside it first: a crash, or a backup that reads meanwhile, finds the lines of before or these.
+      writeFileSync(`${file}.tmp`, `${lines.map(item => JSON.stringify(item)).join('\n')}\n`, { mode: 0o600 });
+      renameSync(`${file}.tmp`, file);
     } else appendFileSync(file, `${added.map(item => JSON.stringify(item)).join('\n')}\n`, { mode: 0o600 });
     return fresh.length;
   }

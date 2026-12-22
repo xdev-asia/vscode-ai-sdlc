@@ -16,7 +16,7 @@ import {
 import { allOffer, approvalKinds, defaultApprovalKinds, observeOffers, offerSubject, redactSecrets, type ApprovalKind, type ObserveAllOffer, type ObserveDecided, type ObserveOffer } from './observe';
 import { hideFolders, mapTexts } from './observe-folders';
 import {
-  artifactHash, emptyLibraryBase, libraryBase, libraryMark, noteHash, planCounts, planLibrarySync, type LibraryArtifact, type LibraryBase, type LibraryIndex, type LibraryLocal, type LibrarySkill
+  artifactHash, emptyLibraryBase, libraryBase, libraryItem, libraryMark, noteHash, planCounts, planLibrarySync, type LibraryArtifact, type LibraryBase, type LibraryIndex, type LibraryLocal, type LibrarySkill
 } from './observe-library';
 import { turnRenewMs, type ObserveTurn } from './observe-turn';
 import type { Overview } from './overview';
@@ -203,8 +203,12 @@ const serverError = (answer: { status: number; data: Record<string, unknown> }) 
 function libraryIndex(data: Record<string, unknown>): LibraryIndex {
   const list = (value: unknown) => Array.isArray(value) ? value.filter(item => item && typeof item === 'object') as Record<string, unknown>[] : [];
   const single = (value: unknown, max: number): value is string => typeof value === 'string' && value.length > 0 && value.length <= max && !/[\r\n]/.test(value);
+  const stamps = (kind: 'skill' | 'note' | 'artifact', part: unknown) => list(part).map(item => [libraryItem(kind, String(kind === 'note' ? item.id : item.name)),
+    { version: typeof item.version === 'number' ? item.version : 1, updated: typeof item.updated === 'number' ? item.updated : 0 }] as const);
   return {
     rev: typeof data.rev === 'number' ? data.rev : 0,
+    ...(typeof data.restored === 'number' ? { restored: data.restored } : {}),
+    stamps: new Map([...stamps('skill', data.skills), ...stamps('note', data.memory), ...stamps('artifact', data.artifacts)]),
     skills: list(data.skills).flatMap((item): LibrarySkill[] => single(item.name, skillNameLimit) && typeof item.instructions === 'string' && item.instructions.trim()
       && item.instructions.length <= skillInstructionsLimit && typeof (item.description ?? '') === 'string' && String(item.description ?? '').length <= skillDescriptionLimit
       ? [{ name: item.name, description: String(item.description ?? ''), instructions: item.instructions }] : []),
@@ -564,9 +568,10 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     // With a memory folder, what `git pull` changed since the last sync.
     await squad.memory.reload();
     const local = await localLibrary();
-    const saved = workspaceState.get<{ server: string; rev: number; base: LibraryBase }>(libraryKey);
-    // A server that lost its library must not look like teammates who deleted everything: then nothing is removed here.
-    const older = saved?.server === link.base && remote.rev < saved.rev;
+    const saved = workspaceState.get<{ server: string; rev: number; restored?: number; base: LibraryBase }>(libraryKey);
+    // A server that lost its library, or came back from a backup, must not look like teammates who deleted everything: then nothing is
+    // removed here. The number of changes alone does not tell: the others may have made more since the backup than this machine knew.
+    const older = saved?.server === link.base && (remote.rev < saved.rev || (remote.restored ?? 0) !== (saved.restored ?? 0));
     const lost = !saved || saved.server !== link.base || older || remote.skills.length + remote.memory.length + remote.artifacts.length === 0;
     const before = lost ? emptyLibraryBase() : saved.base;
     const plan = planLibrarySync(local, remote, before);
@@ -606,6 +611,8 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     const seen = new Map(local.artifacts.map(item => [item.name.toLowerCase(), item.hash]));
     const sameArtifact = async (name: string) => await hashHere(name) === seen.get(name.toLowerCase());
     for (const item of plan.artifacts.pull) {
+      // Half a character, in a name that a site of before cut: no address can hold it, and the other items go on.
+      if (/\p{Surrogate}/u.test(item.name)) continue;
       const got = await request(link, `/api/machine/artifact?project=${where.id}&name=${encodeURIComponent(item.name)}`);
       const content = (got.data.artifact as { content?: unknown } | undefined)?.content;
       if (got.status !== 200 || typeof content !== 'string' || !await sameArtifact(item.name)) continue;
@@ -618,8 +625,15 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     for (const name of plan.artifacts.removeLocal) if (await sameArtifact(name)) await squad.artifacts?.remove(name).catch(() => undefined);
 
     // The server compares what it holds with what both sides last agreed on, so a teammate's change that this one replaces is kept as
-    // a copy, also one that landed after the read above. A server that went back holds texts nobody changed: then nothing is said.
-    const base = (kind: 'memory' | 'artifacts', key: string) => older ? {} : { base: before[kind][key] ?? '' };
+    // a copy, also one that landed after the read above. A server that went back holds texts nobody changed, which are replaced without
+    // a copy, except those that a teammate wrote since it was restored.
+    const theirs = new Map([...remote.memory.map(note => [libraryItem('note', note.id), noteHash(note)] as const), ...remote.artifacts.map(item => [libraryItem('artifact', item.name), item.hash] as const)]);
+    const base = (kind: 'note' | 'artifact', key: string) => {
+      const item = libraryItem(kind, key), since = remote.restored !== undefined && (remote.stamps?.get(item)?.updated ?? 0) >= remote.restored;
+      return { base: (!older ? before[kind === 'note' ? 'memory' : 'artifacts'][key] : since ? undefined : theirs.get(item)) ?? '' };
+    };
+    /** What is removed there, with the version this machine saw: one that a teammate changes meanwhile stays, and comes down with the next sync. */
+    const removal = (kind: 'skill' | 'note' | 'artifact', keys: readonly string[]) => ({ remove: keys, ...(keys.length ? { removeVersions: keys.map(key => remote.stamps?.get(libraryItem(kind, key))?.version ?? 1) } : {}) });
     // Artifacts go in batches by size; skills and notes go with the first.
     const batches: { name: string; kind: string; description: string; content: string; base?: string }[][] = [[]];
     let size = 0;
@@ -632,30 +646,31 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
       }
       const key = artifact.name.toLowerCase(), description = artifact.description ?? '';
       had.add(libraryMark('artifact', key, artifactHash(artifact.kind, description, artifact.content)));
-      batches.at(-1)!.push({ name: artifact.name, kind: artifact.kind, description, content: artifact.content, ...base('artifacts', key) });
+      batches.at(-1)!.push({ name: artifact.name, kind: artifact.kind, description, content: artifact.content, ...base('artifact', key) });
       size += artifact.content.length;
     }
     let index = remote;
     const skipped: string[] = [], kept: { copy?: unknown }[] = [];
     const first = {
-      skills: { upsert: plan.skills.upsert, remove: plan.skills.remove },
-      memory: { upsert: plan.memory.upsert.map(note => ({ ...note, ...base('memory', note.id) })), remove: plan.memory.remove }
+      skills: { upsert: plan.skills.upsert, ...removal('skill', plan.skills.remove) },
+      memory: { upsert: plan.memory.upsert.map(note => ({ ...note, ...base('note', note.id) })), ...removal('note', plan.memory.remove) }
     };
     const sending = counts.sent || plan.skills.remove.length || plan.memory.remove.length || plan.artifacts.remove.length;
     counts.sent = plan.skills.upsert.length + plan.memory.upsert.length + batches.flat().length;
     for (const [at, batch] of (sending ? batches : []).entries()) {
       const answer = await request(link, '/api/machine/library', {
-        v: 1, project: where, ...(at === 0 ? first : {}), artifacts: { upsert: batch, remove: at === 0 ? plan.artifacts.remove : [] }
+        v: 1, project: where, ...(at === 0 ? first : {}), artifacts: { upsert: batch, ...removal('artifact', at === 0 ? plan.artifacts.remove : []) }
       });
       if (answer.status !== 200) throw serverError(answer);
       index = libraryIndex(answer.data);
       if (Array.isArray(answer.data.skipped)) skipped.push(...answer.data.skipped.filter((item): item is string => typeof item === 'string').map(item => item.slice(0, 100)));
+      if (Array.isArray(answer.data.stayed)) counts.removed = Math.max(0, counts.removed - answer.data.stayed.length);
       if (Array.isArray(answer.data.kept)) kept.push(...answer.data.kept.filter(item => item && typeof item === 'object') as { copy?: unknown }[]);
     }
 
     // A server that went back while this machine sent says nothing about what teammates removed.
-    const agreed = index.rev < remote.rev ? libraryBase(await localLibrary(), index) : libraryBase(await localLibrary(), index, before, had);
-    await workspaceState.update(libraryKey, { server: link.base, rev: index.rev, base: agreed });
+    const agreed = index.rev < remote.rev || index.restored !== remote.restored ? libraryBase(await localLibrary(), index) : libraryBase(await localLibrary(), index, before, had);
+    await workspaceState.update(libraryKey, { server: link.base, rev: index.rev, ...(index.restored ? { restored: index.restored } : {}), base: agreed });
     const changedHere = plan.skills.changed || counts.received || plan.memory.removeLocal.length || plan.artifacts.removeLocal.length;
     if (plan.skills.changed) await squad.delivery?.skillsChanged?.();
     else if (changedHere) await squad.delivery?.refresh?.();

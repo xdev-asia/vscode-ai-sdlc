@@ -69,7 +69,11 @@ function sees(may, e) {
   const read = e.kind === 'read' && e.w === w;
   switch (may.role) {
     case 'Admin': return read || security;
-    case 'Lead': return (read && typeof e.p === 'string' && Array.isArray(may.projects) && may.projects.includes(e.p)) || security;
+    case 'Lead': {
+      const project = typeof e.p === 'string' && Array.isArray(may.projects) && may.projects.includes(e.p);
+      // Which item's versions were erased is said to those who see its project.
+      return (read && project) || (security && (project || e.what !== 'versions' || e.p === undefined));
+    }
     case 'Member': return read && typeof may.user === 'string' && e.user === may.user;
     // A Viewer sees nothing. The module answers an empty page; the route refuses with 403 before it asks.
     default: return false;

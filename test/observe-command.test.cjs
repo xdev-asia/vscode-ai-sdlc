@@ -6,10 +6,12 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { setTimeout: wait } = require('node:timers/promises');
 const { test } = require('node:test');
+const { createBackup, restoreBackup } = require('../server/backup.cjs');
 const { createOps } = require('../server/ops-server.cjs');
 const squadApproveAll = require('../dist/squad-approve-all.js');
 const { ApproveSnapshots, offerSourceOf, refOf } = squadApproveAll;
 const { defaultSkills } = require('../dist/default-skills.js');
+const { artifactHash, noteHash } = require('../dist/observe-library.js');
 const { SquadArtifacts } = require('../dist/squad-artifacts.js');
 const { SquadCustomizations } = require('../dist/squad-customizations.js');
 const { SquadMemory } = require('../dist/squad-memory.js');
@@ -64,7 +66,8 @@ function memento() {
 
 async function site(t) {
   const root = mkdtempSync(join(tmpdir(), 'xdev-observe-'));
-  const ops = createOps({ dataDir: join(root, 'server'), scryptN: 1024, log: () => {} });
+  const open = name => createOps({ dataDir: join(root, name), scryptN: 1024, log: () => {} });
+  let ops = open('server');
   // A test may answer a request in place of the server: `intercept` returns true when it did.
   let intercept;
   const server = http.createServer((request, response) => intercept?.(request, response) || ops.handle(request, response));
@@ -163,7 +166,15 @@ async function site(t) {
     await call('/api/login', { username, password });
     return call;
   };
-  return { base, page, machine, ops, person, answerWith: handler => { intercept = handler; } };
+  /** The commands `backup` and `restore`, with the server stopped and started again between them. */
+  const file = join(root, 'team.tar.gz');
+  const backup = () => createBackup(join(root, 'server'), file);
+  const restore = async () => {
+    ops.close();
+    await restoreBackup(file, join(root, 'restored'));
+    ops = open('restored');
+  };
+  return { base, page, machine, get ops() { return ops; }, handle: (...asked) => ops.handle(...asked), backup, restore, person, answerWith: handler => { intercept = handler; } };
 }
 
 const run = (id, title, extra = {}) => ({
@@ -432,7 +443,7 @@ async function shared(t) {
     world.answerWith((request, response) => {
       if (done || !matches(request)) return false;
       done = true;
-      void Promise.resolve(task()).then(() => world.ops.handle(request, response));
+      void Promise.resolve(task()).then(() => world.handle(request, response));
       return true;
     });
     return () => done;
@@ -526,6 +537,84 @@ test('a machine that joins with a document of the same name keeps the teammatesâ
   }
 });
 
+test('a site that was restored is filled again from a machine that was away, however much the others changed since', { timeout: 60_000 }, async t => {
+  const { a, b, sync, write, noted, documents, notes, backup, restore } = await shared(t);
+  await backup();
+  // After the backup Khoa writes, and removes nothing.
+  await write(b, '# Design v2 of Khoa');
+  await noted(b, 'Use pnpm 9.');
+  await b.squad.artifacts.save({ name: 'Plan of Khoa', kind: 'markdown', description: '', content: '# Plan' }, 'Khoa');
+  await sync(b);
+  await restore();
+  // Linh, who never saw that, goes on until the site has counted further than Khoa knows it.
+  for (const text of ['One', 'Two', 'Three']) {
+    await a.squad.memory.add([`${text} of Linh.`], 'You');
+    await sync(a);
+  }
+  const back = await sync(b);
+  assert.equal(back.removed, 0);
+  await sync(a);
+  const all = { Design: '# Design v2 of Khoa', 'Plan of Khoa': '# Plan' }, said = ['One of Linh.', 'Three of Linh.', 'Two of Linh.', 'Use pnpm 9.'];
+  for (const one of [b, a]) assert.deepEqual([await documents(one), notes(one)], [all, said], one.name);
+  // From here on it is a site like any other: what someone removes is removed.
+  await a.squad.artifacts.remove('Plan of Khoa');
+  await sync(a);
+  await sync(b);
+  assert.deepEqual(await documents(b), { Design: '# Design v2 of Khoa' });
+  for (const one of [a, b]) assert.equal((await sync(one)).summary, 'In step with the operations web', one.name);
+});
+
+test('after a restore, a text that a teammate wrote since is kept beside the one of the machine that was away', { timeout: 60_000 }, async t => {
+  const { a, b, sync, write, noted, documents, notes, backup, restore } = await shared(t);
+  await backup();
+  await write(b, '# Design v2 of Khoa');
+  await noted(b, 'Use pnpm 9.');
+  await sync(b);
+  await restore();
+  await write(a, '# Design v2 of Linh');
+  await noted(a, 'Use pnpm 10.');
+  await sync(a);
+  assert.equal((await sync(b)).kept, 2);
+  await sync(a);
+  for (const one of [a, b]) {
+    assert.deepEqual([await documents(one), notes(one)], [{ Design: '# Design v2 of Khoa', 'Design (kept copy)': '# Design v2 of Linh' }, ['Use pnpm 10.', 'Use pnpm 9.']], one.name);
+  }
+});
+
+test('an item that a teammate changes while its removal is on the way stays, and comes back here', { timeout: 60_000 }, async t => {
+  const { a, b, sync, write, noted, documents, notes, before } = await shared(t);
+  const rules = { name: 'API rules', description: '', enabled: true }, skill = one => one.squad.customizations.read().skills.find(item => item.name === rules.name);
+  await a.squad.customizations.saveSkill({ ...rules, instructions: 'One' });
+  await sync(a);
+  await sync(b);
+  await a.squad.customizations.removeSkill(skill(a).id);
+  await a.squad.artifacts.remove('Design');
+  await a.squad.memory.remove(a.squad.memory.read()[0].id);
+  const landed = before(sends, async () => {
+    await write(b, '# A day of work of Khoa');
+    await noted(b, 'Use pnpm 9.');
+    await b.squad.customizations.saveSkill({ ...skill(b), instructions: 'Two of Khoa' });
+    await sync(b);
+    current = a;
+  });
+  assert.equal((await sync(a)).removed, 0, 'nothing was removed');
+  assert.ok(landed());
+  await sync(a);
+  await sync(b);
+  for (const one of [a, b]) assert.deepEqual([await documents(one), notes(one)], [{ Design: '# A day of work of Khoa' }, ['Use pnpm 9.']], one.name);
+  for (const one of [a, b]) assert.equal(skill(one)?.instructions, 'Two of Khoa', one.name);
+});
+
+test('one name of the site that no address can hold does not end every sync', { timeout: 60_000 }, async t => {
+  const { a, b, sync, write, documents, ops } = await shared(t);
+  const [shelf] = ops.library.projects.values();
+  shelf.artifacts.set('half \ud83d', { ...shelf.artifacts.get('design'), name: 'Half \ud83d' });
+  await write(a, '# Design v2');
+  await sync(a);
+  await sync(b);
+  assert.deepEqual(await documents(b), { Design: '# Design v2' });
+});
+
 test('a change made here while the sync asks is not written over', { timeout: 60_000 }, async t => {
   const { a, b, sync, write, noted, documents, notes, before } = await shared(t);
   await write(a, '# Design by Linh');
@@ -576,7 +665,8 @@ test('a site restored from an older copy is filled from the machines without a c
     return false;
   });
   await sync(a);
-  assert.ok(sent.artifacts.upsert.length === 1 && !('base' in sent.artifacts.upsert[0]) && !('base' in sent.memory.upsert[0]), 'nothing is said to be agreed on');
+  assert.deepEqual([sent.artifacts.upsert.map(({ base }) => base), sent.memory.upsert.map(({ base }) => base)], [[artifactHash('markdown', '', '# Design v1')], [noteHash({ text: library.memory[0].text, pinned: false })]],
+    'the old texts are replaced knowingly: nobody changed them');
   await sync(b);
   for (const one of [a, b]) assert.deepEqual([await documents(one), notes(one)], [{ Design: '# Design v2' }, ['Use pnpm 9.']], one.name);
 });

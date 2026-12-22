@@ -70,6 +70,18 @@ Source of truth: `docs/specs/2026-12-22-standalone-server-design.md` (**the spec
 | 30 | A new field that no test sets | A test reads the types of what is sent and wants each of their fields on the list | To trust the example project of the test: it missed eight fields |
 | 31 | `xdev_audit_log` of a project | Reads the whole log of the computer, as before; only what is sent is filtered (choice 18) | To filter it too: it is this person's own log |
 
+### Settled after the review
+
+| # | Choice | Taken | Turned down |
+| --- | --- | --- | --- |
+| 32 | How a machine sees that the server was restored (adds to 5) | `restore` writes `restored`, the time, into `library.json`, and the server sends it. A machine that knows another one takes nothing that is missing there for deleted. A text that a teammate wrote since the restore is kept as a copy | The number of changes alone, as before: once the others had made more changes than the machine knew, its newer texts were replaced by the old ones |
+| 33 | An item that is changed while its removal is on the way | A removal names the version the machine saw (`removeVersions`). A newer one stays and comes back to that machine | To remove it: the change would be among the earlier versions only, and nobody would be told |
+| 34 | How many deleted items are listed (changes 6) | The newest 1,000 of a project | 200: clearing a memory of 200 notes took the versions of everything deleted before |
+| 35 | A note in the record of reads | Its id. The record is kept for a year, and a note has no name but its text | Its first 80 characters, which can be the secret that was erased |
+| 36 | Who erased versions | A security entry `versions` with the project, the kind and the name; a Lead sees those of their projects | No trace |
+| 37 | The size of a backup | At most 1 GiB a file and 64 GiB in all, checked when it is made too | To find out at the restore |
+| 38 | A restore that fails halfway | What was put in place is taken away again; when the computer went off, the next try says so | To leave it: the folder would be refused with a message about other data |
+
 ## The parts
 
 ### The server keeps versions (T2)
@@ -77,7 +89,7 @@ Source of truth: `docs/specs/2026-12-22-standalone-server-design.md` (**the spec
 `server/library.cjs`:
 
 - Every item has `version`, also skills and notes. Before a text is replaced or removed, the item is added to its history file: `{ kind, key, name, versions: [{ version, by, updated, … }] }`, written beside and renamed. The same text saved again adds nothing.
-- `shelf.removed`: `{ kind, key, name, by, at }`, the newest 200. An item that comes back leaves the list and goes on counting its versions.
+- `shelf.removed`: `{ kind, key, name, by, at }`, the newest 1,000. An item that comes back leaves the list and goes on counting its versions.
 - `versions(project, kind, key)`, `forgetVersions(project, kind, key)`, `prune()` (called with the daily prune of the store).
 - `apply` answers `kept: [{ kind, key, copy }]`: what was changed on both sides, and the key of its copy. With a full library there is no copy, `copy` is missing, and the text is in the earlier versions.
 
@@ -85,7 +97,7 @@ Source of truth: `docs/specs/2026-12-22-standalone-server-design.md` (**the spec
 
 ### The machine says what it knew
 
-`src/observe-library.ts`: the plan gives `base` for each note and artifact it sends (`undefined` when the server went back). `src/observe-link.ts` sends it, names what was kept twice in the summary, and syncs again at once when a copy was made. A note or an artifact that changed here while the sync was asking is not written over: the next sync sees both changes.
+`src/observe-library.ts`: `base` for each note and artifact that is sent (what the server holds when it went back, choice 32), and `removeVersions` for each that is removed. `src/observe-link.ts` sends them, names what was kept twice in the summary, and syncs again at once when a copy was made. A note or an artifact that changed here while the sync was asking is not written over: the next sync sees both changes.
 
 ### Backup and restore (T6)
 

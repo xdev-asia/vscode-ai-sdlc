@@ -21,6 +21,10 @@ export interface LibraryArtifact {
 /** What the server holds for a project. A document comes without its content. */
 export interface LibraryIndex {
   rev: number;
+  /** When the site's library came back from a backup; absent for one that never did, and from a site of before. */
+  restored?: number;
+  /** The version of each item and when it was saved, by `libraryItem`. */
+  stamps?: ReadonlyMap<string, { version: number; updated: number }>;
   skills: LibrarySkill[];
   memory: MemoryNote[];
   artifacts: LibraryArtifact[];
@@ -132,6 +136,9 @@ export function planLibrarySync(local: LibraryLocal, remote: LibraryIndex, base:
   }
   return { skills, memory, artifacts };
 }
+
+/** An item as the stamps of an index name it. The site keeps a skill and a document by their name in lower case. */
+export const libraryItem = (kind: 'skill' | 'note' | 'artifact', key: string) => `${kind} ${kind === 'note' ? key : key.toLowerCase()}`;
 
 /** One text of an item, as `libraryBase` is told that this machine had it. */
 export const libraryMark = (kind: 'skill' | 'note' | 'artifact', key: string, hash: string) => `${kind} ${key} ${hash}`;

@@ -20,8 +20,9 @@ const records = ['store.json', 'library.json', 'push.json', 'vapid.json', 'users
 const folders = ['docs', 'logs', 'library', 'access'];
 const listName = 'backup.json';
 const block = 512;
-/** The most one file of a backup may hold, and all of them: a small archive could unpack to fill the disk. */
-const limits = { file: 1024 ** 3, files: 1_000_000 };
+/** The most one file of a backup may hold, and all of them together: a small archive could unpack to fill the disk. A backup keeps to them too, so that each can be restored. */
+const limits = { file: 1024 ** 3, files: 1_000_000, total: 64 * 1024 ** 3 };
+const gib = bytes => `${bytes / 1024 ** 3} GiB`;
 const sha256 = data => createHash('sha256').update(data).digest('hex');
 const notBackup = why => new Error(`This is not a whole backup of the operations web: ${why}. Nothing was restored.`);
 
@@ -29,7 +30,7 @@ const notBackup = why => new Error(`This is not a whole backup of the operations
 function known(path) {
   if (records.includes(path)) return true;
   const parts = path.split('/');
-  return parts.length >= 2 && parts.length <= 6 && folders.includes(parts[0]) && parts.every(part => /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(part)) && !path.endsWith('.tmp') && Buffer.byteLength(path) <= 100;
+  return parts.length >= 2 && parts.length <= 6 && folders.includes(parts[0]) && parts.every(part => /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(part)) && !/\.(tmp|part)$/.test(path) && Buffer.byteLength(path) <= 100;
 }
 
 /** What is at a path itself; a link is not followed. */
@@ -107,9 +108,18 @@ async function createBackup(dataDir, file) {
   const written = pipeline(gzip, out);
   written.catch(() => undefined);
   const contents = [], taken = new Set(), warnings = [];
+  let total = 0;
+  /** The bytes of a file of the data folder. Its size is looked at first: a file that no restore takes is not read. */
+  const read = path => {
+    const found = lstatSync(join(dataDir, path), { throwIfNoEntry: false });
+    if (found?.isFile() && found.size > limits.file) throw new Error(`${join(dataDir, path)} is larger than ${gib(limits.file)}, which a restore does not take. No backup was made.`);
+    return readFile(join(dataDir, path));
+  };
   const add = async (path, bytes) => {
     if (taken.has(path)) return;
     taken.add(path);
+    total += bytes.length;
+    if (total > limits.total || taken.size > limits.files) throw new Error(`${dataDir} holds more than ${gib(limits.total)} or ${limits.files} files, which a restore does not take. No backup was made.`);
     contents.push({ path, size: bytes.length, sha256: sha256(bytes) });
     await write(path, bytes);
   };
@@ -121,12 +131,12 @@ async function createBackup(dataDir, file) {
   try {
     // One document at a time, so that a large server fits in the memory of a small one.
     for (const record of ['store.json', 'library.json']) {
-      const data = readFile(join(dataDir, record));
+      const data = read(record);
       if (!data) continue;
       const parsed = JSON.parse(data.toString('utf8'));
       let changed = false;
       for (const { list, entry, title, path, facts } of documentsOf(record, parsed)) {
-        const bytes = known(path) ? readFile(join(dataDir, path)) : undefined;
+        const bytes = known(path) ? read(path) : undefined;
         if (!bytes) {
           list.splice(list.indexOf(entry), 1);
           warnings.push(`${title} has no file and is not in the backup.`);
@@ -143,8 +153,8 @@ async function createBackup(dataDir, file) {
       await add(record, changed ? Buffer.from(JSON.stringify(parsed)) : data);
     }
     for (const path of [...records, ...folders.flatMap(folder => listed(dataDir, folder))]) {
-      if (taken.has(path) || !known(path) ) continue;
-      const bytes = readFile(join(dataDir, path));
+      if (taken.has(path) || !known(path)) continue;
+      const bytes = read(path);
       if (bytes) await add(path, bytes);
     }
     await write(listName, Buffer.from(JSON.stringify({ v: 1, made: new Date().toISOString(), files: contents })));
@@ -188,7 +198,8 @@ async function* entriesOf(stream) {
     plain.fill(' ', 148, 156);
     if (Number.parseInt(text(148, 8), 8) !== plain.reduce((sum, byte) => sum + byte, 0)) throw notBackup('it is damaged');
     const name = text(0, 100), size = Number.parseInt(text(124, 12), 8), type = text(156, 1);
-    if (type !== '0' || !Number.isSafeInteger(size) || size < 0 || size > limits.file) throw notBackup('it holds something that is no file');
+    if (size > limits.file) throw notBackup(`it holds a file larger than ${gib(limits.file)}`);
+    if (type !== '0' || !Number.isSafeInteger(size) || size < 0) throw notBackup('it holds something that is no file');
     const content = await take(size);
     if (content.length < size) throw notBackup('it ends too early');
     await take((block - size % block) % block);
@@ -199,6 +210,9 @@ async function* entriesOf(stream) {
 /** Fills the data folder `dataDir`, which must hold no records, from the backup `file`. */
 async function restoreBackup(file, dataDir) {
   if (kindOf(resolve(file)) === undefined) throw new Error(`There is no file ${file}.`);
+  if (existsSync(dataDir) && readdirSync(dataDir).some(name => name.startsWith('.restore-'))) {
+    throw new Error(`A restore into ${dataDir} was cut off, so what it holds is not whole. Restore into another folder, or empty this one first.`);
+  }
   for (const name of [...records, ...folders]) {
     const kind = kindOf(join(dataDir, name));
     if (kind === 'link') throw new Error(`${join(dataDir, name)} is a link. Restore into a folder of its own.`);
@@ -211,8 +225,10 @@ async function restoreBackup(file, dataDir) {
   // In the data folder itself, which can be a disk of its own: from here each file is moved, not copied.
   const draft = join(dataDir, `.restore-${randomBytes(4).toString('hex')}`);
   mkdirSync(draft, { mode: 0o700 });
+  const moved = [];
   try {
     const found = new Map();
+    let total = 0;
     let list;
     const stream = createGunzip();
     // A file that cannot be read, or is no gzip, ends the loop below with its error.
@@ -225,6 +241,8 @@ async function restoreBackup(file, dataDir) {
           continue;
         }
         if (!known(name) || found.has(name) || found.size >= limits.files) throw notBackup('it names a file the server does not keep');
+        total += content.length;
+        if (total > limits.total) throw notBackup(`it holds more than ${gib(limits.total)}`);
         found.set(name, { size: content.length, sha256: sha256(content) });
         mkdirSync(dirname(join(draft, name)), { recursive: true, mode: 0o700 });
         writeFileSync(join(draft, name), content, { mode: 0o600, flag: 'wx' });
@@ -235,21 +253,27 @@ async function restoreBackup(file, dataDir) {
       stream.destroy();
     }
     if (list?.v !== 1 || !Array.isArray(list.files)) throw notBackup('it has no list of its files');
-    if (list.files.length !== found.size || list.files.some(item => found.get(item?.path)?.sha256 !== item?.sha256 || found.get(item?.path)?.size !== item?.size)) throw notBackup('its files do not fit its list');
-    for (const folder of folders) {
-      if (!existsSync(join(draft, folder))) continue;
+    if (list.files.length !== found.size || new Set(list.files.map(item => item?.path)).size !== found.size || list.files.some(item => found.get(item?.path)?.sha256 !== item?.sha256 || found.get(item?.path)?.size !== item?.size)) throw notBackup('its files do not fit its list');
+    // The machines were further than this library is. Its mark tells them that a text which is missing here, or older, was not
+    // a teammate's doing, however many changes are made before a machine asks.
+    const library = found.has('library.json') ? JSON.parse(readFileSync(join(draft, 'library.json'), 'utf8')) : { v: 1, projects: [], knowledge: [] };
+    writeFileSync(join(draft, 'library.json'), JSON.stringify({ ...library, restored: Date.now() }), { mode: 0o600 });
+    for (const name of [...folders, ...records]) {
+      if (!existsSync(join(draft, name))) continue;
       // An empty folder that the server made at a start.
-      rmSync(join(dataDir, folder), { recursive: true, force: true });
-      renameSync(join(draft, folder), join(dataDir, folder));
+      if (folders.includes(name)) rmSync(join(dataDir, name), { recursive: true, force: true });
+      renameSync(join(draft, name), join(dataDir, name));
+      moved.push(name);
     }
-    for (const record of records) if (found.has(record)) renameSync(join(draft, record), join(dataDir, record));
     rmSync(draft, { recursive: true, force: true });
     return { files: found.size, made: list.made };
   } catch (error) {
+    // The folder held no records, so what is there now came from this backup.
+    for (const name of moved) rmSync(join(dataDir, name), { recursive: true, force: true });
     rmSync(draft, { recursive: true, force: true });
     if (made && !readdirSync(dataDir).length) rmSync(dataDir, { recursive: true });
     throw error;
   }
 }
 
-module.exports = { createBackup, restoreBackup, tarHeader };
+module.exports = { backupLimits: limits, createBackup, restoreBackup, tarHeader };

@@ -604,7 +604,7 @@ function createOps({
     const own = library.index(project), shared = library.index(shelfOf(w));
     const fill = (mine, theirs, key) => [...mine, ...theirs.filter(item => !mine.some(other => key(other) === key(item)))];
     return {
-      rev: own.rev + shared.rev, skills: fill(own.skills, shared.skills, item => item.name.toLowerCase()), memory: fill(own.memory, shared.memory, item => item.id),
+      rev: own.rev + shared.rev, ...(library.restored ? { restored: library.restored } : {}), skills: fill(own.skills, shared.skills, item => item.name.toLowerCase()), memory: fill(own.memory, shared.memory, item => item.id),
       artifacts: fill(own.artifacts, shared.artifacts, item => item.name.toLowerCase())
     };
   }
@@ -733,11 +733,11 @@ function createOps({
       if (!project || typeof project !== 'object' || typeof project.id !== 'string' || !projectPattern.test(project.id)) throw new HttpError(400, 'The request names no project.');
       ownProject(project.id, machine);
       store.touchProject(project.id, plain(project.name, 80) || project.id, owner.username, machine.w);
-      const { applied, skipped, kept } = library.apply(project.id, owner.name, input);
+      const { applied, skipped, kept, stayed } = library.apply(project.id, owner.name, input);
       announce(project.id, 'library');
       // The answer holds the shelves: a read as the GET is.
       recordMachineRead(req, machine, 'library', project.id, { p: project.id, object: { project: project.id } });
-      return send(res, 200, { ok: true, applied, skipped, kept, ...shelves(project.id, machine.w) });
+      return send(res, 200, { ok: true, applied, skipped, kept, stayed, ...shelves(project.id, machine.w) });
     }
     const project = url.searchParams.get('project') ?? '';
     if (req.method !== 'GET' || !projectPattern.test(project)) throw new HttpError(400, 'Name the project.');
@@ -1514,14 +1514,17 @@ function createOps({
       // The rights of a document: every role but a Viewer reads those of the projects it sees, and of what the workspace shares.
       const found = user.role !== 'Viewer' && typeof shelf === 'string' && (common || store.scope(user).project(shelf)) ? library.versions(shelf, kind, key) : undefined;
       if (!found) throw new HttpError(404, 'Không có mục này trong thư viện, hoặc bạn không được xem.');
+      // The record outlives the item, and a note has no name but its text: its id stands for it.
+      const name = kind === 'note' ? found.key : plain(found.name, 80);
       if (req.method === 'POST') {
         if (user.role !== 'Admin' && user.role !== 'Lead') throw new HttpError(403, 'Chỉ Admin hoặc Lead xoá được các bản cũ.');
         if (!library.forgetVersions(shelf, kind, key)) throw new HttpError(404, 'Mục này không có bản cũ nào.');
+        security('versions', { req, user, w: user.w, p: common ? undefined : shelf, detail: { action: 'erased', kind, name } });
         announce(common ? undefined : shelf, 'library', user.w);
         return send(res, 200, { ok: true });
       }
       recordRead(req, user, kind === 'artifact' ? 'artifact' : 'library', `${shelf}:${kind}:${found.key}:versions`, {
-        p: projectPattern.test(shelf) ? shelf : undefined, object: { shelf, kind, name: plain(found.name, 80), versions: true }
+        p: projectPattern.test(shelf) ? shelf : undefined, object: { shelf, kind, name, versions: true }
       });
       return send(res, 200, found);
     }

@@ -184,6 +184,99 @@ test('a full library makes no copy, says so, and the text is among the versions'
   assert.deepEqual(library.versions(projectA, 'note', 'n-1').versions.map(({ text }) => text), ['Note 1']);
 });
 
+test('a removed item can be read for 90 days, also when a whole shelf is cleared after it, again and again', t => {
+  const { library, put, note, artifact } = shelf(t);
+  artifact('LINH', 'Design', '# A week of work');
+  put('LINH', { artifacts: { remove: ['Design'] } });
+  for (let round = 0; round < 3; round++) {
+    const ids = Array.from({ length: libraryLimits.notes }, (_, index) => `n-${round}-${index}`);
+    put('KHOA', { memory: { upsert: ids.map(id => ({ id, text: `Note ${id}` })) } });
+    put('KHOA', { memory: { remove: ids } });
+  }
+  assert.deepEqual(library.versions(projectA, 'artifact', 'Design').versions.map(({ content }) => content), ['# A week of work']);
+  assert.equal(library.removedOf(projectA).length, 3 * libraryLimits.notes + 1);
+  note('LINH', 'n-1', 'Goes on');
+});
+
+test('a removal names the version the machine saw: a text that came in between stays, of every kind', t => {
+  const { library, put } = shelf(t);
+  const all = text => ({ skills: { upsert: [{ name: 'API rules', description: '', instructions: text }] }, memory: { upsert: [{ id: 'n-1', text }] }, artifacts: { upsert: [document('Design', text)] } });
+  const gone = version => ({ skills: { remove: ['API rules'], removeVersions: [version] }, memory: { remove: ['n-1'], removeVersions: [version] }, artifacts: { remove: ['Design'], removeVersions: [version] } });
+  put('LINH', all('One'));
+  put('KHOA', all('Two'));
+  const late = put('LINH', gone(1));
+  assert.deepEqual([late.applied, late.stayed], [0, [{ kind: 'skill', key: 'api rules' }, { kind: 'note', key: 'n-1' }, { kind: 'artifact', key: 'design' }]]);
+  assert.deepEqual([library.index(projectA).skills.length, library.index(projectA).memory.length, library.artifact(projectA, 'Design').content], [1, 1, 'Two']);
+  const seen = put('LINH', gone(2));
+  assert.deepEqual([seen.applied, seen.stayed], [3, []]);
+  // A machine of before names no version, and one that names something else is read the same.
+  put('LINH', all('Three'));
+  assert.equal(put('KHOA', { skills: { remove: ['API rules'] }, memory: { remove: ['n-1'], removeVersions: 'x' }, artifacts: { remove: ['Design'], removeVersions: [null] } }).applied, 3);
+});
+
+test('a name is cut between two characters, and one that holds half a character is not taken', t => {
+  const { artifact, put, names } = shelf(t);
+  const mark = ' (kept copy)', name = `${'x'.repeat(libraryLimits.artifactName - mark.length - 1)}😀${'y'.repeat(mark.length - 1)}`;
+  assert.equal(name.length, libraryLimits.artifactName);
+  artifact('LINH', name, '# Linh');
+  const { kept } = artifact('KHOA', name, '# Khoa', { base: '' });
+  assert.equal(kept[0].copy, 'x'.repeat(libraryLimits.artifactName - mark.length - 1) + mark);
+  for (const item of names()) assert.doesNotThrow(() => encodeURIComponent(item));
+  const half = put('KHOA', { artifacts: { upsert: [document('Half \ud83d', '# x')] }, skills: { upsert: [{ name: 'Half \ude00', description: '', instructions: 'x' }] } });
+  assert.deepEqual([half.applied, half.skipped.length], [0, 2]);
+});
+
+test('a kept note that someone changed is not taken for the copy of the next clash', t => {
+  const { library, note, put, texts, clock, open } = shelf(t);
+  note('LINH', 'n-1', 'Port 8080');
+  const clash = () => { note('LINH', 'n-1', 'Port 8080'); return note('KHOA', 'n-1', 'Port 9090', { base: noteHash('Port 1') }).kept[0].copy; };
+  const first = clash();
+  assert.equal(clash(), first, 'the same text is kept once');
+  note('LINH', first, 'Something else');
+  const second = clash();
+  assert.notEqual(second, first);
+  assert.deepEqual(texts(), ['Port 8080', 'Port 9090', 'Something else']);
+
+  // A copy that was removed and comes back is on the shelf again: it is off the list of removed ones, and its versions go on.
+  put('LINH', { memory: { remove: [second] } });
+  assert.equal(clash(), second);
+  assert.deepEqual(library.removedOf(projectA), []);
+  assert.equal(library.versions(projectA, 'note', second).current, 2);
+  clock.now += 91 * day;
+  assert.equal(open().versions(projectA, 'note', second).versions.length, 1, 'the versions of a note that is there stay');
+});
+
+test('a server that stopped between a document and its record keeps both texts, each under the name of who wrote it', t => {
+  const { library, artifact, open, put } = shelf(t);
+  const hash = content => artifactHash('markdown', '', content);
+  artifact('LINH', 'Design', '# One');
+  artifact('KHOA', 'Design', '# Two of Khoa', { base: hash('# One') });
+  put('LINH', { memory: { upsert: [{ id: 'n-1', text: 'One' }] } });
+  library.save = () => { throw new Error('killed'); };
+  assert.throws(() => artifact('LINH', 'Design', '# Three of Linh', { base: hash('# One') }), /killed/);
+  assert.throws(() => put('LINH', { memory: { upsert: [{ id: 'n-1', text: 'Two' }] } }), /killed/);
+
+  const again = open();
+  assert.equal(again.artifact(projectA, 'Design').content, '# Two of Khoa', 'a machine that asks meanwhile gets the text of the record');
+  const { kept } = again.apply(projectA, 'LINH', { memory: { upsert: [{ id: 'n-1', text: 'Two' }] }, artifacts: { upsert: [document('Design', '# Three of Linh', { base: hash('# One') })] } });
+  assert.deepEqual(kept, [{ kind: 'artifact', key: 'design', name: 'Design', copy: 'Design (kept copy)' }]);
+  assert.equal(again.artifact(projectA, 'Design (kept copy)').content, '# Two of Khoa');
+  assert.deepEqual(again.versions(projectA, 'artifact', 'Design').versions.map(({ version, by, content }) => [version, by, content]), [[2, 'KHOA', '# Two of Khoa'], [1, 'LINH', '# One']]);
+  assert.deepEqual(again.versions(projectA, 'note', 'n-1').versions.map(({ version, text }) => [version, text]), [[1, 'One']]);
+});
+
+test('erasing the versions of a removed item that a stop cut in two is done after the restart', t => {
+  const { dir, library, note, put, open } = shelf(t);
+  note('LINH', 'n-1', 'secret=hunter2');
+  put('LINH', { memory: { remove: ['n-1'] } });
+  library.save = () => { throw new Error('killed'); };
+  assert.throws(() => library.forgetVersions(projectA, 'note', 'n-1'), /killed/);
+  const again = open();
+  assert.equal(again.versions(projectA, 'note', 'n-1'), undefined);
+  assert.deepEqual(again.removedOf(projectA), []);
+  assert.doesNotMatch(readFileSync(join(dir, 'library.json'), 'utf8'), /hunter2/);
+});
+
 test('a library of before the versions opens, and its texts get an earlier version with the next change', t => {
   const { dir, open } = shelf(t);
   const old = { by: 'LINH', updated: 5 };
@@ -204,7 +297,7 @@ test('on the site a member reads the earlier versions of the projects they see, 
   const pc = await addMachine('linh');
   const project = { id: projectA, name: 'shop-api' };
   const send = changes => pc.send('/api/machine/library', { v: 1, project, ...changes });
-  await send({ artifacts: { upsert: [document('Design', 'secret=hunter2')] }, memory: { upsert: [{ id: 'n-1', text: 'One' }] } });
+  await send({ artifacts: { upsert: [document('Design', 'secret=hunter2')] }, memory: { upsert: [{ id: 'n-1', text: 'One of hunter2' }] } });
   const answer = await send({ artifacts: { upsert: [document('Design', '# v2', { base: 'ffff' })] }, memory: { remove: ['n-1'] } });
   assert.deepEqual(answer.data.kept, [{ kind: 'artifact', key: 'design', name: 'Design', copy: 'Design (kept copy)' }]);
 
@@ -212,8 +305,8 @@ test('on the site a member reads the earlier versions of the projects they see, 
   const read = await linh(at('artifact', 'Design'));
   assert.equal(read.status, 200);
   assert.deepEqual(read.data.versions.map(({ version, by, content }) => [version, by, content]), [[1, 'LINH', 'secret=hunter2']]);
-  assert.deepEqual((await linh('/api/library')).data.projects[0].removed.map(({ kind, name }) => [kind, name]), [['note', 'One']]);
-  assert.equal((await linh(at('note', 'n-1'))).data.versions[0].text, 'One');
+  assert.deepEqual((await linh('/api/library')).data.projects[0].removed.map(({ kind, name }) => [kind, name]), [['note', 'One of hunter2']]);
+  assert.equal((await linh(at('note', 'n-1'))).data.versions[0].text, 'One of hunter2');
   for (const [who, what] of [[guest, 'a viewer'], [khoa, 'a member of no project']]) assert.equal((await who(at('artifact', 'Design'))).status, 404, what);
   assert.equal((await guest('/api/library')).data.projects[0].removed, undefined);
   for (const path of [at('artifact', 'Nope'), at('nope', 'Design'), at('artifact', 'Design', projectB), at('artifact', 'Design', 'w-ffffffff'), '/api/library/versions']) assert.equal((await linh(path)).status, 404, path);
@@ -221,6 +314,7 @@ test('on the site a member reads the earlier versions of the projects they see, 
   const reads = readFileSync(join(dataDir, 'access', readdirSync(join(dataDir, 'access'))[0]), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
   assert.ok(reads.some(({ kind, what, user, object }) => kind === 'read' && what === 'artifact' && user === 'linh' && object?.name === 'Design' && object.versions === true));
 
+  assert.ok(reads.some(({ object }) => object?.kind === 'note' && object.name === 'n-1'), 'a note is named by its id');
   // A secret saved by mistake: an admin or a lead takes the earlier versions away, a member does not.
   const forget = who => who('/api/library/versions/forget', { shelf: projectA, kind: 'artifact', key: 'Design' });
   assert.equal((await forget(linh)).status, 403);
@@ -228,5 +322,15 @@ test('on the site a member reads the earlier versions of the projects they see, 
   assert.deepEqual((await linh(at('artifact', 'Design'))).data.versions, []);
   assert.equal((await linh('/api/artifact?project=' + projectA + '&name=Design')).data.artifact.content, '# v2', 'what is there now stays');
   assert.equal((await forget(admin)).status, 404);
+  // The record says who erased what, and holds no text of a note: it is kept for a year.
+  assert.equal((await admin('/api/library/versions/forget', { shelf: projectA, kind: 'note', key: 'n-1' })).status, 200);
+  const record = readdirSync(join(dataDir, 'access')).map(name => readFileSync(join(dataDir, 'access', name), 'utf8')).join('');
+  assert.deepEqual(record.split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(({ what }) => what === 'versions').map(({ kind, user, p, detail }) => [kind, user, p, detail]),
+    [['security', 'admin', projectA, { action: 'erased', kind: 'artifact', name: 'Design' }], ['security', 'admin', projectA, { action: 'erased', kind: 'note', name: 'n-1' }]]);
+  assert.doesNotMatch(record, /hunter2/);
+  // A lead of another project learns nothing of it.
+  const [lan, mai] = [await addUser('lan', 'Lead', [projectA]), await addUser('mai', 'Lead', [projectB])];
+  const erased = async who => (await who('/api/access?days=7&kind=security&what=versions')).data.entries.length;
+  assert.deepEqual([await erased(admin), await erased(lan), await erased(mai)], [2, 2, 0]);
   assert.equal((await admin('/api/library/versions/forget', { shelf: projectB, kind: 'artifact', key: 'Design' })).status, 404);
 });

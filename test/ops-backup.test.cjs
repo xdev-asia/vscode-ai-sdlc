@@ -1,15 +1,16 @@
 // One command makes a backup of the operations web and one restores it: check 11 of docs/specs/2026-12-22-standalone-server-design.md.
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
-const { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } = require('node:fs');
+const { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join, relative } = require('node:path');
 const { test } = require('node:test');
 const { setTimeout: wait } = require('node:timers/promises');
 const { gzipSync } = require('node:zlib');
-const { createBackup, restoreBackup, tarHeader } = require('../server/backup.cjs');
+const { backupLimits, createBackup, restoreBackup, tarHeader } = require('../server/backup.cjs');
 const { artifactHash } = require('../server/library.cjs');
+const { Store, limits: storeLimits } = require('../server/store.cjs');
 const { projectA, projectB, serve, withAdmin } = require('./ops-site.cjs');
 
 const program = join(__dirname, '..', 'server', 'ops-server.cjs');
@@ -38,6 +39,13 @@ const picture = (now, project, index = 0) => ({
   live: [{ run: 'run-1', step: 0, role: 'Implement', since: now - 300_000, counts: {}, items: [{ n: index + 1, kind: 'read', text: `src/${index}.ts`, time: now }] }],
   documents: [{ workflow: 'wf-1', name: 'Requirements', text: `# Requirements ${index}` }]
 });
+
+/** When the library of these files was restored, and the files without that. */
+const marked = found => JSON.parse(Buffer.from(found['library.json'], 'base64')).restored;
+const unmarked = found => {
+  const { restored, ...library } = JSON.parse(Buffer.from(found['library.json'], 'base64'));
+  return { ...found, 'library.json': Buffer.from(JSON.stringify(library)).toString('base64') };
+};
 
 /** A server with a team, and something of every kind it keeps. */
 async function team(t, dataDir) {
@@ -103,7 +111,8 @@ test('the files come back byte for byte, private, and a leftover of a write is n
   assert.deepEqual(warnings, []);
   await restoreBackup(file, target);
   const { 'library.json.tmp': _tmp, 'notes.txt': _own, ...expected } = files(source);
-  assert.deepEqual(files(target), expected);
+  assert.deepEqual(unmarked(files(target)), expected);
+  assert.ok(marked(files(target)) > 0, 'the library says when it was restored, for the machines');
   assert.equal(count, Object.keys(expected).length);
   assert.ok(Object.keys(expected).some(name => /^library\/a+\/history\//.test(name)));
   if (process.platform !== 'win32') {
@@ -205,7 +214,7 @@ test('nothing is written over: a backup file that exists, a data folder with rec
   const fresh = join(root, 'fresh');
   for (const name of ['docs', 'logs', 'library', 'access', 'lost+found']) mkdirSync(join(fresh, name), { recursive: true });
   await restoreBackup(file, fresh);
-  assert.deepEqual(files(fresh), kept);
+  assert.deepEqual(unmarked(files(fresh)), kept);
 
   const nothing = await run('backup', join(root, 'other.tar.gz'), '--data', join(root, 'nowhere'));
   assert.equal(nothing.code, 1);
@@ -248,7 +257,7 @@ test('a cut, a changed or a hostile file changes nothing', async t => {
   const accepted = join(root, 'accepted'), good = join(root, 'good.tar.gz');
   writeFileSync(good, archive([fine]));
   await restoreBackup(good, accepted);
-  assert.deepEqual(Object.keys(files(accepted)), ['users.json'], 'the archive this test makes is one the command takes');
+  assert.deepEqual(Object.keys(files(accepted)).sort(), ['library.json', 'users.json'], 'the archive this test makes is one the command takes; the library it had not is marked');
   for (const name of ['../outside.json', 'docs/../../outside.json', '/etc/outside.json', 'C:\\outside.json', 'docs\\..\\..\\outside.json', 'other.json', 'server/ops-server.cjs', 'docs/', 'library', 'docs/./x.md', 'docs//x.md', 'docs/x/.hidden', 'docs/con\u0000/x.md']) {
     await refused(archive([fine, { name, content: '{}' }]), /backup/);
   }
@@ -257,6 +266,18 @@ test('a cut, a changed or a hostile file changes nothing', async t => {
   await refused(archive([fine, { name: 'store.json', content: '{}' }], [fine]), /backup/);
   await refused(archive([fine], [fine, { name: 'store.json', content: '{}' }]), /backup/);
   await refused(archive([fine], [{ name: 'users.json', content: '[]' }]), /backup/);
+  // One file named twice does not make up for one that is not named.
+  await refused(archive([fine, { name: 'store.json', content: '{}' }], [fine, fine]), /its files do not fit its list/);
+  await refused(gzipSync(Buffer.concat([tarHeader('docs/a/x.md', 1024 ** 3 + 1, 0), Buffer.alloc(1024)])), /larger than 1 GiB/);
+  const { total } = backupLimits;
+  backupLimits.total = 3;
+  try {
+    await refused(archive([fine, { name: 'store.json', content: '{}' }]), /more than/);
+    await assert.rejects(createBackup(source, join(root, 'large.tar.gz')), /more than/);
+  } finally {
+    backupLimits.total = total;
+  }
+  assert.deepEqual(readdirSync(root).filter(name => /large/.test(name)), []);
   await refused(gzipSync(Buffer.concat([tarHeader('users.json', 2, 0), Buffer.from('{}'), Buffer.alloc(510), Buffer.alloc(1024)])), /backup/);
 });
 
@@ -282,4 +303,48 @@ test('a link in the data folder is not followed, neither for a backup nor for a 
   assert.deepEqual(readdirSync(empty), []);
   writeFileSync(join(other, 'users.json'), '{}');
   await assert.rejects(createBackup(other, join(root, 'other.tar.gz')), /link/);
+});
+
+test('a file that a restore would refuse stops the backup, which names it', async t => {
+  const root = temporary(t), source = join(root, 'source'), file = join(root, 'team.tar.gz');
+  mkdirSync(join(source, 'logs'), { recursive: true });
+  writeFileSync(join(source, 'users.json'), '{}');
+  writeFileSync(join(source, 'logs', 'large.jsonl'), '');
+  truncateSync(join(source, 'logs', 'large.jsonl'), 1024 ** 3 + 1);
+  await assert.rejects(createBackup(source, file), /large\.jsonl.*1 GiB/);
+  assert.deepEqual(readdirSync(root), ['source']);
+});
+
+test('a restore that fails while it puts the files in place leaves the folder as it was, and one that was cut off is named', async t => {
+  const root = temporary(t), source = join(root, 'source'), file = join(root, 'team.tar.gz'), target = join(root, 'target');
+  mkdirSync(source);
+  const site = await team(t, source);
+  await site.stop();
+  await createBackup(source, file);
+  for (const last of ['docs', 'library', 'store.json', 'users.json']) {
+    const code = `const fs = require('node:fs'), real = fs.renameSync;
+      fs.renameSync = (from, to) => { if (require('node:path').basename(to) === ${JSON.stringify(last)}) throw Object.assign(new Error('EBUSY: busy'), { code: 'EBUSY' }); return real(from, to); };
+      require(${JSON.stringify(join(__dirname, '..', 'server', 'backup.cjs'))}).restoreBackup(${JSON.stringify(file)}, ${JSON.stringify(target)}).then(() => process.exit(3), error => { console.error(error.message); });`;
+    const answer = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8' });
+    assert.deepEqual([answer.status, /EBUSY/.test(answer.stderr)], [0, true], answer.stderr);
+    assert.equal(existsSync(target), false, last);
+  }
+  // The computer went off in the middle: what is there is not whole, and the message says what to do.
+  mkdirSync(join(target, '.restore-00000000'), { recursive: true });
+  mkdirSync(join(target, 'docs', 'x'), { recursive: true });
+  writeFileSync(join(target, 'docs', 'x', 'Report.md'), 'x');
+  await assert.rejects(restoreBackup(file, target), /cut off/);
+  await restoreBackup(file, join(root, 'other'));
+});
+
+test('a step log that is cut to its newest lines is replaced in one step, so a backup never reads half of it', { skip: process.platform === 'win32' && 'a file has no lasting number there' }, t => {
+  const store = new Store(temporary(t)), run = {}, key = 'a/linh/run-1', file = store.logFile(key);
+  const add = (from, count) => store.appendLog(key, run, { step: 0, role: 'Implement', since: 1, counts: {}, items: Array.from({ length: count }, (_, index) => ({ n: from + index, k: 'read', x: `line ${from + index}`, t: 1 })) }, 2);
+  add(1, storeLimits.logFile - 1);
+  const before = statSync(file).ino;
+  add(storeLimits.logFile, 1);
+  assert.notEqual(statSync(file).ino, before, 'another file took its place');
+  const lines = readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual([lines.length, lines.at(-1).x], [storeLimits.logFile / 2, `line ${storeLimits.logFile}`]);
+  assert.deepEqual(readdirSync(join(file, '..')).filter(name => name.endsWith('.tmp')), []);
 });
