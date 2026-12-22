@@ -1,6 +1,6 @@
 # Standalone daemon, phase 2 (Squad and MCP): the code plan
 
-Status: draft for the reviewer. Nothing here is approved. Spec only: no code changed with it.
+Status: approved by the reviewer on 2026-12-22, with the recommended answer to each open question, as step W1 of `docs/specs/2026-12-22-standalone-server-design.md`. Not built yet.
 
 Source of truth: `docs/specs/2026-12-12-standalone-web-design.md` (called **the design** below): parts 2.2, 3.2, 3.3, 3.4, 3.7, 3.8, 3.9, 3.10, and part 5, "Phase 2: Squad and MCP". This plan says how to build that phase: first 0b (the ports of the Squad and MCP files), then 2A (the daemon's per-project core), 2B (the views in frames), and 2C (checks 2.1 to 2.9).
 

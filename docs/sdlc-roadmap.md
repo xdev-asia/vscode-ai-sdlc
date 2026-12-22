@@ -74,6 +74,16 @@ What a team shows to the person who decides about it: what the work cost and wha
 - V4: approve on the operations web. A person who may decide for a run approves its plan, a stage, a merge, a push, or a deploy on the site; the machine of the run's owner does it and records it. Until now the site only shows. The spec says who may approve what, how a machine agrees to take approvals from the site, and what someone who took over the server could then do. Approved 2026-12-10.
 - V5: the operations web as an app on a phone: it installs to the home screen, tells its user by a push notification when something waits for them, and opens at that item, where the user approves it (V4). No app for a store. Approved 2026-12-10, for 2026-12-17.
 
+## Phase W: One app, on a desktop or a server (approved 2026-12-22)
+
+One daemon per person holds Squad, the terminals and MCP; the web page, the desktop app and VS Code are windows onto it. The team shares its store through the operations web and the knowledge repository. Spec: `docs/specs/2026-12-22-standalone-server-design.md`.
+
+- W0: a daemon on a server, reached through an SSH tunnel.
+- W1: Squad, the SDLC workflow and MCP in the daemon (phase 2 of `docs/specs/2026-12-12-standalone-web-design.md`).
+- W2: the team's store in the daemon, with T2 and T6.
+- W3: a public `https` address, off by default, after a security review.
+- W4: the VS Code extension as a window onto the daemon.
+
 A request that is not on this page gets a line here, approved by the reviewer, before its spec.
 
 ## Phase 3: CI and merge gates
