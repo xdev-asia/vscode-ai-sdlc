@@ -81,7 +81,7 @@ jobs:
   github-release:
     name: Publish GitHub Release
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: build
+    needs: [build, windows, host]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -113,7 +113,7 @@ jobs:
   marketplace:
     name: Publish to VS Code Marketplace
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: build
+    needs: [build, windows, host]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -138,7 +138,7 @@ jobs:
   open-vsx:
     name: Publish to Open VSX
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: build
+    needs: [build, windows, host]
     runs-on: ubuntu-latest
     permissions:
       contents: read
