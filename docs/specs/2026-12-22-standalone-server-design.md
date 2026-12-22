@@ -63,7 +63,7 @@ What the daemon lacks on a server today:
 
 - `xdev-ai open --print` prints the address with the one-time code instead of starting a browser. The code stays good once, for 60 seconds.
 - On Linux without `DISPLAY` and `WAYLAND_DISPLAY`, `start` and `open` start no browser. They say so and name `--print`; they do not print a code that was not asked for, since output can end in a log.
-- New user-level setting `xdevAi.web.terminalPort` (default 0, a free port as today) fixes the port of the terminal streams. A busy port is an error that names it, not a fall back, since a tunnel names the port.
+- New user-level setting `xdevAi.web.terminalPort` (default 0, a free port as today) fixes the port of the terminal streams. A busy port is an error of the terminals that names it, not a fall back, since a tunnel names the port; the daemon goes on serving its page.
 - `xdev-ai status` prints the tunnel command: `ssh -N -L 8790:127.0.0.1:8790 -L 8791:127.0.0.1:8791 <user>@<server>`. The local and the remote port numbers must be equal, because `Host` and `Origin` carry them.
 - The data folder of code-server, `~/.local/share/code-server/User/globalStorage/xdev-asia.xdev-ai`, is added to the folders `chooseDataFolder` looks for.
 
@@ -140,7 +140,7 @@ W0:
 
 1. `xdev-ai open --print` prints one address with a code and starts no program. The code works once, and not after 60 seconds.
 2. With `DISPLAY` and `WAYLAND_DISPLAY` unset on Linux, `start` starts no browser, says so, names `--print`, and prints no code.
-3. With `xdevAi.web.terminalPort` set, the pty host listens there after two restarts; with that port held by another program, the start fails and names the port.
+3. With `xdevAi.web.terminalPort` set, the pty host listens there after two restarts; with that port held by another program, the daemon keeps running, the terminals do not start, and `status` and the page name the port (reworded with the reviewer's yes on 2026-12-22; it said that the start fails).
 4. A folder of code-server with the extension's data is chosen when it is the only one, and listed when there are several.
 5. By hand: from another computer, through the printed `ssh` command, sign in, open a Claude Code terminal, close the browser for 10 minutes, open it again: the terminal ran on.
 
