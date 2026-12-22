@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { existsSync, mkdtempSync, rmSync } = require('node:fs');
+const { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { request } = require('node:http');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
@@ -142,6 +142,14 @@ describe('xdev-ai commands', () => {
       const silent = io({ environment: { ...desktop, platform: 'linux', env: {} } });
       assert.equal(await runCli(['start', '--no-open', '--data', data], silent), 0);
       assert.equal(silent.stdout, '', '--no-open asks for nothing, so nothing is said');
+
+      // daemon.json of a daemon that was killed: its port answers nothing.
+      const info = readFileSync(join(data, 'daemon.json'), 'utf8');
+      await daemon.stop();
+      writeFileSync(join(data, 'daemon.json'), info);
+      const gone = io({ environment: { ...desktop, platform: 'linux', env: {} } });
+      assert.notEqual(await runCli(['open', '--data', data], gone), 0);
+      assert.equal(gone.stdout, '', 'nothing runs there, so it does not say that it does');
     } finally {
       await daemon.stop();
       rmSync(data, { recursive: true, force: true });
@@ -168,7 +176,7 @@ describe('xdev-ai commands', () => {
   });
 
   test('W0: status warns when others may read the data folder, and import-settings makes it for its owner only', { skip: process.platform === 'win32' && 'modes are POSIX only' }, async () => {
-    const { chmodSync, statSync, writeFileSync } = require('node:fs');
+    const { chmodSync, statSync } = require('node:fs');
     const folder = mkdtempSync(join(tmpdir(), 'xdev-cli-mode-'));
     const data = join(folder, 'data');
     const before = process.umask(0o022);

@@ -186,6 +186,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     const print = argv.includes('--print');
     // No code is made that nobody asked for: this text can end in a log.
     if (!print && hasNoDisplay(io.environment ?? currentEnvironment())) {
+      // Still prove the daemon before saying that it runs there: daemon.json can be old, or another program can hold the port.
+      await provenRequest(port, key, 'status', timeoutMs);
       io.out(`xDev AI runs at http://127.0.0.1:${port}/. There is no display here, so no browser was started.\nRun xdev-ai open --print for an address to open, and xdev-ai status for the ssh command that reaches it from another computer.\n`);
       return;
     }
