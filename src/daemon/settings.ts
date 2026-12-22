@@ -318,16 +318,41 @@ export class DaemonSettings {
     }
   }
 
+  /** The files read so far by the `together` that runs now. */
+  private held?: Map<string, ReturnType<typeof parseLevel>>;
+
+  /** Runs `read`, which does not wait for anything, with each settings file read once: every value and level of it is of one text. */
+  together<T>(read: () => T): T {
+    if (this.held) return read();
+    this.held = new Map();
+    try {
+      return read();
+    } finally {
+      this.held = undefined;
+    }
+  }
+
+  private level(file: string): ReturnType<typeof parseLevel> {
+    const level = this.held?.get(file) ?? parseLevel(readText(file) ?? '');
+    this.held?.set(file, level);
+    return level;
+  }
+
+  /** Whether each folder of a `.code-workspace` file has its own value of the setting. */
+  perFolder(key: string): boolean {
+    return this.scopes.get(key)?.scope === 'resource';
+  }
+
   private userLevel(): { value: Level } {
-    return parseLevel(readText(this.file) ?? '');
+    return this.level(this.file);
   }
 
   private workspaceLevel(project: string): Level {
     if (isWorkspaceFile(project)) {
-      const settings = parseLevel(readText(project) ?? '').value.settings;
+      const settings = this.level(project).value.settings;
       return settings && typeof settings === 'object' && !Array.isArray(settings) ? settings as Level : {};
     }
-    return parseLevel(readText(join(project, '.vscode', 'settings.json')) ?? '').value;
+    return this.level(join(project, '.vscode', 'settings.json')).value;
   }
 }
 

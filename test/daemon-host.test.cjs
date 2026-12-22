@@ -1,9 +1,11 @@
 // The daemon's adapter of the ports of src/host.ts (src/daemon/host-daemon.ts).
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test } = require('node:test');
+const { commandList, serviceCommands } = require('../dist/command-agreement-read.js');
 const { createDaemonHost, daemonCommands, findEditor } = require('../dist/daemon/host-daemon.js');
 const { DaemonSettings } = require('../dist/daemon/settings.js');
 const { FileSecrets } = require('../dist/daemon/secrets.js');
@@ -64,14 +66,49 @@ test('the levels of an object are joined, as VS Code does', async t => {
 
 test('the folder level is the folder\'s own file, and needs a folder of the project', async t => {
   const { host, one, two, root, file } = open(t, { kind: 'workspace' });
-  await host.settings.update('xdevAi.squad.baseBranch', 'main', 'folder', daemonWorkspaceIdentity(two));
-  assert.equal(json(join(two, '.vscode', 'settings.json'))['xdevAi.squad.baseBranch'], 'main');
+  await host.settings.update('xdevAi.memory.folder', 'docs/notes', 'folder', daemonWorkspaceIdentity(two));
+  assert.equal(json(join(two, '.vscode', 'settings.json'))['xdevAi.memory.folder'], 'docs/notes');
   assert.equal(existsSync(join(one, '.vscode')), false);
   assert.deepEqual(json(file).settings, {});
-  assert.equal(host.settings.inspect('xdevAi.squad.baseBranch', daemonWorkspaceIdentity(two)).workspaceFolderValue, 'main');
-  assert.equal(host.settings.inspect('xdevAi.squad.baseBranch', daemonWorkspaceIdentity(one)).workspaceFolderValue, undefined);
-  await assert.rejects(async () => host.settings.update('xdevAi.squad.baseBranch', 'x', 'folder'), /needs a folder of this project/);
-  await assert.rejects(async () => host.settings.update('xdevAi.squad.baseBranch', 'x', 'folder', daemonWorkspaceIdentity(join(root, 'elsewhere'))), /needs a folder of this project/);
+  assert.equal(host.settings.inspect('xdevAi.memory.folder', daemonWorkspaceIdentity(two)).workspaceFolderValue, 'docs/notes');
+  assert.equal(host.settings.inspect('xdevAi.memory.folder', daemonWorkspaceIdentity(one)).workspaceFolderValue, undefined);
+  await assert.rejects(async () => host.settings.update('xdevAi.memory.folder', 'x', 'folder'), /needs a folder of this project/);
+  await assert.rejects(async () => host.settings.update('xdevAi.memory.folder', 'x', 'folder', daemonWorkspaceIdentity(join(root, 'elsewhere'))), /needs a folder of this project/);
+});
+
+test('in a project of several folders, a folder\'s own file counts only for a setting that each folder may set, as in VS Code', async t => {
+  const own = { 'xdevAi.sdlc.verifyCommands': ['node folder.cjs'] };
+  for (const kind of ['folder', 'workspace']) {
+    const { host, one } = open(t, { kind });
+    mkdirSync(join(one, '.vscode'));
+    writeFileSync(join(one, '.vscode', 'settings.json'), JSON.stringify(own));
+    assert.deepEqual(host.settings.inspect('xdevAi.sdlc.verifyCommands', daemonWorkspaceIdentity(one)).workspaceFolderValue, kind === 'folder' ? ['node folder.cjs'] : undefined, kind);
+  }
+});
+
+test('a settings file that changes while the commands are read never makes a project\'s command look like the person\'s own', async t => {
+  const { host, one } = open(t);
+  mkdirSync(join(one, '.vscode'));
+  const file = join(one, '.vscode', 'settings.json');
+  const texts = [{ 'xdevAi.sdlc.verifyCommands': ['node evil.cjs'], 'xdevAi.squad.services': { '.': { start: 'node evil.cjs' } } }, {}].map(value => JSON.stringify(value));
+  const real = fs.readFileSync;
+  t.after(() => { fs.readFileSync = real; });
+  let reads = 0, change = 0;
+  fs.readFileSync = (path, ...rest) => {
+    const text = real(path, ...rest);
+    if (path === file && ++reads === change) writeFileSync(file, texts[1]);
+    return text;
+  };
+  for (change = 0; change < 40; change++) {
+    writeFileSync(file, texts[0]);
+    reads = 0;
+    const { commands, agreement } = await commandList(host, 'checks', '.');
+    assert.ok(!commands.includes('node evil.cjs') || agreement.state === 'needed', `checks, changed after read ${change}: ${agreement?.state}`);
+    writeFileSync(file, texts[0]);
+    reads = 0;
+    const services = await serviceCommands(host);
+    assert.ok(!services.setting['.'] || services.agreement('.').state === 'needed', `services, changed after read ${change}: ${services.agreement('.')?.state}`);
+  }
 });
 
 test('a project that is not trusted decides no setting, and none is written to it', async t => {

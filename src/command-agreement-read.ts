@@ -103,10 +103,12 @@ export async function reading(host: AgreementHost): Promise<Reading> {
   // and its levels after it could make an entry from a workspace file look like the person's own. The lists keep no
   // value, so they need no key.
   const key = first && typeof first === 'object' && Object.keys(first).length ? await hashKey(host) : new Uint8Array(0);
-  const setting = services();
-  const list = levelsOf(host, servicesSetting);
-  const lists = Object.fromEntries(listNames.map(name => [name, host.settings.get<unknown>(listSettingKeys[name])])) as unknown as ListSettings;
-  const levels = Object.fromEntries(listNames.map(name => [name, levelsOf(host, listSettingKeys[name])])) as unknown as ListLevels;
+  const { setting, list, lists, levels } = (host.settings.together ?? (read => read()))(() => ({
+    setting: services(),
+    list: levelsOf(host, servicesSetting),
+    lists: Object.fromEntries(listNames.map(name => [name, host.settings.get<unknown>(listSettingKeys[name])])) as unknown as ListSettings,
+    levels: Object.fromEntries(listNames.map(name => [name, levelsOf(host, listSettingKeys[name])])) as unknown as ListLevels
+  }));
   const store = host.store.workspaceState.get<unknown>(agreedKey);
   const places = agreementRoots(host);
   const otherLabels = places.slice(1).map(root => root.label);

@@ -326,8 +326,8 @@ export function createCommandAgreement(
    * An agreement whose entry left the setting, or whose list has no command now, is forgotten.
    */
   const warned = new Map<string, 'needed' | 'changed'>();
-  /** The warnings that are shown, each with the entries it names: over once none of them waits. */
-  const notices = new Set<{ keys: string[]; over: AbortController }>();
+  /** The warnings that are shown, each with what it says of the entries it names: over once one of them says something else, or none waits. */
+  const notices = new Set<{ says: Map<string, 'needed' | 'changed'>; over: AbortController }>();
   /** The warning that is being worked out; every warning waits for the one before it. */
   let warning: Promise<void> = Promise.resolve();
   function warn(): Promise<void> {
@@ -351,10 +351,21 @@ export function createCommandAgreement(
       if (forgot) await state.update(agreedKey, base);
       const waiting = new Map<string, Waiting>();
       for (const item of await everything(host, now, { waiting: true })) if (waits(item)) waiting.set(`${item.kind}\n${item.repo}`, item);
+      const before = [...warned].sort().join();
       for (const key of [...warned.keys()]) if (!waiting.has(key)) warned.delete(key);
-      for (const notice of [...notices]) if (!notice.keys.some(key => waiting.has(key))) { notices.delete(notice); notice.over.abort(); }
+      for (const notice of [...notices]) {
+        const still = [...notice.says].filter(([key]) => waiting.has(key));
+        const untrue = still.some(([key, state]) => waiting.get(key)?.state.state !== state);
+        if (still.length && !untrue) continue;
+        notices.delete(notice);
+        notice.over.abort();
+        // What it said of the others is still so: the next warning says it with what changed.
+        for (const [key] of still) warned.delete(key);
+      }
       const fresh = [...waiting].filter(([key, item]) => warned.get(key) !== item.state.state);
       for (const [key, item] of fresh) warned.set(key, item.state.state);
+      // The Project tab shows the state of each entry, and nothing else says that a pull changed one.
+      if (forgot || before !== [...warned].sort().join()) after();
       if (!fresh.length) return;
       const items = fresh.map(([, item]) => item);
       const text = items.map(item => item.state.state === 'changed'
@@ -363,7 +374,7 @@ export function createCommandAgreement(
       const end = items.every(item => item.kind !== 'checks') ? 'No step can start there until you read and agree to them.'
         : items.every(item => item.kind === 'checks') ? 'The checks of a run there fail until you read and agree to them.'
           : 'Nothing of them runs until you read and agree to them.';
-      const notice = { keys: fresh.map(([key]) => key), over: new AbortController() };
+      const notice = { says: new Map(fresh.map(([key, item]) => [key, item.state.state as 'needed' | 'changed'])), over: new AbortController() };
       notices.add(notice);
       void Promise.resolve(ui.notify('warning', `${text} ${end}`, { buttons: [reviewTitle], over: notice.over.signal }))
         .finally(() => notices.delete(notice))

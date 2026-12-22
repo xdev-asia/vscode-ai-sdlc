@@ -1,5 +1,6 @@
 // The agreement to a project's own commands on the daemon's page: docs/specs/2026-12-23-page-command-agreement-plan.md.
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const { mkdirSync, readFileSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { test } = require('node:test');
@@ -170,9 +171,41 @@ test('the agreement holds after a restart of the daemon, and its file names no v
   for (const name of readdirSync(join(data, 'state')).filter(item => item.endsWith('.json'))) assert.doesNotMatch(readFileSync(join(data, 'state', name), 'utf8'), /hunter2/);
 });
 
+test('a notice goes when what it says of one entry is not so any more, and the tab of another page follows a pull', { timeout: 60_000 }, async t => {
+  const { daemon, project, page } = await open(t);
+  const path = await project('app');
+  execFileSync('git', ['init', '--quiet', path]);
+  own(path, { 'xdevAi.sdlc.verifyCommands': ['npm test'], 'xdevAi.squad.worktreeSetupCommands': ['npm ci'] });
+  const core = await daemon.cores.open(path);
+  const { commandAgreement } = core.controller.teamChat;
+  const tab = await page();
+  const states = () => tab.got.filter(({ channel, message }) => channel === 'view:squad' && message?.type === 'state').at(-1)?.message.project?.commands?.map(({ commands, state }) => `${commands} ${state}`).join();
+  /** The notices that are still on the page. */
+  const there = () => { const gone = new Set(tab.got.filter(({ type }) => type === 'settled').map(({ id }) => id)); return [...new Map(notices(tab).filter(({ id }) => !gone.has(id)).map(item => [item.id, item.payload.text])).values()]; };
+  tab.send({ channel: 'view:squad', type: 'visible', project: path, visible: true });
+  tab.send({ channel: 'view:squad', type: 'message', project: path, message: { type: 'ready' } });
+  await until(() => states() === 'setup needed,checks needed', 'the state of the tab');
+  for (const { commands, repo, terms } of await commandAgreement.pending()) await commandAgreement.agree(commands, repo, terms, 'user');
+  await until(() => states() === 'setup agreed,checks agreed' && !there().length, 'the agreement');
+
+  // A pull, and only the Board of another page is opened after it.
+  own(path, { 'xdevAi.sdlc.verifyCommands': ['npm test -- --other'], 'xdevAi.squad.worktreeSetupCommands': ['npm ci'] });
+  const other = await page();
+  other.send({ channel: 'view:board', type: 'visible', project: path, visible: true });
+  await until(() => states() === 'setup agreed,checks changed', 'the change on the tab of the first page');
+  await until(() => there().length === 1, 'the notice of the change');
+  assert.match(there()[0], /check commands .* changed since they were agreed to/);
+
+  await commandAgreement.withdraw('user');
+  await until(() => there().length === 1 && /are not agreed to/.test(there()[0]), 'the one notice that is true');
+  assert.doesNotMatch(there()[0], /changed since/);
+  await until(() => states() === 'setup needed,checks needed', 'the end of the agreement on the tab');
+});
+
 test('xdev_squad_agree_commands asks on the page and says where a person agrees', { timeout: 60_000 }, async t => {
   const { daemon, project, page, api } = await open(t);
   await api('/api/settings/set', { key: 'xdevAi.mcp.squadControl', value: 'run', level: 'user' });
+  await api('/api/settings/set', { key: 'xdevAi.mcp.accountControl', value: 'manage', level: 'user' });
   const path = await project('app');
   own(path, { 'xdevAi.sdlc.verifyCommands': ['npm test'] });
   const core = await daemon.cores.open(path);
@@ -192,4 +225,12 @@ test('xdev_squad_agree_commands asks on the page and says where a person agrees'
   answer(tab, asked, true);
   assert.match(await answered, /agreed/);
   assert.match(await call('xdev_squad_workspace_commands', {}), /\bagreed\b/);
+
+  // The question of a setting writes out what cannot be seen, in the value too.
+  const refused = call('xdev_settings_set', { key: 'xdevAi.sdlc.verifyCommands', value: ['npm test \u202e# x'] });
+  const setting = await until(() => requests(tab, ({ title }) => /^Change the setting/.test(title ?? ''))[0], 'the question of the setting');
+  assert.doesNotMatch(setting.payload.detail, /\u202e/);
+  assert.match(setting.payload.detail.split('To:').at(-1), /\[\n {2}"npm test \\u\{202e\}# x"\n\]/);
+  answer(tab, setting, false);
+  await refused;
 });
