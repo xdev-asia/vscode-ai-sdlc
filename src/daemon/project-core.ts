@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { readClaudeQuota, type AccountUsage } from '../account-usage';
 import { accountStorageKey, Accounts } from '../accounts';
 import type { AuditLog } from '../audit';
+import { createCommandAgreement, type CommandAgreement } from '../command-agreement-ask';
 import type { Host, HostDisposable } from '../host';
 import { emitter } from '../host-event';
 import { createXdevMcp, type XdevMcpCore } from '../mcp';
@@ -120,6 +121,8 @@ export class ProjectCore {
   readonly host: Host & HostDisposable;
   readonly controller: SquadController;
   readonly surface: WebSquadSurface;
+  /** The agreement to the commands that come from the settings of the project. */
+  readonly commands: CommandAgreement;
   /** Only while the project is trusted. */
   mcp: XdevMcpCore | undefined;
   readonly project: UiProject;
@@ -151,8 +154,9 @@ export class ProjectCore {
       dataFolder, projectStorageFolder: join(dataFolder, 'state', key), mediaFolder: options.mediaFolder
     });
     this.controller = new SquadController(this.host, shared.accounts, accounts.profiles, this.surface, { usage: shared.quotas, audit: options.audit, here: 'page', mcp: () => this.mcp?.control });
+    this.commands = createCommandAgreement(this.host, this.controller.teamChat, options.audit, () => void this.controller.refresh());
     this.subscriptions.push(
-      this.host,
+      this.commands, this.host,
       this.host.settings.onDidChange(event => this.controller.settingsChanged(event)),
       secrets.onDidChange(({ key: changed }) => { if (changed === accountStorageKey) void this.controller.refresh(); }),
       accounts.onDidChange(() => this.controller.profilesChanged())
@@ -281,6 +285,8 @@ export class ProjectCores {
         if (message.visible === true) {
           surface.shown(view, client, true);
           controller.pageShown();
+          // Nothing says that a pull changed the settings of the project.
+          void core.commands.look();
         } else this.hide(surface, controller, client, [view]);
         return;
       }

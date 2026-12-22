@@ -112,11 +112,11 @@ export class ShellUi {
     const show = (view: Record<string, unknown>) => this.toLast({ type: 'show', project, ...view });
     const shown = (items: readonly PickItem[]) => items.map(({ icon, label, description, detail }) => ({ icon, label, description, detail }));
     return {
-      notify: async (level, text, { buttons = [], modal = false, detail } = {}) => {
+      notify: async (level, text, { buttons = [], modal = false, detail, over } = {}) => {
         if (modal) need(text);
         return ask<string | undefined>({
           kind: 'notify', payload: { level, text, buttons, modal, ...(detail === undefined ? {} : { detail }) },
-          check: value => (typeof value === 'string' && buttons.includes(value) ? { value } : { value: undefined })
+          check: value => (typeof value === 'string' && buttons.includes(value) ? { value } : { value: undefined }), signal: over
         });
       },
       pick: async (items, options = {}) => {

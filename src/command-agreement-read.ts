@@ -6,7 +6,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { serviceAgreement, servicesSetting, variablesFingerprint, type AgreementState, type CommandKind, type InspectedSetting, type ServiceAgreement } from './command-agreement';
+import { commandKinds, serviceAgreement, servicesSetting, variablesFingerprint, type AgreementItem, type AgreementState, type CommandKind, type InspectedSetting, type ServiceAgreement } from './command-agreement';
 import { listAgreement, listSettingKeys, type ListAgreement, type ListKind, type ListLevels, type ListSettingName, type ListSettings } from './command-agreement-lists';
 import type { Host } from './host';
 import { labelRoots, resolveRepository, type LabeledRoot } from './squad-codegraph';
@@ -143,6 +143,26 @@ export async function commandList(host: AgreementHost, kind: ListKind, repo: str
   const found = (await reading(host)).listOf(kind, repo);
   return found ? { commands: found.terms.commands, agreement: found.state, from: found.from } : { commands: [] };
 }
+
+/** An entry with its state as the MCP tools and the Project tab list it. */
+export function agreementItem({ kind, repo, key, from, state }: { kind: CommandKind; repo: string; key: string; from: string; state: AgreementState }): AgreementItem {
+  return { commands: kind, repo, from, ...(kind === 'services' ? { key } : {}), state: state.state, ...(state.state === 'changed' ? { changed: state.changed } : {}) };
+}
+
+/**
+ * The commands that need the agreement of a person here, for the Project tab: every kind of each of `repos`, which the view has found
+ * already, without the ones that are the person's own. The checks of the workspace folder are there whether or not it is a repository.
+ */
+export async function workspaceCommands(host: AgreementHost, repos: readonly string[]): Promise<AgreementItem[]> {
+  const now = await reading(host);
+  if (!now.trusted) return [];
+  return commandKinds.flatMap(kind => (kind === 'checks' && now.places.length && !repos.includes('.') ? ['.', ...repos] : repos).flatMap(repo => {
+    const service = kind === 'services' ? now.of(repo) : undefined;
+    const item = service ? { key: service.key, from: `${servicesSetting}["${service.key}"]`, state: service.state } : kind === 'services' ? undefined : listed(now.listOf(kind, repo));
+    return item && item.state.state !== 'own' ? [agreementItem({ kind, repo, ...item })] : [];
+  }));
+}
+const listed = (list: ListAgreement | undefined) => list && { key: list.from, from: list.from, state: list.state };
 
 /** The state of every kind of commands of a repository from one read, for the check of the setup. */
 export async function commandStates(host: AgreementHost): Promise<{ trusted: boolean; services: unknown; state(kind: CommandKind, repo: string): AgreementState | undefined }> {

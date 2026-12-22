@@ -133,6 +133,12 @@ export async function receiveViewMessage(view: MessageView, input: unknown): Pro
         void view.checkStorage();
         return;
       case 'cleanStorage': return view.cleanStorage();
+      case 'reviewCommands':
+      case 'withdrawCommands': {
+        const { commandAgreement } = view.teamChat;
+        if (!commandAgreement) throw new Error('The agreement to the commands of this project is not available here.');
+        return commandAgreement.ask(message.action === 'reviewCommands' ? 'review' : 'withdraw');
+      }
     }
     return;
   }

@@ -11,7 +11,7 @@ import { terminalProviderIds, type TerminalProvider } from './terminal-profiles'
 /** Tools that plan, run, check, combine, and deliver Squad work, use the team board, set up Spec Kit, and handle chats and runs: Squad control run. */
 export function squadRunTools(ctx: SquadContext): McpTool[] {
   const { squad, needs, afterYes, runView, setupView, planView, entryView, findRun, settle, outcome, waitArg, runArg, squadRunTool,
-    teamAnswerLimit, specKitFolderArg, squadStillRuns, delivery, teamRequests, deliver, viaClient } = ctx;
+    teamAnswerLimit, specKitFolderArg, squadStillRuns, delivery, teamRequests, deliver, viaClient, host } = ctx;
   const taskSchema = {
     type: 'object', additionalProperties: false, required: ['role', 'brief'],
     properties: {
@@ -314,7 +314,7 @@ export function squadRunTools(ctx: SquadContext): McpTool[] {
       const [item] = matching;
       // Where the whole text does not fit, there is no yes: a client sees 4,000 characters of the question.
       if (viaClient() && item.detail.length > clientDetailLimit) {
-        throw new Error(`The ${commandsNoun(item.commands)} of ${repositoryLabel(item.repo)} are too long to show whole in the AI client, so they cannot be agreed to here. The user agrees to them in VS Code with “xDev AI: ${reviewTitle}”.`);
+        throw new Error(`The ${commandsNoun(item.commands)} of ${repositoryLabel(item.repo)} are too long to show whole in the AI client, so they cannot be agreed to here. The user agrees to them in ${host?.hostName ?? 'VS Code'} with “xDev AI: ${reviewTitle}”.`);
       }
       return afterYes('squad_agree_commands', { repo: item.repo, commands: item.commands }, item.title, item.detail, 'Agree', signal, async () => {
         // Read once more: an entry that changed while this waited is not agreed to.

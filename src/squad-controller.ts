@@ -9,6 +9,7 @@ import { chat, providers } from './core';
 import { roles, SquadStore, type Role } from './squad';
 import { guardDelivery, repoName, type DeliveryGuard } from './run-check';
 import { cannotStopText } from './command-agreement';
+import { workspaceCommands } from './command-agreement-read';
 import { disposableRun, runName, settledAt, SquadChat, webBy, type DeliveryPlan, type GateOrigin, type RunRecord, type RunTree, type SquadDelivery, type SquadStorage, type SkillSyncResult, type SquadMcpServers, type TerminalKnowledge } from './squad-chat';
 import type { UsageStatus } from './usage-status';
 import { allEnvFiles } from './squad-env';
@@ -594,11 +595,13 @@ export class SquadController implements MessageView, BoardView, HostView {
       'repositoryAllowedCommands', 'worktreeLinks', 'worktreeSetupCommands', 'commitTrailers', 'commitConvention', 'codegraph', 'codegraphIndex', 'codegraphRefreshMinutes', 'mcpServers', 'cleanupAfterDays', 'minFreeDiskGb', 'workerEnvFiles', 'deployTargets', 'repositoryBaseBranches'];
     const free = await freeBytes(this.worktreeRoot).catch(() => undefined);
     const deploy = this.settings.readDeployTargets();
+    const repositories = await this.repositories().catch(() => [] as string[]);
     return {
       name: this.host.workspace.name() ?? (folder ? basename(folder) : ''),
       folder: folder ?? '',
       trusted: this.host.workspace.trusted(),
-      repositories: await this.repositories().catch(() => [] as string[]),
+      repositories,
+      commands: await workspaceCommands(this.host, repositories),
       folders: this.settings.folderCommands(),
       settings: {
         baseBranch: this.settings.squadSetting<string>('baseBranch', '').trim(),

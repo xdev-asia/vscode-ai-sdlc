@@ -85,7 +85,7 @@ Squad and its Board, Terminals for Claude Code, Codex and Gemini CLI, Accounts w
 
 **Preview (${version}).** This is phase 2 of the standalone version: terminals, accounts, projects, settings, Squad with its SDLC workflow, and the
 MCP server. Of the VS Code extension it does not have yet: the project overview, API profiles and their chat, the knowledge repository, Notion,
-Spec Kit, the link to the operations web, the audit log page, and the question that agrees to a project's own commands (below).
+Spec Kit, the link to the operations web, and the audit log page.
 
 ## Use
 
@@ -119,10 +119,9 @@ A step goes on with every page closed, until the daemon stops; a step started in
   the project get \`XDEV_AI_MCP_URL\` and \`XDEV_AI_MCP_TOKEN\`. "VS Code" in \`xdevAi.mcp.confirmIn\` means this page here. The projects share the setting of the fixed port, so
   only the first server that starts has it: a client you start yourself finds the server of another project through the variables, not through the port.
 - **Open a run's folder.** Set \`xdevAi.web.editorCommand\` to a program such as \`code\`; without it the folder is only named.
-- **Commands from the project's own settings do not run yet.** Service, worktree set-up and check commands in the project's \`.vscode/settings.json\` or workspace file
-  need your agreement on this computer, and this page cannot ask for it yet: a step does not start where set-up or service commands wait, and the checks of a run fail
-  without running. An agreement given in VS Code does not count here. Commands in your own settings (**Settings**, level User) run without it, in a project
-  that has none of its own.
+- **Commands from the project's own settings** (service, worktree set-up and check commands in its \`.vscode/settings.json\` or workspace file) run after you read and
+  agree to them: with the button of the notice, or **Review Workspace Commands** on the **Project** tab of Squad, where you can also withdraw it. A changed command asks
+  again. An agreement given in VS Code does not count here. Commands in your own settings (**Settings**, level User) run without it.
 
 ## On a server
 

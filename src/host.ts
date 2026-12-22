@@ -134,6 +134,8 @@ export interface NotifyOptions {
   modal?: boolean;
   /** More text under the message. Shown with `modal`; a host may drop it for another message. */
   detail?: string;
+  /** Aborted when the message is no longer true: a host that keeps notices on the screen takes it away. VS Code hides them by itself. */
+  over?: AbortSignal;
 }
 
 export interface PickItem {
