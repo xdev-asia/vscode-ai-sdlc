@@ -62,7 +62,7 @@ export function squadRunTools(ctx: SquadContext): McpTool[] {
     }, async ({ planId, approver }) => {
       const known = new Set(squad.snapshot().runs.map(record => record.id));
       // The run keeps that its plan was approved through MCP.
-      const started = await squad.approve(planId, undefined, approver ?? squad.snapshot().approver, undefined, { from: 'mcp' });
+      const started = await squad.approve(planId, undefined, approver ?? squad.snapshot().approver, undefined, { from: 'mcp', ...(approver === undefined && squad.snapshot().autoApprove ? { switched: true } : {}) });
       const entries = await started.finished;
       const records = squad.snapshot().runs.filter(candidate => !known.has(candidate.id));
       if (!records.length) throw new Error(entries.at(-1)?.text ?? 'The run could not be prepared.');

@@ -118,6 +118,8 @@ A step goes on with every page closed, until the daemon stops; a step started in
 - **MCP.** Each trusted project has its own MCP server with its own token while \`xdevAi.mcp.autoStart\` is on or you start it in the **MCP** tab. The terminals of
   the project get \`XDEV_AI_MCP_URL\` and \`XDEV_AI_MCP_TOKEN\`. "VS Code" in \`xdevAi.mcp.confirmIn\` means this page here. The projects share the setting of the fixed port, so
   only the first server that starts has it: a client you start yourself finds the server of another project through the variables, not through the port.
+- **Auto approve** is on the **Workflow** tab: **Turn on auto approve…** asks once and says what goes on without a question and what still asks. It holds for every
+  project of this data folder, and a project cannot turn it on.
 - **Open a run's folder.** Set \`xdevAi.web.editorCommand\` to a program such as \`code\`; without it the folder is only named.
 - **Commands from the project's own settings** (service, worktree set-up and check commands in its \`.vscode/settings.json\` or workspace file) run after you read and
   agree to them: with the button of the notice, or **Review Workspace Commands** on the **Project** tab of Squad, where you can also withdraw it. A changed command asks

@@ -2,6 +2,7 @@
 
 import type { McpContext } from './mcp-shared';
 import type { McpTool } from './mcp-transport';
+import { draftDoubt, isRelease } from './squad-auto';
 import { changeFigures } from './value';
 import { workflowStage, workflowBriefLimit, workflowMaxStages, workflowOutputLimit } from './workflow';
 
@@ -23,9 +24,9 @@ export function workflowTools(ctx: McpContext): McpTool[] {
     }, async ({ brief, issue, spec }) => {
       if (typeof spec === 'string' && spec.trim()) {
         if (typeof issue === 'string' && issue.trim()) throw new Error('Start from an issue or a spec, not both.');
-        await squad.startWorkflowFromSpec(spec, brief);
+        await squad.startWorkflowFromSpec(spec, brief, { client: true });
       } else {
-        await squad.startWorkflow(brief, issue);
+        await squad.startWorkflow(brief, issue, { client: true });
       }
       return status();
     }),
@@ -34,7 +35,7 @@ export function workflowTools(ctx: McpContext): McpTool[] {
         await squad.memory.reload();
         return squad.stageRequest(workflowId as string, step as number);
       }),
-    workflowTool('workflow_submit_draft', 'Save a stage draft to the xDev Workflow panel for review. This does not advance the workflow.', false, {
+    workflowTool('workflow_submit_draft', 'Save a stage draft to the xDev Workflow panel for review. This does not advance the workflow, unless the user turned auto approve on (xdevAi.squad.autoApprove): then a draft that is not Release is approved, and you write the next one.', false, {
       ...stageArgs, draft: { type: 'string', maxLength: workflowOutputLimit }
     }, async ({ workflowId, step, draft }) => {
       await squad.submitStageDraft(workflowId as string, step as number, draft as string);
@@ -42,7 +43,7 @@ export function workflowTools(ctx: McpContext): McpTool[] {
     }),
     workflowTool('workflow_advance', 'Do the work of the current stage in Squad: Plan asks Lead for a Squad plan (the user approves it in Chat), Verify runs the quality-gate commands on the run worktrees, and other stages are drafted by the stage role. Returns when it finishes. Call only at the user’s request.', false,
       stageArgs, async ({ workflowId, step }, signal) => {
-        const run = await squad.draftStage(workflowId as string, step as number, signal);
+        const run = await squad.draftStage(workflowId as string, step as number, signal, { client: true });
         await run.finished;
         return status();
       }),
@@ -90,7 +91,7 @@ export function workflowTools(ctx: McpContext): McpTool[] {
       const file = squad.evidenceFile();
       return { format: format ?? 'markdown', evidence: format === 'json' ? file.json : file.markdown, sha256: file.sha256 };
     }, []),
-    workflowTool('workflow_request_approval', 'Ask a human to approve the saved draft in VS Code. Call only when expressly requested by the user. If declined or cancelled, do not retry.', false,
+    workflowTool('workflow_request_approval', 'Ask a human to approve the saved draft in VS Code. Call only when expressly requested by the user. If declined or cancelled, do not retry. With auto approve on (xdevAi.squad.autoApprove) nobody is asked, except for Release, and the answer has automatic true.', false,
       stageArgs, async ({ workflowId, step }, signal) => {
         const { workflow, busy } = squad.snapshot();
         const stage = workflowStage(workflow);
@@ -99,6 +100,12 @@ export function workflowTools(ctx: McpContext): McpTool[] {
           throw new Error('There is no saved draft for that stage. Get the current workflow status.');
         }
         if (busy || waitingForApproval) throw new Error('An xDev operation is already in progress.');
+        // With xdevAi.squad.autoApprove the setting is the yes. Release, and a draft whose role said it is not done, still ask.
+        if (squad.snapshot().autoApprove && !isRelease(stage) && !draftDoubt(squad, workflowId, step)) {
+          squad.customizations.requireTool('xdev_sdlc');
+          await squad.approveStage(workflowId as string, step as number, draft, { draft, signal }, { from: 'mcp', auto: true });
+          return { approved: true, automatic: true, ...status() };
+        }
         const approve = 'Approve Stage';
         if (viaClient()) {
           return defer('workflow_request_approval', { workflowId, step }, `Approve the xDev ${stage.name} stage?`, draft, approve, async confirmed => {

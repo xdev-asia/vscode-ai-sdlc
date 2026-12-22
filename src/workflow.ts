@@ -80,6 +80,8 @@ export interface StageRecord {
   from?: GateFrom;
   /** The yes was one of an approve-all batch. */
   via?: 'approve-all';
+  /** Approved by xdevAi.squad.autoApprove: no person said yes. `by` is 'auto' then, as for a stage that Squad completed. */
+  auto?: boolean;
 }
 
 export interface Workflow {
@@ -254,7 +256,7 @@ export function workflowReport(workflow: Workflow, runs: readonly TraceRun[], no
       const record = workflow.log?.[index];
       const status = index < workflow.approved.length ? (record?.override ? 'Approved with failing checks' : 'Approved')
         : index === workflow.approved.length ? 'Current' : 'Pending';
-      return `| ${stage.name} | ${status} | ${record ? `${new Date(record.time).toISOString()}${record.by ? ` · ${record.by}` : ''}` : ''} |`;
+      return `| ${stage.name} | ${status} | ${record ? `${new Date(record.time).toISOString()}${record.auto ? ' · automatic (setting)' : record.by ? ` · ${record.by}` : ''}` : ''} |`;
     })
   ];
   if (requirements.length) {
@@ -356,6 +358,7 @@ export interface EvidenceFile {
 const noStagePerson = 'The stage records that a person approved it, not who or where.';
 const noOldGate = 'The run is from before gates were recorded: who said yes, and where, are not known.';
 const noAutoPerson = 'The plan was approved by the setting xdevAi.squad.planApproval, not by a person.';
+const noAutoStage = 'The stage was approved by the setting xdevAi.squad.autoApprove, not by a person.';
 const noGitName = 'No person is recorded: git gave no user.name for the repository.';
 
 /**
@@ -403,7 +406,7 @@ export function evidenceFile(workflow: Workflow, runs: readonly TraceRun[]): Evi
     const person = record.by !== undefined && record.by !== 'human';
     timed.push({ time: record.time, gate: {
       what: 'stage', stage, at: time(record.time), ...(record.by ? { by: record.by } : {}),
-      ...note, ...(person ? {} : { noPerson: noStagePerson })
+      ...note, ...(record.from ? { from: record.from } : {}), ...(record.auto ? { auto: true as const, noPerson: noAutoStage } : person ? {} : { noPerson: noStagePerson })
     } });
   });
   for (const run of runs) {
@@ -421,7 +424,7 @@ export function evidenceFile(workflow: Workflow, runs: readonly TraceRun[]): Evi
   // Gates of the same millisecond keep the order they were read in: the stages in the order of the log, then the runs.
   // The gates of the runs go before the first stage of that millisecond that Squad completed, because approving a plan
   // completes the Plan stage, not the other way round. Two stages are never swapped.
-  const auto = (gate: EvidenceGate) => gate.what === 'stage' && !gate.from && gate.by === 'auto';
+  const auto = (gate: EvidenceGate) => gate.what === 'stage' && !gate.from && gate.by === 'auto' && !gate.auto;
   const ordered = timed.map((item, index) => ({ ...item, index })).sort((a, b) => a.time - b.time || a.index - b.index);
   const gates: EvidenceGate[] = [];
   for (let start = 0; start < ordered.length;) {
@@ -472,14 +475,14 @@ const checkWords: Record<string, string> = {
 function evidenceMarkdown(data: Evidence, workflow: Workflow, sha256: string): string {
   const inRepo = (repo: string | undefined) => repo && repo !== '.' ? ` (${cell(repo)})` : '';
   /** A stage that Squad completed from the runs. A stage approved since stages keep where has `from`, and its `by` is a person. */
-  const automatic = (gate: EvidenceGate) => gate.what === 'stage' && !gate.from && gate.by === 'auto';
+  const automatic = (gate: EvidenceGate) => gate.what === 'stage' && !gate.from && gate.by === 'auto' && !gate.auto;
   const what = (gate: EvidenceGate) => gate.what === 'stage' ? `Stage ${cell(gate.stage ?? '')} ${automatic(gate) ? 'completed' : 'approved'}`
     : `${{ plan: 'Plan approved', merge: 'Merge', push: 'Push', deploy: 'Deploy' }[gate.what]} · ${cell(gate.runTitle ?? '')}${inRepo(gate.repo)}`;
-  const who = (gate: EvidenceGate) => automatic(gate) ? 'Squad (automatic)'
+  const who = (gate: EvidenceGate) => automatic(gate) ? 'Squad (automatic)' : gate.auto ? 'automatic (setting)'
     : gate.what === 'stage' && !gate.from ? gate.noPerson ? 'a person, name not recorded' : cell(gate.by ?? '')
-      : !gate.from ? 'not recorded' : gate.auto ? 'automatic (setting)' : gate.by ? cell(gate.by) : 'no name in git';
+      : !gate.from ? 'not recorded' : gate.by ? cell(gate.by) : 'no name in git';
   const where = (gate: EvidenceGate) => gate.from === 'vscode' ? 'VS Code' : gate.from === 'page' ? 'xDev AI page' : gate.from === 'web' ? 'Operations web'
-    : gate.from === 'mcp' ? `MCP${gate.client ? ` (${cell(gate.client)})` : ''}` : automatic(gate) ? '—' : 'not recorded';
+    : gate.from === 'mcp' ? `MCP${gate.client ? ` (${cell(gate.client)})` : ''}` : automatic(gate) || gate.auto ? '—' : 'not recorded';
   const lines: string[] = [
     `# Evidence file${data.released ? '' : ' · Draft: not released'}`,
     '',

@@ -25,7 +25,7 @@ function setup(t, { level = 'run', account = 'off', confirmIn = 'vscode', answer
   const calls = [], audited = [], confirms = [];
   const squad = {
     approveSnapshots: new ApproveSnapshots(),
-    snapshot: () => ({ approver: 'human', runs: state.runs, plan: state.plan, workflow: state.workflow }),
+    snapshot: () => ({ ...(state.auto ? { autoApprove: true, approver: 'ai' } : { approver: 'human' }), runs: state.runs, plan: state.plan, workflow: state.workflow }),
     currentStep,
     pendingSource: () => ({
       kinds: [], runs: state.runs, busyRuns: [], currentStep, workflow: state.workflow, plan: state.plan, approver: 'human',
@@ -277,6 +277,90 @@ test('24: without the review token the dialog shows the whole list once, for con
       assert.deepEqual(w.calls.map(call => call[0]), ['approve', 'approveStage', 'runStep']);
     }
   }
+});
+
+test('auto approve: a batch is answered yes with no dialog and names no person; a merge in the list, and a review session, are as before', async t => {
+  const on = setup(t);
+  on.state.auto = true;
+  const { args } = await on.listed();
+  assert.equal((await on.call('squad_approve_all', args)).done, true);
+  assert.deepEqual(on.confirms, []);
+  const origins = on.calls.filter(([name]) => name !== 'runStep').map(([name, ...rest]) => [name, rest.at(-1)]);
+  assert.deepEqual(origins, [['approve', { from: 'mcp', via: 'approve-all', auto: true, switched: true }], ['approveStage', { by: undefined, from: 'mcp', via: 'approve-all', auto: true }]]);
+
+  const merge = setup(t, { kinds: ['plan', 'step', 'stage', 'merge'] });
+  merge.state.auto = true;
+  merge.state.runs.push(finished('m1', { verify: passed }));
+  const list = await merge.listed();
+  assert.ok(list.args.kinds.includes('merge'), list.args.kinds.join());
+  await merge.call('squad_approve_all', list.args);
+  assert.equal(merge.confirms.length, 1);
+  assert.equal(merge.calls.find(([name]) => name === 'approveStage').at(-1).auto, undefined, 'the person said yes to this one');
+
+  const review = setup(t);
+  review.state.auto = true;
+  await review.call('squad_approve_all', (await review.listed()).args, { review: true });
+  assert.equal(review.calls.find(([name]) => name === 'approveStage').at(-1).auto, undefined);
+});
+
+test('auto approve: xdev_workflow_request_approval approves a Design stage without a question, here and through xdev_confirm, and still asks for Release', async t => {
+  for (const confirmIn of ['vscode', 'client']) {
+    const w = setup(t, { confirmIn });
+    w.state.auto = true;
+    const { draft } = w.state.workflow;
+    const answer = await w.call('workflow_request_approval', { workflowId: 'w1', step: 1 });
+    assert.deepEqual([answer.approved, answer.automatic, answer.needsConfirmation], [true, true, undefined], confirmIn);
+    assert.deepEqual(w.calls.map(([name, id, step, output, , options]) => [name, id, step, output, options]), [['approveStage', 'w1', 1, draft, { from: 'mcp', auto: true }]]);
+
+    const release = setup(t, { confirmIn: 'client' });
+    release.state.auto = true;
+    Object.assign(release.state.workflow, { approved: ['a', 'b', 'c', 'd', 'e'], draft: 'Added health' });
+    assert.ok((await release.call('workflow_request_approval', { workflowId: 'w1', step: 5 })).confirmId);
+    assert.deepEqual(release.calls, []);
+  }
+});
+
+test('auto approve: merge, push, deploy, reset, and every deletion still ask, and a no leaves everything as it is', async t => {
+  const w = setup(t, { answer: false, account: 'manage' });
+  w.state.auto = true;
+  const run = finished('m1');
+  const did = [], change = name => async () => { did.push(name); };
+  const ask = name => async () => ({ title: `${name}?`, detail: '', label: name, apply: change(name) });
+  const { snapshot } = w.squad;
+  Object.assign(w.squad, {
+    snapshot: () => ({ ...snapshot(), runs: [run], chats: [{ id: 'c1', title: 'Old' }, { id: 'c2', title: 'New' }] }),
+    run: () => run, runTree: () => ({ record: run, tree: run.trees[0] }), changes: async () => [{ path: 'a.ts', repo: '.' }], servicesThatCannotStop: async () => [],
+    deleteChat: change('chat'), discardFile: change('file'), removeRun: change('run'), resetWorkflow: change('workflow'),
+    customizations: { requireTool() {}, read: () => ({ skills: [{ id: 's1', name: 'Old' }] }), removeSkill: change('skill') },
+    templates: { find: () => ({ id: 't1', name: 'Shape', stats: { uses: 1, delivered: 1 } }), remove: change('template') },
+    artifacts: { read: async () => ({ id: 'a1', name: 'Design', author: 'You' }), remove: change('artifact') },
+    delivery: {
+      merge: ask('merge'), push: ask('push'), deploy: ask('deploy'),
+      leftoverWorktrees: async () => [{ branch: 'xdev/old', path: '/old', repo: '.', merged: true }], cleanWorktrees: change('worktrees'),
+      storage: async () => ({ runs: [], folders: [{ name: 'old', bytes: 1 }], transcripts: { folders: 0, bytes: 0 } }), cleanStorage: change('storage'),
+      mcpServers: () => ({ servers: [{ name: 'db', removable: true }] }), removeMcpServer: change('server')
+    }
+  });
+  const calls = {
+    squad_merge: { runId: 'm1' }, squad_push: { runId: 'm1' }, squad_deploy: { runId: 'm1' }, workflow_reset: { workflowId: 'w1' }, squad_delete_chat: { chatId: 'c1' },
+    squad_discard_file: { runId: 'm1', file: 'a.ts' }, squad_remove_run: { runId: 'm1' }, squad_clean_worktrees: {}, squad_clean_storage: {}, skill_remove: { id: 's1' },
+    squad_template_remove: { id: 't1' }, artifact_remove: { name: 'Design' }, squad_mcp_server_remove: { name: 'db' }
+  };
+  for (const [index, [name, args]] of Object.entries(calls).entries()) {
+    await w.call(name, args);
+    assert.equal(w.confirms.length, index + 1, `${name} asks`);
+  }
+  assert.deepEqual(did, []);
+});
+
+test('auto approve: a draft whose role said it is not done still asks, alone and in a batch', async t => {
+  const { draftSaved } = require('../dist/squad-auto.js');
+  const w = setup(t, { confirmIn: 'client' });
+  w.state.auto = true;
+  draftSaved(w.squad, 'w1', 1, 'Lead did not finish the Design draft.');
+  assert.ok((await w.call('workflow_request_approval', { workflowId: 'w1', step: 1 })).confirmId);
+  await w.call('squad_approve_all', (await w.listed()).args);
+  assert.equal(w.confirms.length, 1);
 });
 
 test('24: a no in the dialog changes nothing, writes one approve_all entry with ok false, and uses the snapshot up', async t => {

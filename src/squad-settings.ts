@@ -176,8 +176,8 @@ export function squadSettings(host: SettingsHost) {
     return { templates: templateModes.find(candidate => candidate === mode) ?? 'off' };
   }
 
-  /** `xdevAi.squad.planApproval` and `xdevAi.squad.approver`; unset or unknown values leave every decision to the user. */
-  function approval(): Pick<SquadOptions, 'planApproval' | 'approver'> {
+  /** `xdevAi.squad.autoApprove`, else `xdevAi.squad.planApproval` and `xdevAi.squad.approver`; unset or unknown values leave every decision to the user. */
+  function approval(): Pick<SquadOptions, 'planApproval' | 'approver' | 'autoApprove'> {
     return approvalSettings(key => host.settings.get(`xdevAi.squad.${key}`));
   }
 

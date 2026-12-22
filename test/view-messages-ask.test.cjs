@@ -22,12 +22,12 @@ const table = {
   squadChat: {
     asks: ['approve', 'deleteChat', 'runDiscard', 'runPush', 'runDeploy', 'runMerge', 'runCombine', 'runFinish', 'runRemove', 'runSaveTemplate'],
     inside: ['runRequestChanges', 'runVerify', 'runResolve', 'stepRun', 'stepAnswer', 'stepTerminal', 'runResume', 'stepDone', 'stepSkip'],
-    free: ['send', 'discard', 'stop', 'newChat', 'openChat', 'runDiff', 'runChanges', 'runOpenFile', 'runHealth', 'runDeployLink', 'runLink', 'runOpen', 'runTranscript', 'settings', 'terminal',
+    free: ['send', 'discard', 'stop', 'autoApproveOff', 'newChat', 'openChat', 'runDiff', 'runChanges', 'runOpenFile', 'runHealth', 'runDeployLink', 'runLink', 'runOpen', 'runTranscript', 'settings', 'terminal',
       // These open the page or the command that asks by itself.
       'addProfile', 'knowledge', 'assignAll']
   },
   workspace: {
-    asks: ['override', 'reset', 'saveSkill', 'removeSkill', 'syncFolder', 'syncProfiles', 'removeMemory', 'removeArtifact', 'addArtifact'],
+    asks: ['override', 'reset', 'saveSkill', 'removeSkill', 'syncFolder', 'syncProfiles', 'removeMemory', 'removeArtifact', 'addArtifact', 'autoApprove'],
     inside: ['start', 'approve', 'draft', 'plan', 'verify', 'addMemory', 'pinMemory', 'editMemory', 'moveMemory', 'setTool'],
     free: ['report', 'stop', 'copy', 'dismissGone', 'openArtifact', 'openArtifactLink', 'manageMcp', 'nativeTools', 'nativeSkills']
   },
@@ -113,6 +113,8 @@ const cases = {
   },
   workspace: {
     override: { message: { id: 'w1', step: 0 }, does: 'approveStage' },
+    // Turning it off asks nothing: squad-auto-switch.test.cjs.
+    autoApprove: { message: { on: true }, does: 'settings.update' },
     reset: { message: { id: 'w1' }, does: 'resetWorkflow' },
     saveSkill: { message: { name: 'Review', description: 'How to review', instructions: 'Look.', enabled: true }, does: 'syncProfiles', refusal: /The skill was not saved/ },
     removeSkill: { message: {}, before: async ({ controller }) => { await controller.teamChat.customizations.saveSkill({ name: 'Old', description: 'Old skill', instructions: 'x', enabled: true }); return { id: controller.teamChat.customizations.read().skills[0].id }; }, does: 'syncProfiles' },

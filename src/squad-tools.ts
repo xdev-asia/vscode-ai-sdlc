@@ -60,11 +60,13 @@ async function invoke(
   }
 }
 
-/** With automatic plan approval, Squad chat tools run without confirmation dialogs. */
-function autoApprove(): boolean {
+function approval() {
   const config = vscode.workspace.getConfiguration('xdevAi.squad');
-  return approvalSettings(key => config.get(key)).planApproval === 'auto';
+  return approvalSettings(key => config.get(key));
 }
+
+/** With automatic plan approval, Squad chat tools run without confirmation dialogs. */
+const autoApprove = () => approval().planApproval === 'auto';
 
 function formatReplies(entries: SquadChatEntry[]): string {
   return entries.map(({ author, profile, text }) => `${author}${profile ? ` (${profile})` : ''}\n${text}`).join('\n\n');
@@ -152,7 +154,8 @@ export function registerSquadTools(context: vscode.ExtensionContext, squad: Squa
         if (choice !== approve) return 'The user declined the xDev Squad plan. The plan is still pending.';
         squad.customizations.requireTool('xdev_squad_plan');
         const started = Date.now();
-        const run = await squad.approve(plan.id, signal, vscode.workspace.getConfiguration('xdevAi.squad').get('approver') ?? 'human', undefined, { from: 'vscode', ...(auto ? { auto } : {}) });
+        const now = approval();
+        const run = await squad.approve(plan.id, signal, now.approver, undefined, { from: 'vscode', ...(auto ? { auto } : {}), ...(now.autoApprove ? { switched: true } : {}) });
         const approved = await run.finished;
         // A parallel plan makes several runs; they start together, as many as may work now.
         const records = autoApprove() ? (squad.snapshot().runs ?? []).filter(candidate => candidate.status === 'active' && candidate.time >= started) : [];
@@ -191,8 +194,9 @@ export function registerSquadTools(context: vscode.ExtensionContext, squad: Squa
             : `All ${stagesOf(workflow).length} stages are approved.`;
         }
         if (input?.action !== 'draft') throw new Error('Choose view or draft.');
-        const run = await squad.draftStage(input.workflowId, input.step, signal);
-        return `${formatReplies(await run.finished)}\n\nReview and approve the result in xDev Squad → Workflow.`;
+        const run = await squad.draftStage(input.workflowId, input.step, signal, { client: true });
+        const replies = formatReplies(await run.finished), { workflow } = squad.snapshot();
+        return `${replies}\n\n${workflow && workflow.id === input.workflowId && workflow.approved.length > Number(input.step) ? 'The stage is approved. Use view for the next one.' : 'Review and approve the result in xDev Squad → Workflow.'}`;
       });
     }
   });

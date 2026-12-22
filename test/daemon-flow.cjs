@@ -7,7 +7,7 @@ const { open, until } = require('./daemon-page.cjs');
 
 /**
  * Answers with the shape the run asks for: Lead's plan (`tasks`), a verdict that passes, or a worker's report. A brief with "Write FILE" writes
- * that file; one with "Wait for PATH" ends once that path exists.
+ * that file; one with "Wait for PATH" ends once that path exists. A stage of a workflow gets a document of one requirement.
  */
 const standIn = tasks => `
 const { existsSync, writeFileSync } = require('node:fs');
@@ -16,7 +16,7 @@ let input = '';
 process.stdin.on('data', chunk => { input += chunk; });
 process.stdin.on('end', async () => {
   const schema = process.argv[process.argv.indexOf('--json-schema') + 1] ?? '';
-  const task = String(JSON.parse(input).task ?? '');
+  const request = JSON.parse(input), task = String(request.task ?? '');
   let output;
   if (schema.includes('"tasks"')) output = { reply: 'The tasks.', tasks: ${JSON.stringify(tasks)} };
   else if (schema.includes('"verdict"')) output = { verdict: 'pass', reason: 'It is what was asked.' };
@@ -25,7 +25,8 @@ process.stdin.on('end', async () => {
     while (wait && !existsSync(wait)) await new Promise(resolve => setTimeout(resolve, 20));
     const file = /Write (\\S+\\.md)/.exec(task)?.[1];
     if (file) writeFileSync(file, 'new\\n');
-    output = { status: 'done', summary: file ? 'Wrote ' + file + '.' : 'It is fine.', files_changed: file ? [file] : [], tests: '', memory: [] };
+    output = { status: 'done', summary: file ? 'Wrote ' + file + '.' : 'It is fine.', files_changed: file ? [file] : [], tests: '', memory: [],
+      ...(request.instruction ? { artifacts: [{ name: 'Draft', kind: 'markdown', content: '# Draft\\n- REQ-1: NEW.md is there' }] } : {}) };
   }
   console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0, num_turns: 1, session_id: 's-' + process.pid, structured_output: output }));
 });

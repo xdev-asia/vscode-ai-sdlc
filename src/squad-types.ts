@@ -132,6 +132,8 @@ export interface SquadOptions {
   /** 'auto' approves Lead's plan and runs its first step; later steps follow `approver`. */
   planApproval: 'manual' | 'auto';
   approver: Approver;
+  /** The stages of a workflow and the two MCP approvals go on without a person (xdevAi.squad.autoApprove). It brings `planApproval` 'auto' and the approver 'ai'. */
+  autoApprove?: boolean;
   /** 'role' uses each role's account; the others spread worker steps over the account pool. */
   accountPool: PoolMode;
   /** Account names or ids in the pool; empty uses every Claude Code account. A Codex account is in the pool only when named. */
@@ -266,10 +268,11 @@ export const limitMemoryMs = 30 * 60_000;
 export const parallelLimit = 8;
 
 /**
- * Reads the two settings that let a run go on without the user. Automation is opt-in: a value that is
- * unset or unknown means the user approves each plan and starts each step.
+ * Reads the settings that let a run go on without the user. Automation is opt-in: a value that is
+ * unset or unknown means the user approves each plan and starts each step. `autoApprove` decides the other two.
  */
-export function approvalSettings(read: (key: 'planApproval' | 'approver') => unknown): Pick<SquadOptions, 'planApproval' | 'approver'> {
+export function approvalSettings(read: (key: 'planApproval' | 'approver' | 'autoApprove') => unknown): Pick<SquadOptions, 'planApproval' | 'approver' | 'autoApprove'> {
+  if (read('autoApprove') === true) return { planApproval: 'auto', approver: 'ai', autoApprove: true };
   const approver = read('approver');
   return {
     planApproval: read('planApproval') === 'auto' ? 'auto' : 'manual',
@@ -430,6 +433,8 @@ export interface RunRecord {
   time: number;
   status: 'active' | 'done' | 'stopped';
   approver?: Approver;
+  /** The approver is the one xdevAi.squad.autoApprove brought: once that is off, the steps follow xdevAi.squad.approver again. */
+  autoApprove?: boolean;
   steps: RunStep[];
   trees?: RunTree[];
   /** When the run was committed. */
@@ -475,6 +480,8 @@ export interface GateOrigin {
   client?: string;
   by?: string;
   auto?: boolean;
+  /** xdevAi.squad.autoApprove chose the approver of the run, not the one who said yes. */
+  switched?: boolean;
   /** The yes was one of an approve-all batch. */
   via?: 'approve-all';
 }

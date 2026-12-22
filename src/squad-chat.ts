@@ -36,7 +36,7 @@ import {
 } from './squad-types';
 import { dataNote, knowledgeChanged, knowledgeUnchecked, knowledgeWithheld, readOnlyGitNote, roleInstructions, textOnly, workerText } from './squad-prompts';
 import {
-  approveStage, commentOnIssue, currentStage, draftStage, evidenceFileOf, keepEvidence, linkedRuns, onDidRelease, planStage, resetWorkflow, stageBy, stageRequest,
+  approveStage, commentOnIssue, currentStage, draftStage, evidenceFileOf, keepEvidence, linkedRuns, onDidRelease, planStage, resetWorkflow, stageBy, stageRequest, startStage,
   startWorkflow, startWorkflowFromSpec, submitStageDraft, traceRuns, verifyStage, withIssue, workflowReportOf
 } from './squad-workflow';
 import {
@@ -92,6 +92,13 @@ export class SquadChat {
   private writes = Promise.resolve();
   /** Counts Stop run presses, so an automatic start does not continue after one. */
   private stops = 0;
+  /** @internal */ stopCount(): number { return this.stops; }
+  /** Who waits until nothing works in this window. */
+  private readonly idlers: (() => void)[] = [];
+  /** Resolves once nothing works in this window. @internal */
+  async idle(): Promise<void> {
+    while (this.active) await new Promise<void>(resolve => { this.idlers.push(resolve); });
+  }
   /** When each account last reached its usage limit in this window, by account id. @internal */
   readonly limited = new Map<string, number>();
   /** The knowledge folders this window already said it kept from a worker, with the reason, so it is said once. @internal */
@@ -149,6 +156,7 @@ export class SquadChat {
       leadSession: lead && options.leadSessionTurns > 0 ? { turns: lead.turns, max: options.leadSessionTurns } : undefined,
       planApproval: options.planApproval,
       approver: options.approver,
+      autoApprove: options.autoApprove,
       accountPool: options.accountPool,
       onLimit: options.onLimit,
       /** How often a stopped step may continue its session; the view offers Continue below it. */
@@ -388,7 +396,7 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
     });
     if (role !== 'Lead' || options.planApproval !== 'auto') return started;
     const stops = this.stops;
-    return { finished: started.finished.then(entries => this.autoStart(entries, options, stops)) };
+    return { finished: started.finished.then(entries => this.autoStart(entries, stops)) };
   }
 
   /**
@@ -396,17 +404,28 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
    * follow the approver: with "ai", each passing review starts the next one. Anything that needs a choice,
    * such as a repository, leaves the plan or the run waiting in the panel.
    */
-  private async autoStart(entries: SquadChatEntry[], options: SquadOptions, stops: number): Promise<SquadChatEntry[]> {
+  private async autoStart(entries: SquadChatEntry[], stops: number): Promise<SquadChatEntry[]> {
     const plan = this.read().plan;
-    if (!plan || this.stops !== stops) return entries;
+    // Lead worked for a while: the setting is read again before the approval, and before the first step.
+    const goes = () => this.stops === stops && this.options().planApproval === 'auto';
+    if (!plan || !goes()) return entries;
+    const now = this.options();
     try {
       const begun = Date.now();
-      const approved = await this.approve(plan.id, undefined, options.approver, undefined, { from: 'vscode', auto: true });
+      const approved = await this.approve(plan.id, undefined, now.approver, undefined, { from: 'vscode', auto: true, switched: now.autoApprove });
       const prepared = await approved.finished;
       const records = (this.read().runs ?? []).filter(candidate => candidate.status === 'active' && candidate.request === plan.prompt && candidate.time >= begun);
-      if (!records.length || this.stops !== stops) return [...entries, ...prepared];
+      if (!records.length || !goes()) return [...entries, ...prepared];
       // One run starts its first step. The runs of a parallel plan start together, as many as may work now.
-      return [...entries, ...prepared, ...await this.startRuns(records.slice(0, plan.parallel ? records.length : 1).map(record => record.id))];
+      let left = records.slice(0, plan.parallel ? records.length : 1).map(record => record.id);
+      const replies: SquadChatEntry[] = [];
+      do {
+        const batch = left.splice(0, Math.max(1, this.options().maxParallel - this.runsWorking()));
+        replies.push(...await this.startRuns(batch));
+        // Nobody starts the runs that found no free place with auto approve, so they start here. One that a person took meanwhile is theirs.
+        left = left.filter(id => { const saved = this.run(id); return saved?.status === 'active' && !this.busyRun(id) && saved.steps.every(step => !step.attempts); });
+      } while (left.length && goes() && this.options().autoApprove);
+      return [...entries, ...prepared, ...replies];
     } catch (error) {
       const text = `Automatic start paused: ${error instanceof Error ? error.message : 'unknown error'} Continue in the panel.`;
       await this.write(state => state.entries.push({ author: 'Squad', text })).catch(() => undefined);
@@ -562,9 +581,9 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
     // The checks of a run are work on it too, though no step: a command that will not end is stopped here.
     for (const [runId, checks] of this.verifying) if (id === undefined || runId === id) checks.controller?.abort();
     const jobs = [...this.working.values()].filter(job => id === undefined || job.key === id || job.claims.has(String(id)));
-    if (!jobs.length) return;
-    // An automatic start gives up only when the chat request itself, or everything, is stopped.
+    // An automatic start gives up only when the chat request itself, or everything, is stopped, also between two stages.
     if (id === undefined || jobs.some(job => !job.key)) this.stops++;
+    if (!jobs.length) return;
     for (const job of jobs) {
       job.status = 'Stopping…';
       job.controller.abort();
@@ -795,6 +814,7 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
       leadSessionTurns: Math.max(0, Math.min(100, Math.floor(Number(options.leadSessionTurns) || 0))),
       planApproval: options.planApproval === 'auto' ? 'auto' : 'manual',
       approver: approvers.find(candidate => candidate === options.approver) ?? 'human',
+      autoApprove: options.autoApprove === true,
       accountPool: poolModes.find(candidate => candidate === options.accountPool) ?? 'role',
       poolAccounts: Array.isArray(options.poolAccounts) ? options.poolAccounts.filter(item => typeof item === 'string') : [],
       onLimit: options.onLimit === 'switch' ? 'switch' : 'stop',
@@ -936,6 +956,7 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
         // Work that ended meanwhile may have kept the marker for this start; nothing is in flight now.
         clearInterval(this.heartbeat);
         this.heartbeat = undefined;
+        for (const go of this.idlers.splice(0)) go();
         void this.write(state => {
           if (!this.working.size && typeof state.inFlight === 'object' && state.inFlight.owner === this.owner) state.inFlight = undefined;
         }).catch(() => undefined);
@@ -985,6 +1006,7 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
         if (!this.working.size) {
           clearInterval(this.heartbeat);
           this.heartbeat = undefined;
+          for (const go of this.idlers.splice(0)) go();
         }
         this.changed();
       }
@@ -1077,14 +1099,15 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
 
   // The SDLC workflow: squad-workflow.ts.
   /** @internal */ stageBy(by: string | undefined, from: GateFrom, via?: StageRecord['via']): Promise<Pick<StageRecord, 'person' | 'from' | 'via'>> { return stageBy(this, by, from, via); }
-  startWorkflow(input: unknown, issueInput?: unknown): Promise<void> { return startWorkflow(this, input, issueInput); }
-  startWorkflowFromSpec(source: SpecSource | string, input?: unknown): Promise<void> { return startWorkflowFromSpec(this, source, input); }
+  startWorkflow(input: unknown, issueInput?: unknown, options?: { client?: boolean }): Promise<void> { return startWorkflow(this, input, issueInput, options); }
+  startWorkflowFromSpec(source: SpecSource | string, input?: unknown, options?: { client?: boolean }): Promise<void> { return startWorkflowFromSpec(this, source, input, options); }
   submitStageDraft(id: unknown, step: unknown, input: unknown): Promise<void> { return submitStageDraft(this, id, step, input); }
-  approveStage(id: unknown, step: unknown, input: unknown, approval?: { draft: string; signal: AbortSignal }, options?: { override?: boolean; by?: string; from?: GateFrom; via?: StageRecord['via'] }): Promise<void> { return approveStage(this, id, step, input, approval, options); }
+  approveStage(id: unknown, step: unknown, input: unknown, approval?: { draft: string; signal: AbortSignal }, options?: { override?: boolean; by?: string; from?: GateFrom; via?: StageRecord['via']; auto?: boolean }): Promise<void> { return approveStage(this, id, step, input, approval, options); }
   /** @internal */ commentOnIssue(workflowId: string, kind: 'release' | 'mergeRequest', body: string): Promise<void> { return commentOnIssue(this, workflowId, kind, body); }
   resetWorkflow(id: unknown): Promise<void> { return resetWorkflow(this, id); }
   stageRequest(id: unknown, step: unknown): { instruction: string; brief: string; approved: { stage: string; result: string }[]; skills: Pick<Skill, 'name' | 'instructions'>[]; memory?: string[]; requirements?: { id: string; text: string }[]; runs?: TraceRun[]; checks?: VerifyCheck[] } { return stageRequest(this, id, step); }
-  draftStage(id: unknown, step: unknown, signal?: AbortSignal): Promise<StartedRun> { return draftStage(this, id, step, signal); }
+  draftStage(id: unknown, step: unknown, signal?: AbortSignal, options?: { client?: boolean }): Promise<StartedRun> { return draftStage(this, id, step, signal, options); }
+  /** @internal */ startStage(id: unknown, step: unknown, signal?: AbortSignal): Promise<StartedRun> { return startStage(this, id, step, signal); }
   planStage(id: unknown, step: unknown, signal?: AbortSignal): Promise<StartedRun> { return planStage(this, id, step, signal); }
   verifyStage(id: unknown, step: unknown, signal?: AbortSignal): Promise<StartedRun> { return verifyStage(this, id, step, signal); }
   onDidRelease(listener: (workflowId: string) => void): { dispose(): void } { return onDidRelease(this, listener); }

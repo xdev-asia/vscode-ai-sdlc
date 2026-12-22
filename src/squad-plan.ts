@@ -502,7 +502,7 @@ export async function approve(chat: SquadChat, id: unknown, signal?: AbortSignal
         }
         records.push({
           id: runId, request: plan.prompt, prompt: shorten(groups.length > 1 ? `${group[0].role}: ${group[0].brief}` : plan.prompt, 500),
-          time: Date.now(), status: 'active', approver, costUsd: 0, ...(batch ? { title: group[0].brief, batch } : {}),
+          time: Date.now(), status: 'active', approver, ...(origin.switched ? { autoApprove: true } : {}), costUsd: 0, ...(batch ? { title: group[0].brief, batch } : {}),
           sessions: [], steps: group.map(job => ({ ...job, status: 'pending' })), ...(trees.length ? { trees } : {}), ...(plan.template ? { template: plan.template } : {})
         });
       }
@@ -542,6 +542,7 @@ export async function approve(chat: SquadChat, id: unknown, signal?: AbortSignal
       await chat.artifacts?.removeDigests(plan.id).catch(() => undefined);
       throw error;
     });
+    if (origin.auto && origin.switched) chat.host?.audit?.('auto_approve', true, { kind: 'plan', planId: plan.id, runs: records.map(record => record.id) });
     // One use per approval, however many runs the plan made.
     if (plan.template) await chat.templates.use(plan.template).catch(() => undefined);
   });

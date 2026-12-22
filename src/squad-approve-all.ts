@@ -388,7 +388,7 @@ export async function executeOffer(squad: ApproveSquad, offer: ObserveOffer, ori
   const snapshot = squad.snapshot();
   if (offer.kind === 'plan') {
     const known = new Set(snapshot.runs.map(run => run.id));
-    const started = await squad.approve(offer.plan, undefined, snapshot.approver, undefined, origin);
+    const started = await squad.approve(offer.plan, undefined, snapshot.approver, undefined, snapshot.autoApprove ? { ...origin, switched: true } : origin);
     const entries = await started.finished;
     const runs = squad.snapshot().runs.filter(run => !known.has(run.id));
     if (!runs.length) throw new Error(entries.at(-1)?.text ?? 'The run could not be prepared.');
@@ -409,7 +409,7 @@ export async function executeOffer(squad: ApproveSquad, offer: ObserveOffer, ori
       if (stage.kind === 'release' || /^release$/i.test(stage.name.trim())) throw new BatchRefusal('A Release stage is approved alone, not in a batch.');
     }
     await squad.approveStage(workflow.id, workflow.approved.length, workflow.draft, { draft: workflow.draft, signal: new AbortController().signal },
-      { by: origin.by, from: origin.from, ...(origin.via ? { via: origin.via } : {}) });
+      { by: origin.by, from: origin.from, ...(origin.via ? { via: origin.via } : {}), ...(origin.auto ? { auto: true } : {}) });
     return 'The stage is approved.';
   }
   const web = squad.delivery?.web;

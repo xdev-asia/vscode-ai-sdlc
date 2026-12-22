@@ -49,7 +49,10 @@ function mountSquadWorkspace(vscode) {
   }
 
   function renderWorkflow() {
-    const { workflow, busy, plan, status, workflowIssue, runs = [] } = state.teamChat;
+    const { workflow, busy, plan, status, workflowIssue, autoApprove, runs = [] } = state.teamChat;
+    byId('workflow-auto-text').textContent = autoApprove ? 'Auto approve is on: the stages go on by themselves up to a Release draft that waits.' : 'You approve each stage.';
+    byId('workflow-auto-text').classList.toggle('on', Boolean(autoApprove));
+    byId('workflow-auto').textContent = autoApprove ? 'Turn off' : 'Turn on auto approve…';
     const stages = stageList(workflow);
     const step = workflow?.approved.length ?? 0;
     const stage = workflow ? stages[step] : undefined;
@@ -77,7 +80,7 @@ function mountSquadWorkspace(vscode) {
         const title = document.createElement('summary');
         const text = document.createElement('p');
         const record = workflow.log?.[index];
-        title.textContent = `${stages[index]?.name ?? `Stage ${index + 1}`}${record?.by === 'auto' ? ' · completed by Squad' : ''}${record?.override ? ' · failing checks' : ''}`;
+        title.textContent = `${stages[index]?.name ?? `Stage ${index + 1}`}${record?.auto ? ' · approved automatically' : record?.by === 'auto' ? ' · completed by Squad' : ''}${record?.override ? ' · failing checks' : ''}`;
         text.textContent = result;
         text.className = 'preserve-lines';
         item.append(title, text);
@@ -771,6 +774,7 @@ function mountSquadWorkspace(vscode) {
   byId('artifact-add').addEventListener('click', () => send('addArtifact', {}, 'memory'));
   byId('native-tools').addEventListener('click', () => send('nativeTools'));
   byId('manage-mcp').addEventListener('click', () => byId('show-mcp').click());
+  byId('workflow-auto').addEventListener('click', () => send('autoApprove', { on: !state?.teamChat.autoApprove }, 'workflow'));
   const sendMcp = (action, args = {}) => send(action, args, 'mcp', 'mcp');
   byId('mcp-setup').addEventListener('click', () => sendMcp('setup'));
   byId('mcp-toggle').addEventListener('click', () => sendMcp(state?.mcp?.running ? 'stop' : 'start'));

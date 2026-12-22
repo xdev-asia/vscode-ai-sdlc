@@ -25,7 +25,7 @@ import type { VerifyCheck } from './workflow';
 import type { SquadChat } from './squad-chat';
 import {
   checksStopped, claudeAgent, continuableCauses, formatCost, formatTokens, gateChanges, historyLimit, limitMemoryMs, runName, ServiceFailure, shorten, stepLogLimit, stoppedWork, tokensUsed,
-  workerCli, type ActiveRun, type Agent, type AgentKind, type CliAgent, type GateVerdict, type Job, type ResumedSession, type RunRecord, type RunService,
+  workerCli, type ActiveRun, type Agent, type AgentKind, type Approver, type CliAgent, type GateVerdict, type Job, type ResumedSession, type RunRecord, type RunService,
   type RunSession, type RunStep, type RunTree, type StartedRun, type StepActivity, type StepChecks, type StepFix, type StepGate, type StepRaise, type StablePromptMode, type StepStatus, type TerminalKnowledge, type Thread,
   type WorkerHost, type ServicesConfig
 } from './squad-types';
@@ -36,6 +36,7 @@ import {
 import { releaseDigests, stepDigests } from './squad-digest';
 import { keepPlanned } from './squad-templates';
 import { prunedLine, refusedLine } from './squad-memory';
+import { buildDone } from './squad-auto';
 import { completeBuild } from './squad-workflow';
 
 /**
@@ -346,7 +347,7 @@ async function nextFix(chat: SquadChat, id: string, index: number, run: ActiveRu
   const session = record.sessions.slice(state.since).reverse().find(item => item.step === index && item.profileId === step.accountId)?.sessionId;
   const budget = stepBudget(chat, record, step);
   // With the approver "human" the person waits after every step, so 'fix' reports as 'report' does.
-  const why = options.stepChecks !== 'fix' || (record.approver ?? 'human') === 'human' || step.resolves ? ''
+  const why = options.stepChecks !== 'fix' || approverOf(chat, id) === 'human' || step.resolves ? ''
     : state.rounds >= options.maxFixRounds ? ` ${step.role} had ${state.rounds} fix round${state.rounds === 1 ? '' : 's'}, the most xdevAi.squad.maxFixRounds (${options.maxFixRounds}) allows.`
       : state.hash === hash ? ` The last fix round left the same failures, so no other round runs.`
         : !session ? ` ${step.role}'s run left no session to resume, so its failures are reported instead of sent back to it.`
@@ -809,10 +810,11 @@ export async function runStep(chat: SquadChat, id: unknown, briefInput?: unknown
         current = { ...current, fix: next.fix, raise: next.raise, agent: moved ? chat.verify(moved, await chat.directory()) : current.agent };
         continue;
       }
-      const approver = chat.run(record.id)?.approver ?? 'human';
+      const approver = approverOf(chat, record.id);
       if (approver === 'human') break;
       const verdict = await chat.gateStep(record.id, current.index, run);
-      if (approver !== 'ai' || verdict !== 'pass') break;
+      // The switch may have been turned off while Lead read.
+      if (approver !== 'ai' || verdict !== 'pass' || approverOf(chat, record.id) !== 'ai') break;
       const saved = chat.run(record.id);
       const next = saved ? chat.currentStep(saved) : -1;
       if (!saved || next < 0) break;
@@ -826,6 +828,12 @@ export async function runStep(chat: SquadChat, id: unknown, briefInput?: unknown
     }
     await chat.afterStep(record.id, run);
   }, record.id);
+}
+
+/** Who approves the steps of the run now: a run whose approver xdevAi.squad.autoApprove brought follows the settings of this moment. */
+function approverOf(chat: SquadChat, id: string): Approver {
+  const record = chat.run(id);
+  return (record?.autoApprove ? chat.options().approver : record?.approver) ?? 'human';
 }
 
 /** The runs a line about the stablePrompt flag was said for, per chat: once per run is enough. */
@@ -1838,6 +1846,7 @@ export async function closeRun(chat: SquadChat, id: string, status: 'done' | 'st
     }
   }
   await chat.stopServices(id, run);
+  let built: string | undefined;
   // A step still in a terminal is skipped below; with the knowledge repository it is compared as at Mark step done, after
   // the commits and the services, just before the write.
   await checkedWrite(chat, id, (saved, state, checks) => {
@@ -1874,9 +1883,10 @@ export async function closeRun(chat: SquadChat, id: string, status: 'done' | 'st
           ? `Committed ${files} changed file${files === 1 ? '' : 's'} to ${branch}${trees.length > 1 ? ` in ${committed.map(tree => repoName(tree.target)).join(', ')}` : ''}${cost ? ` · ${cost}` : ''}.${issues.length ? ` Not committed: ${issues.join('; ')}.` : ''} Review the run below, then merge, push, or remove it.`
           : `No file changes on ${branch}${cost ? ` · ${cost}` : ''}.`;
     state.entries.push({ author: 'Squad', run: id, text });
-    completeBuild(state);
+    built = completeBuild(state);
     return [...checks.keys()];
   }, update => chat.write(update, run));
+  if (built) buildDone(chat, built);
   // The run is over: when it was the last one of its plan that was open, the plan's spec digests have no use.
   await releaseDigests(chat, record);
 }
