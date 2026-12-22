@@ -1,6 +1,6 @@
 # Standalone daemon, phase 2 (Squad and MCP): the code plan
 
-Status: approved by the reviewer on 2026-12-22, with the recommended answer to each open question, as step W1 of `docs/specs/2026-12-22-standalone-server-design.md`. Not built yet.
+Status: approved by the reviewer on 2026-12-22, with the recommended answer to each open question, as step W1 of `docs/specs/2026-12-22-standalone-server-design.md`. Built on branch `feat/w1-squad-in-daemon`; what differs from this text is in part 13.
 
 Source of truth: `docs/specs/2026-12-12-standalone-web-design.md` (called **the design** below): parts 2.2, 3.2, 3.3, 3.4, 3.7, 3.8, 3.9, 3.10, and part 5, "Phase 2: Squad and MCP". This plan says how to build that phase: first 0b (the ports of the Squad and MCP files), then 2A (the daemon's per-project core), 2B (the views in frames), and 2C (checks 2.1 to 2.9).
 
@@ -683,3 +683,34 @@ Models: Haiku 5.5, Sonnet 5.5, Opus 5.5. Effort: low, medium, high. "par" means 
 6. **A core per open project, or per open trusted project**: the task brief says trusted; design 3.8 and 3.9 say a core per open project and MCP only when trusted. Recommended: the design's.
 7. **MCP confirmation with no shell**: waits (design 3.9) while a modal `HostUi` request is refused (design 3.2). Recommended: both as written; the MCP confirmation is not a `HostUi` modal (part 6.3).
 8. **`runOpen` under the daemon** (`vscode.openFolder`): runs `xdevAi.web.editorCommand` with the folder, or is refused when the setting is empty. Recommended: yes.
+
+## 13. Changes while building
+
+What was built follows the parts above, except:
+
+| Part | As built | Why |
+| --- | --- | --- |
+| 2.1 | `HostUi.pickMany`, `PickItem.icon`, `report` of a progress, `HostWorkspace.name()` | The Squad files used them |
+| 2.1 | `src/folder-watch.ts` over `node:fs.watch`, in the core | Question 2, as recommended |
+| 4.3 | `XdevMcpCoreOptions.ask` (optional), `showWaiting(waiting, settled)`, `hostName` in the set-up texts | A waiting confirmation is a request of the page, which settles when any page answers |
+| 5.1 | `SquadSurface.manageMcp()`; `receive(message, page)` with `page = { alive, reply }` | An answer goes to the frame that asked, and to none when it is gone |
+| 6.2 | A question goes to every open page; the first answer settles it for all | A person has several tabs |
+| 6.4 | The pool's quota of Claude accounts is read in the daemon (`AccountQuotas`) | Without it the pool chose without quota |
+| 6.4 | A project that is not trusted can be looked at, and every message that acts is refused; losing the trust, or the project, stops its work and cancels its questions | Its views took every message: a worker and a worktree ran the project's hooks. VS Code does not start the extension there |
+| 6.4 | What Squad asks by itself (the terms of shared accounts, the consent of the team board) is asked when a page shows Squad | With no page open the question was lost |
+| 6.4 | The task a Board follows is kept per page | Two pages took it from each other |
+| 6.4 | A yes on the page is recorded as `page` (`GateFrom`), shown as "xDev AI page" in the evidence file | It was recorded as given in VS Code |
+| 7.1 | The kept state and the first theme travel in the fragment of the frame's address; the theme is `data-theme` on `<html>`; `prelude` is in `<head>`, before the view's style | The views read `getState()` while they load |
+| 7.2 | A frame stays mounted while its tab is hidden, and gets the answer of its action there; when the connection is lost it is told so | A draft or a scroll position is kept; a view that gets no answer lets the person do nothing more |
+| 7.2 | A text and a question show in the order they came | The draft of a teammate's stage was hidden behind the question about it |
+| 7.2 | `pickFile` of the page is a field for a path that the daemon checks | A browser gives no path of a file |
+| 8 | 2.3, 2.4 and 2.6 are in `test/daemon-project-core.test.cjs`; the environment of a real terminal is in `test/daemon-mcp.test.cjs` | One set-up for all three |
+| 8 | `e2e/run-web-view.cjs` (`npm run test:browser`): the frames in Chrome | jsdom loads no frame, so the sandbox and its CSP had no test |
+| 8.2 | The question about a plan says who approves its steps | The frame sends it with the approval |
+| 8.1 | `workspace.approve` does not ask: approving Release commits the changelog in the worktrees of the runs, and comments on the issue only when that setting is on; it does not merge or push | Read in the code, as 8.2 asked |
+
+**Found while building, not part of phase 2.** The service, worktree set-up and check commands of a project's own settings (`.vscode/settings.json`, the workspace file) need an
+agreement that `command-agreement-command.ts` asks for and keeps; the design ports that file in phase 3. Until then the daemon reads every such command as not agreed to, and nothing on the
+page or over its MCP server can agree: `xdev_squad_agree_commands` answers that it is not available. A step does not start where service or set-up commands wait, and the checks of a run
+fail without running, so the Verify stage of such a project cannot pass from the page. Commands at the user level need no agreement.
+Run in the daemon: a project with set-up and check commands of its own reads both as `needed`, and a user-level check list reads as `own`. What a step and the checks do then was read in `squad-run.ts` and `command-agreement.ts`, not run in the daemon.

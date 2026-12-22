@@ -80,7 +80,7 @@ The core already reaches the host through interfaces in several places: `WorkerH
 | `command-agreement-command.ts` | 544 | settings `inspect` per level, `workspaceState`, `SecretStorage` (hash key), trust, dialogs | Logic over ports; a page lists the commands to agree to | 3 |
 | `extension.ts` | 292 | activation, API Profiles tree, 7 input boxes, 3 quick picks, messages, `showTextDocument` (audit log), output channel, `secrets.onDidChange`, commands | Stays the VS Code entry; the daemon has its own entry (`src/daemon/main.ts`) | |
 | `knowledge-command.ts` | 371 | settings write (workspace), `workspaceState`, quick pick, progress, trust | Logic over ports | 3 |
-| `mcp.ts` | 605 | settings read and write, `SecretStorage` (token), status bar, quick picks, clipboard, folder events, trust | Logic over ports; confirmations on the page (part 3.9) | 2 |
+| `mcp.ts` | 511 | settings read and write, `SecretStorage` (token), status bar, quick picks, clipboard, folder events, trust | Logic over ports; confirmations on the page (part 3.9); **built**: the core takes a `Host`, its VS Code menu and status bar are in `mcp-vscode.ts` (217) | 2 |
 | `notion-command.ts` | 269 | `SecretStorage` (token), input boxes, open dialog, active editor | Logic over ports; "the open file" becomes a file chosen on the page | 3 |
 | `observe-command.ts` | 897 | `workspaceState` (consent, decided ids), `SecretStorage` (link), `openExternal` (sign-in), `hostname()` as the machine label (`:153`), dialogs, settings write | Logic over ports; part 4 | 3 |
 | `overview-command.ts` | 135 | webview panel, terminal events, settings (`:36`, `:46`), `executeCommand` (`:86`, `:91`) | Overview page with `media/overview.js` | 3 |
@@ -88,11 +88,11 @@ The core already reaches the host through interfaces in several places: `WorkerH
 | `remote-review-command.ts` | 324 | terminals and their exit reason, dialogs, `openExternal` | Over `HostTerminals` and `HostUi` | 3 |
 | `spec-kit-command.ts` | 133 | `createTerminal`, `sendText`, `show`, quick pick | Over `HostTerminals` | 3 |
 | `squad.ts`, `squad-chat.ts`, `squad-customizations.ts`, `squad-memory.ts`, `squad-state.ts` | 123, 986, 159, 127, 99 | `Memento` type | Unchanged; `Memento` becomes a local type of the same shape | 0a |
-| `squad-host.ts` | 136 | settings, trust, one warning | Takes the `Host` | 2 |
-| `squad-messages.ts` | 420 | `executeCommand` (10), modal warnings, `openExternal`, clipboard, `showTextDocument`, open dialog, `vscode.openFolder`, `uriScheme` | Over `HostUi`; `MessageView` is already an interface | 2 |
-| `squad-settings.ts` | 362 | settings, trust, folders, workspace file (33 exported functions; imported only by `squad-host.ts`, `squad-messages.ts`, `squad-view.ts`) | Every function takes the `Host` | 2 |
+| `squad-host.ts` | 160 | settings, trust, one warning | Takes the `Host`; **built** | 2 |
+| `squad-messages.ts` | 531 | `executeCommand` (10), modal warnings, `openExternal`, clipboard, `showTextDocument`, open dialog, `vscode.openFolder`, `uriScheme` | Over `HostUi`; `MessageView` is already an interface; **built** | 2 |
+| `squad-settings.ts` | 552 | settings, trust, folders, workspace file (33 exported functions; imported only by `squad-host.ts`, `squad-messages.ts`, `squad-view.ts`) | Every function takes the `Host`; **built** | 2 |
 | `squad-tools.ts` | 200 | `lm.registerTool` | Not ported | |
-| `squad-view.ts` | 1,931 | webview view, Squad Board panel, 14 commands, settings write, `openTextDocument`, `vscode.diff`, step terminals, dialogs, window state, `secrets.onDidChange` (`:146`), `globalStorageUri` (`squad-state`, `squad-worktrees`, `squad-artifacts`, `team` at `:1166`, `:1194`), `storageUri` | Split: a host-free controller (the `MessageView` methods: merge, push, deploy, health, terminal step, team board) and two thin views, VS Code and web | 2 |
+| `squad-view.ts` | 190 | webview view, Squad Board panel, 14 commands, settings write, `openTextDocument`, `vscode.diff`, step terminals, dialogs, window state, `secrets.onDidChange` (`:146`), `globalStorageUri` (`squad-state`, `squad-worktrees`, `squad-artifacts`, `team` at `:1166`, `:1194`), `storageUri` | Split: a host-free controller (the `MessageView` methods: merge, push, deploy, health, terminal step, team board) and two thin views, VS Code and web; **built**: the rest is `squad-controller.ts` (2,172) | 2 |
 | `stale-window.ts` | 119 | `extensions.onDidChange`, window state | The page reloads itself when the daemon's version changes | 3 |
 | `usage-status.ts` | 212 | status bar, window state, settings, trust; exports the pure `highestUse` and `planLabel` | Pure functions move to `account-usage.ts`, so `mcp-accounts.ts` stops loading `vscode`; the status becomes the page header | 0a |
 | `xdev-participant.ts` | 108 | `chat.createChatParticipant` | Not ported; `xdev-chat.ts` (pure) can back a chat box later | |

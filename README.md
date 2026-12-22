@@ -24,7 +24,7 @@ The extension ID changed to `xdev-asia.xdev-ai` in v0.2.1. If you installed the 
 
 ## Desktop app (preview)
 
-The desktop app is a window over the xDev AI page, signed in, with no browser tab and no Node.js on your computer. It is a preview. Download the installer from the `v<version>` release on [GitHub Releases](https://github.com/xdev-asia/vscode-ai-sdlc/releases) (a release that has no installer has no desktop app yet):
+The desktop app is a window over the xDev AI page, signed in, with no browser tab and no Node.js on your computer. The page has Squad, its Board, the MCP server, terminals, accounts, projects and settings. It is a preview. Download the installer from the `v<version>` release on [GitHub Releases](https://github.com/xdev-asia/vscode-ai-sdlc/releases) (a release that has no installer has no desktop app yet):
 
 - **Windows x64:** `xDev-AI-Setup-<version>-x64.exe`.
 - **macOS, Apple silicon (arm64):** `xDev-AI-<version>-arm64.dmg`. Open it and drag xDev AI to Applications.
@@ -139,7 +139,7 @@ Run **xDev AI: Open Squad Board**, or click the board button on the Squad view. 
 
 | Move | Squad action |
 | --- | --- |
-| A planned task to **Running** | Approves the plan; its tasks become runs |
+| A planned task to **Running** | Asks, then approves the plan; its tasks become runs |
 | A run's next step to **Running** | Starts the step |
 | A blocked step to **Running** | Asks for the answer and continues the worker's session |
 | A failed step to **Running** | Runs it again |
@@ -147,7 +147,7 @@ Run **xDev AI: Open Squad Board**, or click the board button on the Squad view. 
 | A run's next step to **Done** | Skips it |
 | A reviewed step to **Done** | Finishes the run and commits its worktree; remaining steps are skipped |
 
-Columns that a task cannot move to are not drop targets, and the board says why. Stopping, skipping, and finishing ask first. **Open in Squad** shows the run in **Chat → Worker runs**.
+Columns that a task cannot move to are not drop targets, and the board says why. Approving a plan, stopping, skipping, and finishing ask first. **Open in Squad** shows the run in **Chat → Worker runs**.
 
 When plans, stages, or steps wait for your yes, the header shows **Approve all (N)**: one VS Code dialog lists everything it would approve, and after your yes each item goes through the code its own button uses, with the same rules and the same kinds (`xdevAi.squad.approveAllKinds`) as the MCP tool `xdev_squad_approve_all`; the page sends nothing but the click.
 
@@ -155,7 +155,7 @@ When plans, stages, or steps wait for your yes, the header shows **Approve all (
 
 ### Set up a project from the Squad view
 
-Open **Squad → Project**. **Project setup** edits the project's settings in place: Verify commands, the branch worktrees start from, merge requests, GitLab or GitHub issues, approvals, the team board, and worker limits. Each change is saved to the project's `.vscode/settings.json`. Commit that file so your team gets the same setup.
+Open **Squad → Project**. **Project setup** edits the project's settings in place: Verify commands, the branch worktrees start from, merge requests, GitLab or GitHub issues, approvals, the team board, and worker limits. Each change is saved to the project's `.vscode/settings.json` after you confirm it. Commit that file so your team gets the same setup.
 
 The tab also reads the build, test, and lint commands the repository declares, without running anything. Supported sources:
 
@@ -369,7 +369,7 @@ Assign a **Claude Code** terminal account (instead of an API profile) to a role 
 - **Resolve the conflicts of a run that was left out.** **Resolve conflicts** on the combined run adds an Implement step for each run that was left out. The step opens the merge of that run's branch in the combined worktree, and the worker edits the conflicting files so that both changes are kept. Squad commits the merge only when no conflict marker is left in any conflicting file. Otherwise, and when the step is stopped or fails, it undoes the merge: the worktree goes back to the commit before it, files the worker created are removed, and the run stays left out. Work that earlier steps left uncommitted is committed first, so undoing loses nothing. A worker that cannot tell which side is right asks you, like any blocked step. A conflict that editing text cannot settle, such as a file one change deleted or a binary file, is refused with the file named; merge that branch by hand. The step works headless only, because Squad opens and commits its merge. Read the result under **Changes** before you merge: the worker decided how the two changes fit together. The step uses Implement's account, or the account that made the change when Implement has none.
 - **Feedback continues the session.** **Request changes** resumes Implement's earlier session and sends only your feedback (`xdevAi.squad.resumeFeedback`).
 
-**Several windows.** Roles, runs, memory, and skills are shared by every window that opens the workspace, also across browsers in code-server (a file in the extension's global storage). While one window runs a step, the others show it and wait; if that window closes, the run is reported as interrupted.
+**Several windows.** Roles, runs, memory, and skills are shared by every window that opens the workspace, also across browsers in code-server (a file in the extension's global storage). While one window runs a step, the others show it and wait; if that window closes, the run is reported as interrupted. A step started on the page of the desktop app or of the standalone daemon goes on with every page closed, and its result is there when you open one again; only stopping the daemon ends it. A step started in VS Code always ends with its window.
 
 **Manage each project.** Open **xDev Squad → Project** (or **xDev AI: Open Squad Project Settings and Storage**). It lists this project's repositories and Squad settings, marks the ones set in the project's `.vscode/settings.json`, and opens that file with **Edit project settings**. Roles, runs, memory, skills, and settings are kept per project.
 
@@ -762,6 +762,8 @@ npm run package
 ```
 
 `npm test` runs the unit tests. `npm run test:host` downloads VS Code once into `.vscode-test/`, opens the extension in a window with its own profile and a throwaway folder, and drives it from the extension host: folder setup, the MCP server and its token, a client that confirms and leads Squad, shared artifacts, a run in a monorepo that checks what each worker receives (its allowed commands, folder, and prompt), the worktree setup, commit messages, and `xdev_squad_verify`, a run where another program holds the fixed port, the Project Overview, and a step watched while its worker works. Its last part quits VS Code and starts it again on the same folder, outside extension test mode (a window under test keeps workspace state in memory): the AI terminal opens again under its session, and a terminal closed on purpose stays closed. `XDEV_E2E_KEEP=1` keeps the throwaway folder with the window's logs. It needs no AI account: a stand-in for Claude Code does the work of the headless steps. On Linux without a display, run it under `xvfb-run -a`.
+
+`npm run test:browser` opens the Squad view and the Board of the daemon's page in Chrome or Chromium (`CHROME`, or one on the `PATH`) with a throwaway profile, data folder and project; add `-- --shots <folder>` to keep pictures.
 
 ## Release an extension version
 

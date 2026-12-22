@@ -1,5 +1,5 @@
 const { build } = require('esbuild');
-const { mkdir, readFile, rm, writeFile } = require('node:fs/promises');
+const { copyFile, mkdir, readFile, rm, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 
 // The daemon's page (src/daemon/web/main.tsx): React, @xdev-asia/ui and xterm.js bundled into dist/daemon/web/app.js and app.css,
@@ -24,6 +24,8 @@ async function main() {
     jsx: 'automatic', minify: true, metafile: true, legalComments: 'none', logLevel: 'warning',
     define: { 'process.env.NODE_ENV': '"production"' }
   });
+  // The theme of the view frames is a sheet of its own: they load it, not the page (src/daemon/view-bridge.ts).
+  await copyFile('src/daemon/web/view-theme.css', join(outdir, 'view-theme.css'));
   const dependencies = new Set();
   for (const output of Object.values(metafile.outputs)) {
     for (const input of Object.keys(output.inputs)) {

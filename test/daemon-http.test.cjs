@@ -157,6 +157,7 @@ describe('unauthenticated routes (follow-up S1)', () => {
     assert.deepEqual(open, [
       'static GET /',
       'static GET /^\\/web\\/(app\\.js|app\\.css)$/',
+      'static GET /media/xdev-view-theme.css',
       'static GET /^\\/media\\/([A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*(\\.js|\\.css|\\.png|\\.svg))$/',
       'static GET /^\\/view\\/([a-z]+)$/',
       'bootstrap POST /api/session',

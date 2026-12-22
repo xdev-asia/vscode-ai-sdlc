@@ -178,11 +178,11 @@ function OpenTerminalDialog({ account, projects, onClose, onOpened }: { account:
   );
 }
 
-export function AccountsPage({ onOpened }: { onOpened: (terminal: string) => void }): ReactNode {
+export function AccountsPage({ onOpened, startAdding = false }: { onOpened: (terminal: string) => void; startAdding?: boolean }): ReactNode {
   const api = useApi();
   const { state, reload } = useLoad(() => api.get<AccountsAnswer>('/api/accounts'), []);
   const projects = useLoad(() => api.get<ProjectsAnswer>('/api/projects'), []);
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState(startAdding);
   const [renaming, setRenaming] = useState<PublicAccount | null>(null);
   const [opening, setOpening] = useState<PublicAccount | null>(null);
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);

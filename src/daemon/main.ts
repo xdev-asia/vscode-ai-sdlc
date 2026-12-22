@@ -1,12 +1,16 @@
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { AuditLog } from '../audit';
 import { DaemonAccounts } from './accounts';
 import { loadOrCreateKey, redact, Sessions, sessionsFile } from './auth';
 import { logCrashes } from './crash-log';
 import { createDaemonServer, type DaemonServer } from './http';
 import { daemonFile, defaultPort, lockFile, makeDataFolder, type DaemonInfo } from './paths';
+import { ProjectCores } from './project-core';
 import { DaemonProjects } from './projects';
+import { FileSecrets } from './secrets';
 import { DaemonSettings } from './settings';
+import { ShellUi } from './shell-ui';
 import { DaemonTerminals } from './terminals';
 
 /** The daemon process (spec part 3.1): one per user per computer, a lock file and a port file in the data folder. */
@@ -38,6 +42,8 @@ export interface RunningDaemon {
   accounts: DaemonAccounts;
   /** The projects of the page and their trust (`projects.json`, `trust.json`). */
   projects: DaemonProjects;
+  /** Squad and MCP of the projects the page has open. */
+  cores: ProjectCores;
   /** Resolves when the daemon has stopped, by `stop()` or by `/local/stop`. */
   stopped: Promise<void>;
   stop(): Promise<void>;
@@ -78,6 +84,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   const log = (line: string) => (options.log ?? (text => process.stderr.write(`${text}\n`)))(redact(line));
   let server: DaemonServer | undefined;
   let terminals: DaemonTerminals | undefined;
+  let cores: ProjectCores | undefined;
   try {
     const key = loadOrCreateKey(data);
     const sessions = new Sessions(join(data, sessionsFile), { log, ...(options.now ? { now: options.now } : {}) });
@@ -88,6 +95,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     const stopped = new Promise<void>(resolve => { finish = resolve; });
     let stopping: Promise<void> | undefined;
     const stop = () => (stopping ??= (async () => {
+      // The workers of the projects end with the daemon, as they do with a window.
+      await cores?.dispose();
       // The control connection closes; the pty host and its terminals keep running (part 3.5).
       await terminals?.dispose();
       await server!.close();
@@ -109,6 +118,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     server = createDaemonServer(context);
     const sockets = server.sockets;
     if (terminals) terminals.onEvent = event => sockets.broadcast('events', event);
+    const ui = new ShellUi(sockets);
+    if (terminals) terminals.onShow = terminal => ui.navigate('terminals', { terminal });
+    cores = new ProjectCores({
+      dataFolder: data, mediaFolder, version, settings, projects, accounts, secrets: new FileSecrets(data), terminals, audit: new AuditLog(join(data, 'audit', 'audit.jsonl')), sockets, ui, log
+    });
     const preferred = options.port ?? defaultPort;
     let port: number;
     try {
@@ -125,8 +139,9 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     // The pty host needs the daemon's port: it accepts terminal streams only from the shell's origin http://127.0.0.1:<P>.
     // A daemon whose pty host cannot start still serves its page; the terminals API answers 503 and tries again.
     await terminals?.start(port).catch((error: unknown) => log(`terminals: ${error instanceof Error ? error.message : String(error)}`));
-    return { port, server, terminals, settings, accounts, projects, stopped, stop };
+    return { port, server, terminals, settings, accounts, projects, cores, stopped, stop };
   } catch (error) {
+    await cores?.dispose().catch(() => undefined);
     await terminals?.dispose().catch(() => undefined);
     await server?.close().catch(() => undefined);
     rmSync(join(data, lockFile), { force: true });
