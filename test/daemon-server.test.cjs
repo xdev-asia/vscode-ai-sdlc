@@ -12,6 +12,7 @@ const harness = require(join(__dirname, '..', 'e2e', 'pty-harness.cjs'));
 const { runCli } = require('../dist/daemon/cli.js');
 const { provenRequest } = require('../dist/daemon/daemon-start.js');
 const { startDaemon } = require('../dist/daemon/main.js');
+const { findPtyHost } = require('../dist/daemon/pty-client.js');
 const { DaemonSettings } = require('../dist/daemon/settings.js');
 
 const skip = harness.ptyLibrary().skip ?? false;
@@ -126,8 +127,12 @@ describe(key, () => {
       setPort(folder, value);
       assert.equal(new DaemonSettings({ dataFolder: folder }).terminalPort(), 0, JSON.stringify(value));
     }
-    setPort(folder, 8791);
-    assert.equal(new DaemonSettings({ dataFolder: folder }).terminalPort(), 8791);
+    const settings = new DaemonSettings({ dataFolder: folder });
+    const problem = text => { writeFileSync(join(folder, 'settings.json'), text); return settings.terminalPortProblem(); };
+    assert.match(problem(`{ "${key}": "8791" }`), /xdevAi\.web\.terminalPort is "8791".*free port/);
+    assert.match(problem(`{ "a": 1 "${key}": 8791 }`), /settings\.json is not valid JSON/);
+    for (const text of ['', '{}', `{ "${key}": 0 }`, `{ "${key}": 8791, } // kept`]) assert.equal(problem(text), undefined, text);
+    assert.equal(settings.terminalPort(), 8791);
   }));
 
   test('the daemon\'s own port: the page is served, and the terminals name the port', { skip, timeout: 120_000 }, () => withFolder(async data => {
@@ -156,6 +161,21 @@ describe(key, () => {
       let said = '';
       assert.equal(await runCli(['status', '--data', data], { ...quiet, out: text => { said += text; } }), 0);
       assert.match(said, new RegExp(`xdevAi\\.web\\.terminalPort is ${port}`));
+    } finally {
+      await stopAll(data);
+    }
+  }));
+
+  test('a pty host that ended is not "starting": status says so until the next one runs', { skip, timeout: 120_000 }, () => withFolder(async data => {
+    try {
+      const daemon = await startDaemon({ data, port: 0, log: () => {} });
+      process.kill(findPtyHost(data).pid, 'SIGKILL');
+      await harness.waitUntil(() => !daemon.terminals.port, 10_000, 'the control connection closes');
+      const answer = await status(daemon, data);
+      assert.equal(answer.ptyPort, null);
+      assert.match(answer.terminalsProblem, /closed/);
+      await daemon.terminals.list();
+      assert.equal((await status(daemon, data)).terminalsProblem, null);
     } finally {
       await stopAll(data);
     }

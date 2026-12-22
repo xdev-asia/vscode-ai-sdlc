@@ -11,7 +11,13 @@
 ### Changed
 
 - **On a computer with both VS Code and code-server, the standalone daemon asks which data folder to use** (`--data`), and the desktop app shows its dialog, as with several editors before.
+- **On a computer with code-server's data folder only, the standalone daemon now uses that one** instead of its own. If it was used with its own folder before, it says so and names the `--data` that goes on with it.
 - **A new data folder of the standalone daemon can be read by its owner only.** One that exists keeps its mode.
+
+### Fixed
+
+- **A relative `--data` of the standalone daemon works for the terminals too.** They did not start, because the terminal host looked for that folder in the home folder.
+- **`xdev-ai stop --terminals` ends the terminal host also right after a start, or while another `stop` is under way.** It could fail, or find nothing, and leave that program running.
 
 ## 0.44.0 - 2026-12-16
 

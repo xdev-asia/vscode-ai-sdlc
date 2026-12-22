@@ -274,7 +274,8 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
         await localProof(q);
         json(r, 200, { version: context.version, pid: process.pid, port: context.port, sessions: context.sessions.count, uptimeSeconds: Math.round(process.uptime()),
           // For `xdev-ai status`: where the terminals listen, where they should from the next start on, and why they do not run.
-          ptyPort: ptyPort() ?? null, terminalPort: context.settings?.terminalPort() ?? 0, terminalsProblem: context.terminals?.problem ?? null });
+          ptyPort: ptyPort() ?? null, terminalPort: context.settings?.terminalPort() ?? 0, terminalsProblem: context.terminals?.problem ?? null,
+          terminalPortProblem: context.settings?.terminalPortProblem() ?? null });
       },
     },
     {

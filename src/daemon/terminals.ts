@@ -111,7 +111,7 @@ export class DaemonTerminals {
   private disposed = false;
   private records: TerminalRecord[];
   private readonly file: string;
-  /** Why the last try to reach or start the pty host failed; undefined once one succeeded. */
+  /** Why there is no pty host: the last try to reach or start it failed, or it ended. Undefined while one is tried and once it runs. */
   problem: string | undefined;
   /** Sends a message on the shell's `events` channel; the daemon sets it. */
   onEvent: ((event: TerminalsEvent) => void) | undefined;
@@ -246,6 +246,7 @@ export class DaemonTerminals {
   }
 
   private async connect(): Promise<PtyHostClient> {
+    this.problem = undefined;
     let client: PtyHostClient;
     const hostPort = this.options.hostPort?.() ?? 0;
     const args = [...(this.options.args ?? []), ...(hostPort ? ['--port', String(hostPort)] : [])];
@@ -259,6 +260,7 @@ export class DaemonTerminals {
     client.on('close', () => {
       if (this.client !== client) return;
       this.client = undefined;
+      this.problem = 'the connection to the terminal host closed.';
       if (!this.disposed) this.options.log('terminals: the control connection to the pty host closed');
     });
     try {
@@ -271,14 +273,14 @@ export class DaemonTerminals {
       await this.reconcile(client);
     } catch (error) {
       await client.close().catch(() => undefined);
-      throw new TerminalsError(503, `The pty host did not list its terminals: ${error instanceof Error ? error.message : String(error)}`);
+      this.problem = `The pty host did not list its terminals: ${error instanceof Error ? error.message : String(error)}`;
+      throw new TerminalsError(503, this.problem);
     }
     if (this.disposed) {
       await client.close();
       throw new TerminalsError(503, 'The daemon is stopping.');
     }
     this.client = client;
-    this.problem = undefined;
     this.options.log(`terminals: connected to the pty host on port ${client.port} (process ${client.pid})`);
     return client;
   }

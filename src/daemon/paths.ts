@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 /** Spec part 3.7: where the daemon keeps its data. */
 
@@ -54,6 +54,8 @@ export function chooseDataFolder(option: string | undefined, e: PathEnvironment 
 
 /** Makes the data folder for its owner only. One that exists keeps its mode: it can be the extension's. */
 export function makeDataFolder(folder: string): void {
+  // The folders above it are made as usual: they are not the daemon's.
+  mkdirSync(dirname(folder), { recursive: true });
   mkdirSync(folder, { recursive: true, mode: 0o700 });
 }
 

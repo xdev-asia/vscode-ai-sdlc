@@ -1,10 +1,10 @@
 import { spawn } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { keyFile, redact } from './auth';
 import { DaemonStartFailed, ensureDaemon, findDaemon, provenRequest, readInfo } from './daemon-start';
-import { chooseDataFolder, currentEnvironment, defaultPort, makeDataFolder, type PathEnvironment } from './paths';
+import { chooseDataFolder, currentEnvironment, defaultPort, standaloneDataFolder, type PathEnvironment } from './paths';
 import { writePrivateFile } from './private-file';
 import { findPtyHost, processAlive, PtyHostClient } from './pty-client';
 import { DaemonSettings, importSettings, terminalPortKey, userSettingsFile } from './settings';
@@ -136,24 +136,39 @@ export function hasNoDisplay(e: PathEnvironment): boolean {
   return e.platform === 'linux' && !e.env.DISPLAY && !e.env.WAYLAND_DISPLAY;
 }
 
-/** What `status` says about the terminals and the way in from another computer; nothing for a daemon too old to tell. */
-export function statusLines(status: Record<string, unknown>): string[] {
-  const { port, ptyPort, terminalPort, terminalsProblem } = status;
+/** A path as one argument for the shell the user types in. */
+const quoted = (path: string) => process.platform === 'win32' ? `"${path}"` : `'${path.replace(/'/g, `'\\''`)}'`;
+
+/**
+ * What `status` says about the terminals and the way in from another computer; nothing for a daemon too old to tell. `data` is the
+ * folder given with `--data`: the commands it names need it too.
+ */
+export function statusLines(status: Record<string, unknown>, data?: string): string[] {
+  const { port, ptyPort, terminalPort, terminalsProblem, terminalPortProblem } = status;
   if (ptyPort === undefined) return [];
-  if (typeof ptyPort !== 'number') return [typeof terminalsProblem === 'string' ? `Terminals: not available: ${terminalsProblem}` : 'Terminals: starting.'];
-  const restart = 'xdev-ai stop --terminals (it ends every terminal) and xdev-ai start';
+  const folder = data === undefined ? '' : ` --data ${quoted(data)}`;
+  const restart = `xdev-ai stop --terminals${folder} (it ends every terminal) and xdev-ai start${port === defaultPort ? '' : ` --port ${String(port)}`}${folder}`;
+  const running = typeof ptyPort === 'number';
+  // While the terminals do not run, a fixed port is forwarded all the same: they come there.
+  const terminals = running ? ptyPort : terminalPort || undefined;
+  const forwards = [...new Set([port, ...(terminals ? [terminals] : [])])].map(p => `-L ${String(p)}:127.0.0.1:${String(p)}`).join(' ');
   return [
-    `Terminals: port ${ptyPort}.`,
-    `From another computer: ssh -N -L ${String(port)}:127.0.0.1:${String(port)} -L ${ptyPort}:127.0.0.1:${ptyPort} <user>@<server>`,
-    ...(!terminalPort ? [`The terminals' port changes when the terminal host starts again. To keep one, set ${terminalPortKey} on the Settings page, then run ${restart}.`]
-      : terminalPort !== ptyPort ? [`${terminalPortKey} is ${String(terminalPort)}. It is used after ${restart}.`] : [])
+    ...(running ? [`Terminals: port ${ptyPort}.`]
+      : typeof terminalsProblem === 'string' ? [`Terminals: not available: ${terminalsProblem}`, 'The daemon tries again when you open the Terminals page.']
+        : ['Terminals: starting.']),
+    `From another computer: ssh -N ${forwards} <user>@<server>`,
+    ...(terminals ? [] : [`The terminals need a port of their own in that command: run xdev-ai status${folder} again once they run.`]),
+    ...(typeof terminalPortProblem === 'string' ? [terminalPortProblem]
+      : !running ? []
+        : !terminalPort ? [`The terminals' port changes when the terminal host starts again. To keep one, set ${terminalPortKey} on the Settings page, then run ${restart}.`]
+          : terminalPort !== ptyPort ? [`${terminalPortKey} is ${String(terminalPort)}. It is used after ${restart}.`] : [])
   ];
 }
 
 /** A warning when the group or others have any right on the data folder; Windows keeps access lists, not a mode. */
 function folderWarning(data: string): string[] {
   if (process.platform === 'win32' || !(statSync(data).mode & 0o077)) return [];
-  return [`Other users of this computer may read the data folder. To close it: chmod 700 '${data.replace(/'/g, `'\\''`)}'`];
+  return [`Other users of this computer may read the data folder. To close it: chmod 700 ${quoted(data)}`];
 }
 
 function packageVersion(): string {
@@ -175,20 +190,31 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   if (!Object.hasOwn(commandOptions, command)) { io.err(`Unknown command ${command}.\n${usage}`); return 2; }
   const bad = badArgument(command, implicit ? argv : argv.slice(1));
   if (bad) { io.err(`${bad}\n${usage}`); return 2; }
-  const choice = chooseDataFolder(option(argv, '--data'), io.environment);
+  const environment = io.environment ?? currentEnvironment();
+  const given = option(argv, '--data');
+  // Absolute: the daemon and the pty host do not run in this working folder.
+  const choice = chooseDataFolder(given === undefined ? undefined : resolve(given), environment);
   if ('candidates' in choice) {
     io.err(`xDev AI is installed in several editors. Choose the data folder to share with --data:\n${choice.candidates.map(c => `  ${c}`).join('\n')}\n`);
     return 2;
   }
   const data = choice.folder;
+  const folderOption = given === undefined ? '' : ` --data ${quoted(data)}`;
+
+  /** No daemon runs with the extension's folder, but one was used with its own folder before: that one may be meant. */
+  function noteOwnFolder(): void {
+    const own = standaloneDataFolder(environment);
+    if (choice.folder === undefined || choice.source !== 'extension' || !environment.exists(join(own, keyFile))) return;
+    io.err(`This is the data folder of the xDev AI extension: ${data}\nThe daemon was used with its own folder before. To go on with that one, add --data ${quoted(own)}\n`);
+  }
 
   async function open(port: number, key: Buffer): Promise<void> {
     const print = argv.includes('--print');
     // No code is made that nobody asked for: this text can end in a log.
-    if (!print && hasNoDisplay(io.environment ?? currentEnvironment())) {
+    if (!print && hasNoDisplay(environment)) {
       // Still prove the daemon before saying that it runs there: daemon.json can be old, or another program can hold the port.
       await provenRequest(port, key, 'status', timeoutMs);
-      io.out(`xDev AI runs at http://127.0.0.1:${port}/. There is no display here, so no browser was started.\nRun xdev-ai open --print for an address to open, and xdev-ai status for the ssh command that reaches it from another computer.\n`);
+      io.out(`xDev AI runs at http://127.0.0.1:${port}/. There is no display here, so no browser was started.\nRun xdev-ai open --print${folderOption} for an address to open, and xdev-ai status${folderOption} for the ssh command that reaches it from another computer.\n`);
       return;
     }
     const { code } = await provenRequest(port, key, 'code', timeoutMs);
@@ -207,7 +233,6 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     if (command === 'import-settings') {
       const file = argv[1];
       if (!file || file.startsWith('--')) { io.err(`import-settings needs the VS Code settings.json to copy from.\n${usage}`); return 2; }
-      makeDataFolder(data);
       const { copied, declined, invalid, refused } = await importSettings(file, new DaemonSettings({ dataFolder: data }), async (key, value) => {
         if (!io.confirm) return false;
         return io.confirm(`${key} = ${JSON.stringify(value)}\nThis setting names a program to run or decides what MCP clients may do. Copy it? [y/N] `);
@@ -220,9 +245,19 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     }
     if (command === 'stop') {
       const found = await findDaemon(data, timeoutMs);
-      if (!found) io.out('The xDev AI daemon is not running.\n');
-      else {
-        await provenRequest(found.info.port, found.key, 'stop', timeoutMs);
+      if (!found) {
+        io.out('The xDev AI daemon is not running.\n');
+        noteOwnFolder();
+      } else {
+        try {
+          await provenRequest(found.info.port, found.key, 'stop', timeoutMs);
+        } catch (error) {
+          // A daemon that another `stop` is ending closes its connections; one that still answers did refuse.
+          if (await findDaemon(data, timeoutMs)) throw error;
+        }
+        // The daemon removes daemon.json last, after a pty host it was still starting; looked for sooner, that one would run on.
+        const deadline = Date.now() + 5_000;
+        while (argv.includes('--terminals') && readInfo(data)?.info.pid === found.info.pid && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
         io.out(`Stopped the xDev AI daemon on port ${found.info.port}.\n`);
       }
       if (argv.includes('--terminals')) return await stopPtyHost(data, found?.info.port, io, timeoutMs);
@@ -230,15 +265,15 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     }
     if (command === 'status') {
       const found = await findDaemon(data, timeoutMs);
-      if (!found) { io.out(`The xDev AI daemon is not running. Data folder: ${data}\n`); return 3; }
+      if (!found) { io.out(`The xDev AI daemon is not running. Data folder: ${data}\n`); noteOwnFolder(); return 3; }
       const s = found.status;
       io.out(`The xDev AI daemon runs at http://127.0.0.1:${String(s.port)}/ (process ${String(s.pid)}, version ${String(s.version)}, ${String(s.sessions)} session(s)). Data folder: ${data}\n`);
-      for (const line of [...statusLines(s), ...folderWarning(data)]) io.out(`${line}\n`);
+      for (const line of [...statusLines(s, given === undefined ? undefined : data), ...folderWarning(data)]) io.out(`${line}\n`);
       return 0;
     }
     if (command === 'open') {
       const found = readInfo(data);
-      if (!found) { io.err('The xDev AI daemon is not running. Start it with xdev-ai start.\n'); return 3; }
+      if (!found) { io.err(`The xDev AI daemon is not running. Start it with xdev-ai start${folderOption}.\n`); noteOwnFolder(); return 3; }
       await open(found.info.port, found.key);
       return 0;
     }
@@ -254,7 +289,10 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       if (error instanceof DaemonStartFailed) { io.err(`${error.message}\n`); return 1; }
       throw error;
     }
-    if (ensured.started) io.out(`Started the xDev AI daemon on port ${ensured.port} (data folder ${data}).\n`);
+    if (ensured.started) {
+      io.out(`Started the xDev AI daemon on port ${ensured.port} (data folder ${data}).\n`);
+      noteOwnFolder();
+    }
     if (!argv.includes('--no-open')) await open(ensured.port, ensured.key);
     return 0;
   } catch (error) {

@@ -1,6 +1,6 @@
 # W0, a daemon on a server through an SSH tunnel: the code plan
 
-Status: approved by the reviewer on 2026-12-22, with the recommended answer to both questions at its end.
+Status: approved by the reviewer on 2026-12-22, with the recommended answer to both questions at its end. T1 to T5 are done on `feat/standalone-server-w0` (2026-12-22); check 5 of the spec, by hand from another computer, is open.
 
 Source of truth: `docs/specs/2026-12-22-standalone-server-design.md` (**the spec** below), part 2 "W0, the tunnel", part 5 "Several people on one server", and acceptance checks 1 to 6. Line numbers are of `main` at 16c87d1.
 
