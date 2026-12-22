@@ -89,6 +89,10 @@ export interface Workflow {
   brief: string;
   approved: string[];
   draft?: string;
+  /** Why the draft is not to be approved without a person: its role said it is not done, or wrote no document. */
+  doubt?: string;
+  /** An MCP client or an agent of the chat asks for the stages one by one. Absent while a person in xDev does. */
+  client?: boolean;
   /** 2 for workflows with Requirements → Design → Plan → Build → Verify → Release; absent for older text-only workflows. */
   version?: 2;
   /** When the workflow started. */
@@ -206,8 +210,9 @@ export interface RunGate {
   from: GateFrom;
   /** The name of the MCP client, when the server knows it. */
   client?: string;
-  /** The plan was approved by xdevAi.squad.planApproval: no person said yes. */
+  /** The plan was approved by a setting, xdevAi.squad.planApproval unless `setting` names another: no person said yes. */
   auto?: boolean;
+  setting?: 'autoApprove';
   /** The yes was one of an approve-all batch. */
   via?: 'approve-all';
   /** The gate went ahead on a run that was not checked, or whose checks failed. */
@@ -358,6 +363,7 @@ export interface EvidenceFile {
 const noStagePerson = 'The stage records that a person approved it, not who or where.';
 const noOldGate = 'The run is from before gates were recorded: who said yes, and where, are not known.';
 const noAutoPerson = 'The plan was approved by the setting xdevAi.squad.planApproval, not by a person.';
+const noAutoPlan = 'The plan was approved by the setting xdevAi.squad.autoApprove, not by a person.';
 const noAutoStage = 'The stage was approved by the setting xdevAi.squad.autoApprove, not by a person.';
 const noGitName = 'No person is recorded: git gave no user.name for the repository.';
 
@@ -411,7 +417,7 @@ export function evidenceFile(workflow: Workflow, runs: readonly TraceRun[]): Evi
   });
   for (const run of runs) {
     for (const gate of run.gates ?? []) {
-      const noPerson = !gate.from ? noOldGate : gate.auto ? noAutoPerson : gate.by ? undefined : noGitName;
+      const noPerson = !gate.from ? noOldGate : gate.auto ? gate.setting ? noAutoPlan : noAutoPerson : gate.by ? undefined : noGitName;
       timed.push({ time: gate.time, gate: {
         what: gate.kind, run: run.id, runTitle: run.title, ...(gate.repo ? { repo: gate.repo } : {}), at: time(gate.time),
         ...(gate.by ? { by: gate.by } : {}), ...(gate.from ? { from: gate.from } : {}), ...(gate.client ? { client: gate.client } : {}),

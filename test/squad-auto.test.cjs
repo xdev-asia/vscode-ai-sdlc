@@ -1,79 +1,10 @@
 // Auto approve (docs/specs/2026-12-22-auto-approve-design.md): how the stages of a workflow go on without a person, and what stops them.
 const assert = require('node:assert/strict');
-const { tmpdir } = require('node:os');
-const { setTimeout: sleep } = require('node:timers/promises');
 const { test } = require('node:test');
-const { Accounts } = require('../dist/accounts.js');
-const { SquadChat } = require('../dist/squad-chat.js');
-const { SquadStore } = require('../dist/squad.js');
-const { settled } = require('../dist/squad-auto.js');
 const { approvalSettings } = require('../dist/squad-types.js');
 const { evidenceFile } = require('../dist/workflow.js');
+const { documentOf, open, report } = require('./auto-flow.cjs');
 
-const roles = ['Lead', 'Implement', 'Review', 'Tests'];
-const account = index => `0000000${index}-0000-0000-0000-000000000000`;
-const report = (output, extra = {}) => JSON.stringify({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.1, num_turns: 2, structured_output: output, ...extra });
-const documentOf = name => ({ status: 'done', summary: `${name} ready`, files_changed: [], tests: '', memory: [], artifacts: [{ name, kind: 'markdown', content: `# ${name}\n- REQ-1: GET /health returns 200` }] });
-const twoTasks = [{ role: 'Implement', brief: 'REQ-1: add GET /health' }, { role: 'Tests', brief: 'REQ-1: test it' }];
-
-/**
- * A chat whose workers answer at once. `settings` are the three approval settings, read at every call as the host does. `answer` may take
- * over the reply of one request; the stage of a draft is in `request.stage`.
- */
-async function open({ settings = { autoApprove: true }, answer = () => undefined, tasks = twoTasks, plan = {}, host: more = {}, oneAccount = false } = {}) {
-  const values = new Map(), secrets = new Map();
-  const storage = { get: key => values.get(key), update: async (key, value) => { values.set(key, structuredClone(value)); } };
-  const accounts = new Accounts({ get: async key => secrets.get(key), store: async (key, value) => secrets.set(key, value) });
-  const squad = new SquadStore(storage);
-  for (const [index, role] of roles.entries()) await squad.save(role, { account: `claude:${account(oneAccount ? 0 : index)}`, brief: '', status: 'Ready', blocker: '' });
-  const requests = [], checks = [], changelogs = [], commits = [], audited = [];
-  const host = {
-    profiles: async () => roles.map((role, index) => ({ provider: 'claude', name: `${role} account`, configDir: `/profiles/claude/${account(index)}` })),
-    executable: async () => '/bin/claude', folder: () => '/repo', gitUser: async () => 'Sam Tran',
-    settings: () => ({ budgetUsd: 1, allowedCommands: ['npm test'], timeoutMs: 60_000 }),
-    options: () => ({ ...approvalSettings(key => settings[key]), maxParallel: 2 }),
-    async run(request) {
-      const stage = /drafting the (\w+) stage/.exec(request.system)?.[1];
-      requests.push({ mode: request.mode, role: request.role, stage });
-      const own = await answer({ ...request, stage }, api);
-      if (own) return own;
-      if (request.mode === 'plan') return report({ reply: 'Two steps', tasks, ...plan });
-      if (request.mode === 'gate') return report({ verdict: 'pass', reason: 'It does what the brief asked.' });
-      if (request.mode === 'ask') return report(documentOf(stage));
-      return report({ status: 'done', summary: `${request.role} done`, files_changed: ['src/health.ts'], tests: 'npm test passed', memory: [] });
-    },
-    worktrees: {
-      // Verify runs its commands only in a worktree whose folder is there.
-      create: async (folder, id) => ({ repo: folder, path: tmpdir(), branch: `xdev/squad/${id.slice(0, 8)}`, base: 'base0' }),
-      commit: async (tree, message) => { commits.push(message); return { commit: `c0ffee${commits.length}`, stat: ' a.ts | 2 +-', files: 1 }; },
-      remove: async () => {}, changedFiles: async () => ['src/a.ts'], changes: async () => [], discard: async () => {}
-    },
-    verifyCommands: () => ['npm test'],
-    check: async (cwd, command) => { checks.push(command); return { code: 0, output: 'ok', ms: 5 }; },
-    writeChangelog: async (folder, entry) => { changelogs.push(entry); },
-    audit: (action, ok, details) => { audited.push({ action, ok, details }); },
-    ...more
-  };
-  const chat = new SquadChat(storage, accounts, squad, () => {}, host);
-  const workflow = () => chat.snapshot().workflow;
-  const stage = () => chat.snapshot().workflowStages[workflow().approved.length]?.name;
-  const texts = () => chat.snapshot().entries.map(entry => entry.text);
-  /** Everything has ended: no work, and no stage goes on. */
-  const quiet = async () => {
-    const end = Date.now() + 10_000;
-    for (let calm = 0; calm < 3;) {
-      assert.ok(Date.now() < end, `Still working: ${texts().slice(-4).join(' | ')}`);
-      await settled(chat);
-      calm = chat.snapshot().busy ? 0 : calm + 1;
-      await sleep(5);
-    }
-  };
-  const draft = async (options) => { const run = await chat.draftStage(workflow().id, workflow().approved.length, undefined, options); await run.finished; await quiet(); };
-  const auto = () => audited.filter(entry => entry.action === 'auto_approve').map(entry => entry.details);
-  const api = { chat, storage, settings, requests, checks, changelogs, commits, audited, auto, workflow, stage, texts, quiet, draft };
-  await chat.startWorkflow('Add a health endpoint');
-  return api;
-}
 const limit = { timeout: 30_000 };
 
 test('approvalSettings: the switch brings automatic plans and the AI approver, and only true turns it on', () => {
@@ -222,14 +153,14 @@ test('4: a run whose approver the person chose goes on when the switch is turned
   await chat.approveStage(workflow().id, 1, 'One file');
   await draft();
   settings.autoApprove = true;
-  await (await chat.approve(chat.snapshot().plan.id, undefined, 'ai')).finished;
+  await (await chat.approve(chat.snapshot().plan.id, undefined, 'ai', undefined, { from: 'vscode', chosen: true })).finished;
   await (await chat.runStep(chat.snapshot().runs[0].id)).finished;
   await quiet();
   assert.equal(chat.snapshot().runs[0].status, 'done');
   assert.equal(stage(), 'Verify', 'Build is complete, and with the switch off nothing starts the checks');
 });
 
-test('5: turning it on leaves a draft and a plan that wait untouched, also when Build of another stage ends', limit, async () => {
+test('5: turning it on leaves a draft and a plan that wait untouched', limit, async () => {
   const { chat, settings, draft, workflow, stage, quiet, auto } = await open({ settings: {} });
   await draft();
   settings.autoApprove = true;

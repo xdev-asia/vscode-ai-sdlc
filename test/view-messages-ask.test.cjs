@@ -217,3 +217,13 @@ test('the question about a plan says who approves its steps, as the message that
     assert.match(own.host.asked('notify')[0][2].detail, text);
   }
 });
+
+test('the run keeps whether the person named the approver of its plan', async t => {
+  for (const approver of ['ai', undefined]) {
+    const own = open(t, {});
+    own.host.ui.notify = async (level, title, options) => options?.buttons?.[0];
+    await receiveViewMessage(own.controller, { type: 'squadChat', action: 'approve', id: 'p1', approver });
+    const [, , , by, , origin] = own.did.find(([name]) => name === 'approve');
+    assert.deepEqual([by, origin?.chosen], approver ? ['ai', true] : ['human', undefined]);
+  }
+});

@@ -388,7 +388,7 @@ export async function executeOffer(squad: ApproveSquad, offer: ObserveOffer, ori
   const snapshot = squad.snapshot();
   if (offer.kind === 'plan') {
     const known = new Set(snapshot.runs.map(run => run.id));
-    const started = await squad.approve(offer.plan, undefined, snapshot.approver, undefined, snapshot.autoApprove ? { ...origin, switched: true } : origin);
+    const started = await squad.approve(offer.plan, undefined, snapshot.approver, undefined, origin);
     const entries = await started.finished;
     const runs = squad.snapshot().runs.filter(run => !known.has(run.id));
     if (!runs.length) throw new Error(entries.at(-1)?.text ?? 'The run could not be prepared.');
@@ -601,6 +601,7 @@ export async function approveBatch(
         ? await lastLook(item) : undefined;
       if (auditError !== undefined) [state, message] = ['notStarted', 'The audit log could not be written, so nothing more was started.'];
       else if (signal?.aborted) [state, message] = ['notStarted', 'The call was cancelled before this item.'];
+      else if (origin.auto && !deps.squad.snapshot().autoApprove) [state, message] = ['notStarted', 'Auto approve was turned off before this item.'];
       else if (looked) [state, message] = looked;
       else if (readError !== undefined) [state, message] = ['refused', readError];
       else if (fresh?.off) [state, message] = ['refused', `${item.kind} is not enabled for approve-all`];
@@ -631,6 +632,8 @@ export async function approveBatch(
         await deps.audit.record(source, `approve_all_${item.kind}`, state === 'done', {
           snapshot: snapshot.id, ref: item.ref, ...subject, surface: origin.from, via: 'approve-all', ...(origin.by ? { by: origin.by } : {}), state
         }, state === 'done' ? undefined : message);
+        // Nobody said yes to this one: `approve` and `approveStage` write the entry of a plan and a stage.
+        if (origin.auto && item.kind === 'step' && state === 'done') await deps.audit.record(source, 'auto_approve', true, { kind: 'step', ...subject });
       } catch (error) {
         // The results so far are kept: what was approved was approved. The rest is not started.
         auditError = messageOf(error);

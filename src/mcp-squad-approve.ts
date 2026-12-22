@@ -9,7 +9,7 @@ import type { McpTool } from './mcp-transport';
 import {
   approveAllKinds, approveBatch, batchKinds, batchText, pendingApprovals, snapshotMs, snapshotsKept, type ApproveRef, type ApproveSnapshots, type BatchOrigin
 } from './squad-approve-all';
-import { draftDoubt } from './squad-auto';
+import { whyPerson } from './squad-auto';
 
 /** The text each snapshot was listed with, by store, so that the dialog of a call shows what the reviewer was told. */
 const listed = new WeakMap<ApproveSnapshots, Map<string, string>>();
@@ -84,9 +84,9 @@ export function squadApproveAllTools(ctx: SquadContext): McpTool[] {
         // Never deferred to xdev_confirm, whatever confirmIn says.
         ...(caller?.review === true ? {} : {
           confirm: items => {
-            // xdevAi.squad.autoApprove is the yes, except for a merge and a draft whose role said it is not done. No person is named then.
+            // xdevAi.squad.autoApprove is the yes, except for a merge and a stage that needs a person. No person is named then.
             const { autoApprove, workflow } = squad.snapshot();
-            if (autoApprove && !items.some(item => item.kind === 'merge' || (item.kind === 'stage' && workflow && draftDoubt(squad, workflow.id, workflow.approved.length)))) {
+            if (autoApprove && !items.some(item => item.kind === 'merge' || (item.kind === 'stage' && workflow && whyPerson(squad, workflow)))) {
               origin.auto = true;
               return Promise.resolve(true);
             }

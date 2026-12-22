@@ -12,7 +12,7 @@ const { tmpdir } = require('node:os');
 const packageJson = JSON.parse(readFileSync(join(__dirname, '..', 'package.json'), 'utf8'));
 const schema = packageJson.contributes.configuration.properties?.[autoApproveKey] ?? [packageJson.contributes.configuration].flat().map(section => section.properties?.[autoApproveKey]).find(Boolean);
 
-function open({ on = false, yes = true, seats = { Lead: 'a', Implement: 'b', Review: 'b', Tests: 'c' } } = {}) {
+function open({ on = false, yes = true, pool = [], seats = { Lead: 'a', Implement: 'b', Review: 'b', Tests: 'c' } } = {}) {
   const asked = [], written = [], audited = [];
   let value = on;
   const host = {
@@ -20,7 +20,7 @@ function open({ on = false, yes = true, seats = { Lead: 'a', Implement: 'b', Rev
     settings: { update: async (key, next, level) => { written.push([key, next, level]); value = next === true; } }
   };
   const chat = {
-    options: () => ({ autoApprove: value }), changed() {}, directory: async () => ({}),
+    options: () => ({ autoApprove: value }), changed() {}, directory: async () => ({}), poolProfiles: () => pool,
     agentFor: role => (seats[role] ? { id: seats[role] } : undefined), host: { audit: (...entry) => audited.push(entry) }
   };
   return { asked, written, audited, set: next => setAutoApprove(host, chat, next) };
@@ -31,7 +31,7 @@ test('turning it on asks once, with what no longer asks and what still does, and
   await set();
   assert.equal(asked.length, 1);
   assert.equal(asked[0].modal, true);
-  for (const text of [/Requirements and Design stages/, /xdev_squad_approve_all/, /still ask: merge, push, deploy, the Release stage, every deletion/, /without a question/]) assert.match(asked[0].detail, text);
+  for (const text of [/Requirements and Design stages/, /xdev_squad_approve_all/, /an agent of the VS Code chat that sends a message to Squad or runs Lead's plan/, /still ask: merge, push, deploy, the Release stage, every deletion/, /without a question/]) assert.match(asked[0].detail, text);
   assert.doesNotMatch(asked[0].detail, /needs another account/);
   assert.deepEqual(written, [[autoApproveKey, true, 'user']]);
   assert.deepEqual(audited, [['auto_approve_switch', true, { on: true }]]);
@@ -55,6 +55,20 @@ test('the question names the roles whose steps would wait, because Lead has thei
   const none = open({ seats: { Implement: 'a' } });
   await none.set(true);
   assert.match(none.asked[0].detail, /Implement uses the account of Lead, or Lead has none.*its steps wait/);
+});
+
+test('with an account pool the question goes by the accounts of the pool, not by those of the roles', async () => {
+  const profile = id => ({ provider: 'claude', name: id, configDir: `/profiles/claude/${id}` }), { claudeAgent } = require('../dist/squad-types.js');
+  const [lead, ...others] = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'].map(profile), { id } = claudeAgent(lead);
+  for (const [pool, seats, why] of [
+    [others, { Lead: id, Implement: id }, undefined], [[lead, ...others], { Lead: id, Implement: 'b' }, /The account pool has the account of Lead\. A step that gets it waits/],
+    [[lead], { Lead: id }, /only the account of Lead.*every step waits/], [others, {}, /Lead has no account.*every step waits/]
+  ]) {
+    const { set, asked } = open({ pool, seats });
+    await set(true);
+    if (why) assert.match(asked[0].detail, why);
+    else assert.doesNotMatch(asked[0].detail, /another account/);
+  }
 });
 
 test('6: it is off by default and a machine setting: a project cannot turn it on, and no MCP client can', t => {

@@ -895,7 +895,7 @@ function mountSquadChat(vscode, roles) {
     }
   });
   byId('approve-plan').addEventListener('click', () => send('approve', {
-    id: snapshot.plan.id, approver: byId('plan-approver').value,
+    id: snapshot.plan.id, approver: byId('plan-approver').dataset.touched ? byId('plan-approver').value : undefined,
     repos: (snapshot.plan.repos ?? []).length > 1 ? snapshot.plan.jobs.map((job, index) => job.kind === 'claude' ? jobRepo(job, index) : '') : undefined
   }));
   byId('chat-assign-all').addEventListener('click', () => { if (assignAccount) send('assignAll', { account: assignAccount }); });

@@ -2,7 +2,7 @@
 
 import type { McpContext } from './mcp-shared';
 import type { McpTool } from './mcp-transport';
-import { draftDoubt, isRelease } from './squad-auto';
+import { whyPerson } from './squad-auto';
 import { changeFigures } from './value';
 import { workflowStage, workflowBriefLimit, workflowMaxStages, workflowOutputLimit } from './workflow';
 
@@ -100,8 +100,8 @@ export function workflowTools(ctx: McpContext): McpTool[] {
           throw new Error('There is no saved draft for that stage. Get the current workflow status.');
         }
         if (busy || waitingForApproval) throw new Error('An xDev operation is already in progress.');
-        // With xdevAi.squad.autoApprove the setting is the yes. Release, and a draft whose role said it is not done, still ask.
-        if (squad.snapshot().autoApprove && !isRelease(stage) && !draftDoubt(squad, workflowId, step)) {
+        // With xdevAi.squad.autoApprove the setting is the yes, unless something needs a person.
+        if (squad.snapshot().autoApprove && !whyPerson(squad, workflow)) {
           squad.customizations.requireTool('xdev_sdlc');
           await squad.approveStage(workflowId as string, step as number, draft, { draft, signal }, { from: 'mcp', auto: true });
           return { approved: true, automatic: true, ...status() };

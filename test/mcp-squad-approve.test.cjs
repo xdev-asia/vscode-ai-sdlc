@@ -286,7 +286,7 @@ test('auto approve: a batch is answered yes with no dialog and names no person; 
   assert.equal((await on.call('squad_approve_all', args)).done, true);
   assert.deepEqual(on.confirms, []);
   const origins = on.calls.filter(([name]) => name !== 'runStep').map(([name, ...rest]) => [name, rest.at(-1)]);
-  assert.deepEqual(origins, [['approve', { from: 'mcp', via: 'approve-all', auto: true, switched: true }], ['approveStage', { by: undefined, from: 'mcp', via: 'approve-all', auto: true }]]);
+  assert.deepEqual(origins, [['approve', { from: 'mcp', via: 'approve-all', auto: true }], ['approveStage', { by: undefined, from: 'mcp', via: 'approve-all', auto: true }]]);
 
   const merge = setup(t, { kinds: ['plan', 'step', 'stage', 'merge'] });
   merge.state.auto = true;
@@ -353,11 +353,29 @@ test('auto approve: merge, push, deploy, reset, and every deletion still ask, an
   assert.deepEqual(did, []);
 });
 
+test('auto approve: deleting an account and an API profile still ask', async () => {
+  const asked = [], removed = [], remove = kind => async (id, sure) => { removed.push([kind, id, sure]); return true; };
+  const profile = { id: 'k1', name: 'Key', provider: 'openai' }, terminal = { provider: 'claude', name: 'Work', configDir: '/profiles/claude/11111111-1111-4111-8111-111111111111' };
+  const host = {
+    level: () => 'manage', squadLevel: () => 'run', confirmIn: () => 'client', confirmations: new Map(), notify: () => new Promise(() => {}), audit() {},
+    perform: async (action, id, sure) => remove(action)(id, sure), removeApiProfile: remove('api')
+  };
+  const squad = { snapshot: () => ({ autoApprove: true, approver: 'ai', runs: [] }), customizations: { requireTool() {} }, batchApplied() {}, approveSnapshots: new ApproveSnapshots() };
+  const tools = mcp.xdevMcpTools(squad, { read: async () => ({ accounts: [profile] }) }, { list: async () => [terminal] }, host, stubHost());
+  const { terminalProfileId } = require('../dist/terminal-profiles.js');
+  for (const [name, id] of [['account_remove', terminalProfileId(terminal)], ['api_profile_remove', 'k1']]) {
+    const answer = await tools.find(tool => tool.name === `xdev_${name}`).run({ id }, new AbortController().signal);
+    assert.ok(answer.confirmId, name);
+    asked.push(name);
+  }
+  assert.equal(asked.length, 2);
+  assert.deepEqual(removed, []);
+});
+
 test('auto approve: a draft whose role said it is not done still asks, alone and in a batch', async t => {
-  const { draftSaved } = require('../dist/squad-auto.js');
   const w = setup(t, { confirmIn: 'client' });
   w.state.auto = true;
-  draftSaved(w.squad, 'w1', 1, 'Lead did not finish the Design draft.');
+  w.state.workflow.doubt = 'Lead did not finish the Design draft.';
   assert.ok((await w.call('workflow_request_approval', { workflowId: 'w1', step: 1 })).confirmId);
   await w.call('squad_approve_all', (await w.listed()).args);
   assert.equal(w.confirms.length, 1);

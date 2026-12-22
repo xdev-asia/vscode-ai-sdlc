@@ -29,7 +29,24 @@ Source of truth: `docs/specs/2026-12-22-auto-approve-design.md` (**the spec**), 
 | 9 | A parallel plan with more tasks than `maxParallelRuns` | The runs that found no place start when the others have ended | To leave them ready: nobody starts them, and Build never ends |
 | 10 | A second try of a draft that fails or is stopped | The draft from before stays, and it is not approved: only a draft that ended in this window just now is | To approve what is there: it may be the text the person wanted to replace |
 | 11 | A client that asks for the approval of a draft whose role said it is not done | The person is asked, as without the switch | To answer yes: the spec stops at a blocked step |
-| 12 | One account for Lead and the workers | The dialog names the roles whose steps will wait | To count the accounts only: two accounts help nothing when Lead shares one |
+| 12 | One account for Lead and the workers | The dialog names the roles whose steps will wait; with an account pool it goes by the pool | To count the accounts only: two accounts help nothing when Lead shares one |
+
+These came from the independent review of the first version (2026-12-23). Each has a test in `test/squad-auto-waits.test.cjs`.
+
+| # | Choice | Taken | Turned down |
+| --- | --- | --- | --- |
+| 13 | The last step of a run, which closes the run whatever its review says | Build goes on to Verify only when that step has a passing review, or a person marked it done or skipped it. Otherwise the chat says why, and the checks wait for the person's click, which is their yes | To keep the run open: its commit and its records would change with the switch off too |
+| 14 | A client that asks for Verify after such a review | The person is asked: the client is not the one who reads it | To count the client's request as a yes |
+| 15 | A run that is not committed, was finished early, or has nothing done | It waits, as in 13 | To go on: the branch does not hold the work |
+| 16 | A repository with a commit and no check, or checks from before the last change | Verify waits, by the rule that a run's own check state uses (`runCheckState`) | To count only that no check failed |
+| 17 | Stop pressed while a run is committed or the next stage prepares | It counts from the moment the work began (`SquadChat.stopSignal`) | A count read after the commit |
+| 18 | Whose choice the approver `ai` of a run is | The switch's, unless the caller says that a person or a client named it (`GateOrigin.chosen`). The page sends an approver only when the person touched the field | A mark that each caller must remember to set |
+| 19 | A draft whose role is not done | The reason is saved with the draft, for every window and after a second try that fails | Memory of one window |
+| 20 | A text (API) draft that is only a question | With the switch on the role is asked to start such an answer with `QUESTION:`, and that draft waits. [Unverified] how often a model follows it | To approve it as a document |
+| 21 | A task of a parallel plan that is blocked, fails, or is sent back | The tasks that have not started wait | To start them all: a usage limit would fail each of them |
+| 22 | `xdev_squad_plan` with `discard` | Asks, unless `planApproval` itself is `auto`, as before | To let the switch answer: it throws work away |
+| 23 | Who drives a workflow | Saved in the workflow, so a client keeps it after the window opens again, until a person clicks | Memory of one window |
+| 24 | The switch is off | A plan that starts by itself (`planApproval` `auto`) keeps the settings of the moment it was asked for, as before. One thing changes: a Stop pressed while the request still prepares now keeps the plan from starting too | The settings read again; a Stop that is lost there |
 
 ## Steps
 

@@ -879,7 +879,7 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
   await chat.updateRun(id, (saved, state) => {
     const current = saved.steps[index];
     // A fix round keeps the brief: the failures are what it gets.
-    Object.assign(current, { ...(fix ? {} : { ...keepPlanned(current, brief), brief }), status: 'running', gate: undefined, checks: undefined, attempts: (current.attempts ?? 0) + 1 });
+    Object.assign(current, { ...(fix ? {} : { ...keepPlanned(current, brief), brief }), status: 'running', gate: undefined, marked: undefined, checks: undefined, attempts: (current.attempts ?? 0) + 1 });
     if (fix) {
       current.fixes = (current.fixes ?? 0) + 1;
       // Kept until the step ends done: a stop in this round is continued with these failures.
@@ -1755,7 +1755,7 @@ export async function completeStep(chat: SquadChat, id: unknown, summaryInput?: 
     if (saved.steps[index]?.status !== 'terminal') throw new Error(notTerminal);
     const notice = checks.get(index)?.notice;
     const summary = notice ? withNotices(written, [notice]) : written;
-    Object.assign(saved.steps[index], { status: 'done', summary, ended: Date.now(), knowledge: undefined });
+    Object.assign(saved.steps[index], { status: 'done', marked: true, summary, ended: Date.now(), knowledge: undefined });
     state.entries.push({ author: step.role, run: record.id, profile: `${step.profile} · terminal`, text: summary });
     return checks.has(index) ? [index] : [];
   });
@@ -1831,7 +1831,7 @@ export function commitMessage(chat: SquadChat, record: RunRecord, tree: Pick<Run
 }
 
 export async function closeRun(chat: SquadChat, id: string, status: 'done' | 'stopped', run?: ActiveRun): Promise<void> {
-  const record = chat.run(id);
+  const record = chat.run(id), stop = run?.stop ?? chat.stopSignal();
   if (!record) return;
   const results = new Map<string, Awaited<ReturnType<WorkerHost['worktrees']['commit']>>>();
   const issues: string[] = [];
@@ -1886,7 +1886,7 @@ export async function closeRun(chat: SquadChat, id: string, status: 'done' | 'st
     built = completeBuild(state);
     return [...checks.keys()];
   }, update => chat.write(update, run));
-  if (built) buildDone(chat, built);
+  if (built) await buildDone(chat, built, stop);
   // The run is over: when it was the last one of its plan that was open, the plan's spec digests have no use.
   await releaseDigests(chat, record);
 }

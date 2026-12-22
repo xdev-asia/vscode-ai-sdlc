@@ -151,7 +151,8 @@ export async function receiveViewMessage(view: MessageView, input: unknown): Pro
       case 'approve': {
         const approver = message.approver ?? view.settings.approval().approver;
         if (!await planAgreed(view, message.id, approver)) return;
-        await view.teamChat.approve(message.id, undefined, approver, message.repos ?? message.repo);
+        // The page names the approver only when the person chose one.
+        await view.teamChat.approve(message.id, undefined, approver, message.repos ?? message.repo, message.approver ? { from: 'vscode', chosen: true } : undefined);
         return;
       }
       case 'discard': return view.teamChat.discard(message.id);

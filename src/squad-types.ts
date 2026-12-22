@@ -349,6 +349,8 @@ export interface RunStep extends Job {
   problems?: number;
   /** Commands that did not run because Git Bash could not start, over all attempts. */
   shellCrashed?: number;
+  /** Someone who continued the step in a terminal marked it done: they looked at it, and no review did. */
+  marked?: boolean;
   /** The step was added from review feedback on the changes. */
   feedback?: boolean;
   /** What a blocked worker asked, until the step runs again. */
@@ -480,8 +482,8 @@ export interface GateOrigin {
   client?: string;
   by?: string;
   auto?: boolean;
-  /** xdevAi.squad.autoApprove chose the approver of the run, not the one who said yes. */
-  switched?: boolean;
+  /** The one who said yes named the approver of the run. Without it, "ai" is the choice of xdevAi.squad.autoApprove while that is on. */
+  chosen?: boolean;
   /** The yes was one of an approve-all batch. */
   via?: 'approve-all';
 }
@@ -506,7 +508,7 @@ export function gitAnswer(read: () => Promise<string | undefined>): Promise<stri
 }
 
 /** Adds a gate to a run. A merge, push, or deploy of a run that is not checked keeps the state and the reasons, as `override` does. */
-export function addGate(saved: RunRecord, kind: RunGate['kind'], who: Pick<RunGate, 'by' | 'from' | 'client' | 'auto' | 'via'>, repo?: string): void {
+export function addGate(saved: RunRecord, kind: RunGate['kind'], who: Pick<RunGate, 'by' | 'from' | 'client' | 'auto' | 'setting' | 'via'>, repo?: string): void {
   // What the run is without the person's earlier yes: that yes is why the gate went ahead, not a check.
   const check = kind === 'plan' ? undefined : runCheckState({ ...saved, override: undefined });
   saved.gates = [...(saved.gates ?? []), {
@@ -647,6 +649,8 @@ export interface ActiveRun {
   claims: Set<string>;
   controller: AbortController;
   signal: AbortSignal;
+  /** `SquadChat.stopSignal()` of the moment this work began. */
+  stop: AbortSignal;
   entries: SquadChatEntry[];
   status: string;
   live?: LiveActivity;

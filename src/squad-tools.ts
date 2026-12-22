@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { startAll } from './squad-auto';
 import { approvalSettings, chatPromptLimit, type SquadChat, type SquadChatEntry } from './squad-chat';
 import type { squadTools } from './squad-customizations';
 import { stagesOf, workflowStage } from './workflow';
@@ -67,6 +68,8 @@ function approval() {
 
 /** With automatic plan approval, Squad chat tools run without confirmation dialogs. */
 const autoApprove = () => approval().planApproval === 'auto';
+/** xdevAi.squad.autoApprove alone leaves the question before a plan is thrown away. */
+const discardsFreely = () => vscode.workspace.getConfiguration('xdevAi.squad').get('planApproval') === 'auto';
 
 function formatReplies(entries: SquadChatEntry[]): string {
   return entries.map(({ author, profile, text }) => `${author}${profile ? ` (${profile})` : ''}\n${text}`).join('\n\n');
@@ -115,7 +118,7 @@ export function registerSquadTools(context: vscode.ExtensionContext, squad: Squa
       squad.customizations.requireTool('xdev_squad_plan');
       if (input.action === 'view') return { invocationMessage: 'Reading the pending xDev Squad plan' };
       const plan = selectedPlan(squad, input.planId);
-      if (autoApprove()) return { invocationMessage: input.action === 'run' ? 'Running the xDev Squad plan' : 'Discarding the xDev Squad plan' };
+      if (input.action === 'run' ? autoApprove() : discardsFreely()) return { invocationMessage: input.action === 'run' ? 'Running the xDev Squad plan' : 'Discarding the xDev Squad plan' };
       return {
         invocationMessage: input.action === 'run' ? 'Running the xDev Squad plan' : 'Discarding the xDev Squad plan',
         confirmationMessages: {
@@ -155,11 +158,11 @@ export function registerSquadTools(context: vscode.ExtensionContext, squad: Squa
         squad.customizations.requireTool('xdev_squad_plan');
         const started = Date.now();
         const now = approval();
-        const run = await squad.approve(plan.id, signal, now.approver, undefined, { from: 'vscode', ...(auto ? { auto } : {}), ...(now.autoApprove ? { switched: true } : {}) });
+        const run = await squad.approve(plan.id, signal, now.approver, undefined, { from: 'vscode', ...(auto ? { auto } : {}) });
         const approved = await run.finished;
         // A parallel plan makes several runs; they start together, as many as may work now.
         const records = autoApprove() ? (squad.snapshot().runs ?? []).filter(candidate => candidate.status === 'active' && candidate.time >= started) : [];
-        if (records.length) return formatReplies([...approved, ...await squad.startRuns(records.map(record => record.id), signal)]);
+        if (records.length) return formatReplies([...approved, ...await startAll(squad, records.map(record => record.id), undefined, signal)]);
         return `${formatReplies(approved)}\n\nThe plan is approved but no step has run. The user runs each step from xDev Squad → Chat → Worker runs.`;
       });
     }

@@ -18,7 +18,7 @@ import {
   workflowTitle, type EvidenceFile, type GateFrom, type RunGate, type StageKind, type StageRecord, type TraceRun, type VerifyCheck, type Workflow
 } from './workflow';
 import type { SquadChat } from './squad-chat';
-import { draftBegins, draftSaved, drivenBy, isRelease, stageReady, thenReady, whileOn } from './squad-auto';
+import { draftBegins, draftSaved, drivenBy, stageReady, thenReady, whileOn, whyPerson } from './squad-auto';
 import { chatPromptLimit, formatCost, runName, shorten, type RunRecord, type StartedRun, type Thread } from './squad-types';
 import { dataNote, readOnlyGitNote, textOnly } from './squad-prompts';
 
@@ -72,7 +72,7 @@ async function firstDraft(chat: SquadChat, client: boolean): Promise<void> {
   const workflow = chat.read().workflow;
   if (!workflow?.draft) return;
   draftSaved(chat, workflow.id, 0);
-  drivenBy(chat, workflow.id, client);
+  await drivenBy(chat, workflow.id, client);
   await stageReady(chat, workflow.id, 0, client);
 }
 
@@ -112,6 +112,13 @@ ${fromSpec}` : fromSpec).slice(0, workflowBriefLimit);
   await firstDraft(chat, client);
 }
 
+/** The draft that waits now, with why a person has to read it, if anything says so. */
+function keepDraft(workflow: Workflow, draft: string, doubt?: string): void {
+  workflow.draft = draft;
+  delete workflow.doubt;
+  if (doubt) workflow.doubt = doubt;
+}
+
 /** Saves the draft an MCP client wrote. With auto approve on it is approved; the client writes the next one. */
 export async function submitStageDraft(chat: SquadChat, id: unknown, step: unknown, input: unknown): Promise<void> {
   chat.requireIdle();
@@ -123,11 +130,11 @@ export async function submitStageDraft(chat: SquadChat, id: unknown, step: unkno
     }
     if (workflow.draft) throw new Error('There is already a draft for this stage. Review it in Workflow.');
     chat.workflowIssue = undefined;
-    workflow.draft = output;
+    keepDraft(workflow, output);
+    workflow.client = true;
     state.entries.push({ author: 'Squad', text: `SDLC stage draft submitted · ${stage.name}` });
   });
   draftSaved(chat, id, step);
-  drivenBy(chat, id as string, true);
   await stageReady(chat, id as string, step as number, true);
 }
 
@@ -146,7 +153,8 @@ export async function approveStage(
   const output = workflowText(input, workflowOutputLimit, 'a stage result');
   const current = chat.currentStage(chat.read(), id, step);
   const linked = chat.linkedRuns(current.workflow);
-  if (options.auto && isRelease(current.stage)) throw new Error('A person approves the Release stage.');
+  const why = options.auto && whyPerson(chat, current.workflow);
+  if (why) throw new Error(why);
   if (current.stage.kind === 'plan' && current.workflow.planId && chat.read().plan?.id === current.workflow.planId) {
     throw new Error('Lead\'s plan for this workflow is waiting in Chat. Approve or discard it there.');
   }
@@ -281,11 +289,11 @@ export function stageRequest(chat: SquadChat, id: unknown, step: unknown): {
  * agent of the chat that asks for each stage itself; for a person the next stages follow.
  */
 export async function draftStage(chat: SquadChat, id: unknown, step: unknown, signal?: AbortSignal, { client = false } = {}): Promise<StartedRun> {
-  const goes = whileOn(chat), undo = drivenBy(chat, id, client);
+  const goes = whileOn(chat), undo = await drivenBy(chat, id, client);
   try {
     return thenReady(chat, await chat.startStage(id, step, signal), id as string, step as number, client, goes);
   } catch (error) {
-    undo();
+    await undo();
     throw error;
   }
 }
@@ -306,7 +314,7 @@ export async function startStage(chat: SquadChat, id: unknown, step: unknown, si
   const agent = chat.agentFor(stage.role, await chat.directory());
   if (!agent && stage.kind === 'release') {
     await chat.write(state => {
-      chat.currentStage(state, id, step).workflow.draft = releaseDraft(workflow, chat.traceRuns(workflow));
+      keepDraft(chat.currentStage(state, id, step).workflow, releaseDraft(workflow, chat.traceRuns(workflow)));
     });
     return { finished: Promise.resolve([]) };
   }
@@ -336,20 +344,24 @@ export async function startStage(chat: SquadChat, id: unknown, step: unknown, si
       else if (typeof document !== 'string') doubt = `${stage.role} wrote no ${stage.name} document, only a summary.`;
       cost = result.costUsd;
     } else {
+      // A text answer has no status to say that it is only a question.
+      const asks = chat.options().autoApprove ? ' When you cannot write it without an answer from the user, reply with one line that starts with "QUESTION:" and nothing else.' : '';
       answer = await chatApi(agent.account, [
-        { role: 'system', content: `You are ${stage.role}, drafting the ${stage.name} stage. ${stage.instruction} ${textOnly} Use the provided project brief, approved results, and workspace skill instructions. Reply in the user's language.` },
+        { role: 'system', content: `You are ${stage.role}, drafting the ${stage.name} stage. ${stage.instruction} ${textOnly} Use the provided project brief, approved results, and workspace skill instructions. Reply in the user's language.${asks}` },
         { role: 'user', content: JSON.stringify(request) }
       ], { signal: run.signal });
+      const question = asks && /^\W*QUESTION\W*:\s*(.*)/i.exec(answer);
+      if (question) doubt = `${stage.role} did not finish the ${stage.name} draft and asks: ${shorten(question[1], 500)}`;
     }
     run.signal.throwIfAborted();
     const draft = answer.trim().slice(0, workflowOutputLimit);
     if (!draft) throw new Error('The AI returned an empty draft.');
     await chat.write(state => {
       run.signal.throwIfAborted();
-      chat.currentStage(state, id, step).workflow.draft = draft;
+      keepDraft(chat.currentStage(state, id, step).workflow, draft, doubt);
       state.entries.push(chat.reply(stage.role, agent, draft, cost));
     }, run);
-    draftSaved(chat, id, step, doubt);
+    draftSaved(chat, id, step);
   });
   return chat.withIssue(run, workflow);
 }
@@ -461,7 +473,7 @@ export async function verifyStage(chat: SquadChat, id: unknown, step: unknown, s
         run.signal.throwIfAborted();
         const current = chat.currentStage(state, id, step).workflow;
         current.checks = checks;
-        current.draft = verifyReport(checks);
+        keepDraft(current, verifyReport(checks));
         // The same commands in the same worktrees as xdev_squad_verify: the run is checked by them too. Checks of the
         // run that started after these did, in another window, read newer files and stay.
         for (const [runId, own] of ofRun) {
@@ -576,6 +588,7 @@ export function completeStage(state: Thread, workflow: Workflow, output: string,
   const index = workflow.approved.length;
   workflow.approved.push(output.slice(0, workflowOutputLimit));
   workflow.draft = undefined;
+  delete workflow.doubt;
   const log = workflow.log ?? [];
   log[index] = { stage: stage.name, time: Date.now(), ...(by ? { by } : {}), ...(override ? { override } : {}), ...who };
   workflow.log = log;

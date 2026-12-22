@@ -130,7 +130,7 @@ export async function combine(chat: SquadChat, input: unknown, signal?: AbortSig
     const request = `Combine: ${results.map(result => result.title).join('; ')}`;
     const record: RunRecord = {
       id: runId, request, title: `Combine ${merged.length} changes`, prompt: shorten(`Combined: ${summary}`, 500), time: Date.now(), status: 'active',
-      approver: sources[0].approver ?? 'human', costUsd: 0, sessions: [], steps, trees, combined: results
+      approver: sources[0].approver ?? 'human', ...(sources[0].autoApprove ? { autoApprove: true } : {}), costUsd: 0, sessions: [], steps, trees, combined: results
     };
     await chat.write(state => {
       state.runs = keptRuns([record, ...(state.runs ?? [])]);

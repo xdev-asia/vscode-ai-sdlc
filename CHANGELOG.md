@@ -15,6 +15,7 @@
 
 ### Changed
 
+- **Stop counts sooner.** With `xdevAi.squad.planApproval` set to `auto`, a **Stop** pressed right after you send a request, before Lead begins, now keeps the plan from starting. It was lost before.
 - **Squad asks before more of what changes your repositories, settings or accounts**, in VS Code and on the page: approving a plan (the button and the board), combining runs, finishing a run, syncing the team board, changing an MCP setting, saving a project setting, and saving skills while they are written to the account folders.
 - **A question about commands writes out characters that hide or turn text**, such as a right-to-left mark, so that a command reads as what runs.
 - **The evidence file names a yes given on the page of the standalone daemon as “xDev AI page”.**
