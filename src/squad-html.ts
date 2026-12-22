@@ -4,16 +4,19 @@ import { skillDescriptionLimit, skillInstructionsLimit, skillNameLimit, squadToo
 import { memoryTextLimit } from './squad-memory';
 import { workflowBriefLimit, workflowOutputLimit, workflowStages } from './workflow';
 
-/** The Squad webview page. Kept free of the VS Code API so tests can render it. */
-export function squadPage({ cspSource, nonce, script, chatScript, workspaceScript, style }: {
-  cspSource: string; nonce: string; script: string; chatScript: string; workspaceScript: string; style: string;
+/**
+ * The Squad webview page. Kept free of the VS Code API so tests can render it. `prelude` is markup of the host before the styles and
+ * scripts of the view: the daemon's page has one, VS Code brings its own.
+ */
+export function squadPage({ cspSource, nonce, script, chatScript, workspaceScript, style, prelude }: {
+  cspSource: string; nonce: string; script: string; chatScript: string; workspaceScript: string; style: string; prelude?: string;
 }): string {
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource}; script-src 'nonce-${nonce}'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource}; script-src 'nonce-${nonce}'">${prelude ? `\n  ${prelude}` : ''}
   <link rel="stylesheet" href="${style}">
   <title>Squad</title>
 </head>

@@ -1,7 +1,7 @@
 /** The xDev AI MCP tools of accounts (xdevAi.mcp.accountControl): terminal accounts, API profiles, AI terminals, and settings. */
 
 import { chat, providers, type Provider } from './core';
-import { clip, declined, maxWaitSeconds, sharedTextNote, tool, type McpContext } from './mcp-shared';
+import { clip, maxWaitSeconds, sharedTextNote, tool, type McpContext } from './mcp-shared';
 import type { McpTool } from './mcp-transport';
 import { chatPromptLimit, poolModes, workerProviders, type PoolMode } from './squad-chat';
 import { commandBlock } from './squad-services';
@@ -70,7 +70,7 @@ export function accountReadTools(ctx: McpContext): McpTool[] {
 /** Tools that change accounts, AI terminals, settings, and API profiles, and xdev_chat: account control manage. */
 export function accountManageTools(ctx: McpContext): McpTool[] {
   const { squad, accounts, profiles, host, findTerminal, describe, list, needs, requireManage, auditArgs, manageTool, confirm, afterYes,
-    transcriptView, viaClient, defer } = ctx;
+    transcriptView, viaClient, defer, declined } = ctx;
   const changedProfile = async (profile: Promise<TerminalProfile>) => {
     const next = await profile;
     host?.changed?.();

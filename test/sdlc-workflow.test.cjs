@@ -784,6 +784,15 @@ test('the evidence file names a yes given on the operations web, for a stage and
   assert.doesNotMatch(markdown.split('## What is not covered\n')[1], /Design|Plan approved/);
 });
 
+test('the evidence file names a yes given on the page of the daemon as given there', () => {
+  const { workflow, runs } = evidenceInput();
+  workflow.log[1] = { stage: 'Design', time: day + 2_000, by: 'human', person: 'Linh', from: 'page' };
+  runs[0].gates = [{ kind: 'plan', time: day + 3_000, by: 'Linh', from: 'page' }];
+  const { markdown } = evidenceFile(workflow, runs);
+  assert.match(markdown, /\| Stage Design approved \| Linh \| xDev AI page \| +\|/);
+  assert.match(markdown, /\| Plan approved · Add GET \/health \| Linh \| xDev AI page \| +\|/);
+});
+
 test('the evidence file shows a stage approved through MCP or by a teammate with who and where, and one from before with "not recorded"', () => {
   const { workflow, runs } = evidenceInput();
   workflow.log = [

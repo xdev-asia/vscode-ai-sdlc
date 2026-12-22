@@ -479,7 +479,7 @@ export interface GateOrigin {
   via?: 'approve-all';
 }
 
-/** A yes that nothing else is said about was given in VS Code, at this computer. */
+/** A yes that nothing else is said about was given in VS Code, at this computer; `WorkerHost.here` names another place. */
 export const inVsCode: GateOrigin = { from: 'vscode' };
 
 /** How a person who said yes on the operations web is named on a gate or a stage, as a teammate on the board is `team: <name>`. */
@@ -722,6 +722,8 @@ export interface WorkerHost {
   /** The CLI to start for an account of this provider; Claude Code when none is given. */
   executable(provider?: TerminalProvider): Promise<string>;
   folder(): string | undefined;
+  /** Where a yes that would be recorded as given in VS Code was given, when this host is not VS Code. */
+  here?: 'page';
   /** Worker settings for a role, with the allowed commands of the repository the step works in. */
   settings(role: Role, repo?: string): WorkerSettings;
   /** Lead's settings (`base`) with the model and effort set for the AI review; `codex` for a Codex reviewer. Lead's own when absent. */

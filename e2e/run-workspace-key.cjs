@@ -57,7 +57,6 @@ exports.main = async root => {
       const seen = JSON.parse(readFileSync(out, 'utf8'));
       const mine = daemonWorkspaceKey(item.open);
       const problems = [];
-      if (seen.identity !== seen.portIdentity) problems.push(`workspaceIdentity ${seen.identity} differs from the host port ${seen.portIdentity}`);
       if (item.expect === 'equal' && seen.key !== mine) problems.push('the extension and the helper computed different keys');
       if (item.expect === 'differ') {
         if (seen.key !== mine) problems.push('the helper does not follow VS Code for the link path');

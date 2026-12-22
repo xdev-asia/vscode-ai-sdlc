@@ -1,21 +1,12 @@
 const assert = require('node:assert/strict');
-const Module = require('node:module');
 const { test } = require('node:test');
+const { stubHost } = require('./stub-host.cjs');
+const mcp = require('../dist/mcp.js');
 const { ApproveSnapshots } = require('../dist/squad-approve-all.js');
 
 const now = Date.UTC(2026, 11, 15, 8);
 const step = (role, status, extra = {}) => ({ role, status, brief: `${role} the change. More about ${role}`, ...extra });
 const currentStep = run => run.steps.findIndex(item => item.status !== 'done' && item.status !== 'skipped');
-
-/**
- * dist/mcp.js is loaded once and keeps the `vscode` it was first given, so this one reads the state of the test that runs now:
- * `xdevAi.squad.approveAllKinds` is the kinds of that state.
- */
-let current;
-const vscode = {
-  window: { showWarningMessage: async () => undefined },
-  workspace: { getConfiguration: () => ({ get: () => current.kinds }) }
-};
 
 /**
  * The tools with a stand-in squad that counts what the batch calls. `state.kinds` is xdevAi.squad.approveAllKinds;
@@ -93,15 +84,11 @@ function setup(t, { level = 'run', account = 'off', confirmIn = 'vscode', answer
     confirm: async (...args) => { confirms.push(args); return answer; },
     audit: (action, ok, details, error) => { audited.push({ action, ok, details, error }); }
   };
-  current = state;
-  const originalLoad = Module._load;
-  t.mock.method(Module, '_load', function (name, ...args) {
-    return name === 'vscode' ? vscode : originalLoad.call(this, name, ...args);
-  });
-  const mcp = require('../dist/mcp.js');
-  // What registerXdevMcp does once for the window: a batch that approved an item closes the confirmation that waited for it.
+  const ports = stubHost();
+  ports.settings.get = (key, fallback) => (key === 'xdevAi.squad.approveAllKinds' ? state.kinds : fallback);
+  // What createXdevMcp does once for a project: a batch that approved an item closes the confirmation that waited for it.
   mcp.closeWhenApproved(squad, host);
-  const tools = mcp.xdevMcpTools(squad, {}, {}, host);
+  const tools = mcp.xdevMcpTools(squad, {}, {}, host, ports);
   const signal = new AbortController().signal;
   const call = async (name, args = {}, caller) => {
     const found = tools.find(candidate => candidate.name === `xdev_${name}`);

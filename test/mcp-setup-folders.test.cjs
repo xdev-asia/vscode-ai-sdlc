@@ -42,7 +42,7 @@ const vscode = {
 };
 const originalLoad = Module._load;
 Module._load = function (name, ...args) { return name === 'vscode' ? vscode : originalLoad.call(this, name, ...args); };
-const { registerXdevMcp } = require('../dist/mcp.js');
+const { registerXdevMcp } = require('../dist/mcp-vscode.js');
 const { mcpControl } = require('../dist/mcp-control.js');
 const { SquadChat } = require('../dist/squad-chat.js');
 const { SquadStore } = require('../dist/squad.js');

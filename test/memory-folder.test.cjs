@@ -13,6 +13,8 @@ const {
 } = require('../dist/memory-folder.js');
 const { parseSetupValue, setupField, setupFields } = require('../dist/project-setup.js');
 const { checkSettingValue, settingTarget } = require('../dist/mcp-settings.js');
+const { squadSettings } = require('../dist/squad-settings.js');
+const { stubHost } = require('./stub-host.cjs');
 
 const key = 'xdevAi.memory.folder';
 
@@ -172,7 +174,9 @@ function withVscode(t, { inspected = {}, trusted = true, folders, workspaceFile,
         };
       }
     },
-    window: { registerWebviewViewProvider() { return { dispose() {} }; }, onDidChangeWindowState: () => ({ dispose() {} }), showErrorMessage: async () => undefined, showInformationMessage: async () => undefined, showWarningMessage: async () => undefined },
+    window: { registerWebviewViewProvider() { return { dispose() {} }; }, onDidChangeWindowState: () => ({ dispose() {} }), showErrorMessage: async () => undefined, showInformationMessage: async () => undefined,
+      // Saving a field of the Project form asks first; the person says yes, and nothing else here asks.
+      showWarningMessage: async (_text, _options, ...labels) => labels.find(label => (label.title ?? label) === 'Save setting') },
     commands: { registerCommand: () => ({ dispose() {} }), executeCommand: async () => undefined },
     lm: { registerTool: () => ({ dispose() {} }) },
     ...extra
@@ -186,11 +190,11 @@ function withVscode(t, { inspected = {}, trusted = true, folders, workspaceFile,
   return api;
 }
 
-test('memoryFolder() reads inspect(): a user-level value alone is off, and so is an untrusted workspace (checks 2a and 18)', t => {
-  const folders = [{ name: 'app', index: 0, uri: { scheme: 'file', fsPath: '/work/app' } }];
-  const read = (byFolder, options = {}) => {
-    withVscode(t, { folders, inspected: { byKey: { 'xdevAi.memory.folder': byFolder } }, ...options });
-    return require('../dist/squad-settings.js').memoryFolder();
+test('memoryFolder() reads inspect(): a user-level value alone is off, and so is an untrusted workspace (checks 2a and 18)', () => {
+  const read = ({ globalValue, ...found } = {}, { trusted = true } = {}) => {
+    const { workspaceValue, workspaceFolderValue } = found;
+    const host = stubHost({ trusted, folders: [{ name: 'app', path: '/work/app' }], levels: { [key]: { userValue: globalValue, workspaceValue, folders: { 'file:///work/app': workspaceFolderValue } } } });
+    return squadSettings(host).memoryFolder();
   };
   assert.equal(read({ globalValue: 'docs/memory' }), '');
   assert.equal(read({ workspaceValue: 'docs/memory' }), 'docs/memory');
@@ -201,15 +205,13 @@ test('memoryFolder() reads inspect(): a user-level value alone is off, and so is
   assert.equal(read({ workspaceFolderValue: 'docs/memory' }, { trusted: false }), '');
 });
 
-test('memoryFolder(folderUri) reads the configuration of that folder', t => {
-  const seen = [];
-  const api = withVscode(t, { folders: [{ name: 'a', index: 0, uri: { scheme: 'file', fsPath: '/work/a' } }] });
-  const original = api.workspace.getConfiguration;
-  api.workspace.getConfiguration = (section, scope) => { seen.push([section, scope?.fsPath]); return original(section, scope); };
-  const { memoryFolder } = require('../dist/squad-settings.js');
-  memoryFolder({ scheme: 'file', fsPath: '/work/b' });
-  memoryFolder();
-  assert.deepEqual(seen, [['xdevAi.memory', '/work/b'], ['xdevAi.memory', '/work/a']]);
+test('memoryFolder(folderUri) reads the configuration of that folder', () => {
+  const { memoryFolder } = squadSettings(stubHost({
+    folders: [{ name: 'a', path: '/work/a' }, { name: 'b', path: '/work/b' }],
+    levels: { [key]: { folders: { 'file:///work/a': 'docs/a', 'file:///work/b': 'docs/b' } } }
+  }));
+  assert.equal(memoryFolder('file:///work/b'), 'docs/b');
+  assert.equal(memoryFolder(), 'docs/a', 'the first folder when none is given');
 });
 
 test('the daemon reads the project\'s value only: a user settings.json with the key and a project without it is off (check 2a)', t => {

@@ -1,39 +1,19 @@
 import * as vscode from 'vscode';
-import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { gitProgram } from './git-program';
+import type { Host } from './host';
+import { createVscodeHost } from './host-vscode';
 import {
-  canUpdateKnowledge, defaultKnowledgeInclude, knowledgeContext, knowledgeEntryFiles, knowledgeFingerprint, knowledgeIndex, knowledgeNotice, knowledgeRoot, knowledgeState,
-  readKnowledgeSetting, updateKnowledge,
-  type KnowledgeGit, type KnowledgeIndex, type KnowledgeSetting, type KnowledgeState
+  canUpdateKnowledge, defaultKnowledgeInclude, knowledgeEntryFiles, knowledgeState, readKnowledgeSetting, updateKnowledge, type KnowledgeState
 } from './knowledge';
+import * as read from './knowledge-read';
+import { agreedKey, chosenKey, notUsed, runGit as run, type Agreed } from './knowledge-read';
 
-/** The knowledge repository of this window, as Squad and the operations web use it. */
-export interface WorkspaceKnowledge {
-  root: string;
-  setting: KnowledgeSetting;
-  index: KnowledgeIndex;
-  /** The section Lead and each worker get. */
-  context: string;
-}
+export { folderFingerprint } from './knowledge-read';
+export type { WorkspaceKnowledge } from './knowledge-read';
 
 interface Audit { record(source: 'user' | 'mcp', action: string, ok: boolean, details?: Record<string, unknown>): Promise<void> | void }
 
-/**
- * What a person agreed to in this workspace: the folder, and the include patterns and entry file the setting had then.
- * A setting alone opens nothing: a repository could carry it in .vscode/settings.json, and change it later.
- * The folder stays under the key 0.39.0 wrote, as the plain path it wrote: 0.39.0 reads it as a string, so a window
- * rolled back to it keeps working. The patterns and the entry file are kept beside it, with the folder they were agreed for.
- */
-const chosenKey = 'xdevAi.knowledge.chosen';
-const agreedKey = 'xdevAi.knowledge.agreed';
-interface Agreed { root: string; include: string[]; entry?: string; /** A choice of 0.39.0, which kept the folder only: any entry file stands. */ anyEntry?: boolean }
 const checkEveryMs = 15 * 60_000;
-
-const run: KnowledgeGit = (args, cwd) => new Promise((resolve, reject) => {
-  execFile(gitProgram(), [...args], { cwd, maxBuffer: 64_000_000, windowsHide: true, timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' } },
-    (error, stdout, stderr) => error ? reject(new Error(stderr.trim().split('\n').at(-1) || error.message)) : resolve(stdout));
-});
 
 let queue: Promise<unknown> = Promise.resolve();
 /** Runs `task` after the tasks given before it have ended, whether they succeeded or not: one git operation at a time on the knowledge clone. */
@@ -43,106 +23,22 @@ export function exclusively<T>(task: () => Promise<T>): Promise<T> {
   return result;
 }
 
-let state: vscode.Memento | undefined;
-let cached: { key: string; value: WorkspaceKnowledge } | undefined;
-let behind: KnowledgeState | undefined;
+/** The window's host, once the knowledge commands are registered: a window is one workspace. */
+let host: Host | undefined;
+function windowHost(): Host {
+  if (!host) throw new Error('The knowledge repository is not registered yet.');
+  return host;
+}
+// Nothing is known before the commands are registered.
+export const workspaceKnowledge = async () => host && read.workspaceKnowledge(host);
+export const knowledgeBehind = () => host && read.knowledgeBehind(host);
+export const knowledgeLine = () => host && read.knowledgeLine(host);
+const choice = () => read.knowledgeChoice(windowHost());
+const chosenRoot = () => read.chosenKnowledge(windowHost());
+const kept = () => read.knowledgeKept(windowHost());
 
 const settings = () => vscode.workspace.getConfiguration('xdevAi.knowledge');
-const roots = () => (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file').map(folder => ({ name: folder.name, path: folder.uri.fsPath }));
-const same = (a: string, b: string) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
-
-/** A folder with the patterns and entry file agreed for it, as it is kept; undefined for anything else. */
-function terms(value: unknown): Agreed | undefined {
-  if (!value || typeof value !== 'object') return undefined;
-  const { root, include, entry } = value as Record<string, unknown>;
-  if (typeof root !== 'string' || !root || !Array.isArray(include) || !include.every(item => typeof item === 'string')) return undefined;
-  return { root, include: include as string[], ...(typeof entry === 'string' ? { entry } : {}) };
-}
-
-function agreed(): Agreed | undefined {
-  const value = state?.get<unknown>(chosenKey);
-  // A build before this one kept folder, patterns and entry file together under this key; it is still read.
-  if (typeof value !== 'string') return terms(value);
-  if (!value) return undefined;
-  const kept = terms(state?.get<unknown>(agreedKey));
-  if (kept && same(kept.root, value)) return { ...kept, root: value };
-  // The folder alone is a choice of 0.39.0, also when it chose another folder after a rollback. It stands for the
-  // default patterns, so nobody who chose then is asked again for them.
-  return { root: value, include: [...defaultKnowledgeInclude], anyEntry: true };
-}
-
-/** A list of patterns whatever their order: the same patterns list the same documents. */
-const patterns = (include: readonly string[]) => JSON.stringify([...new Set(include)].sort());
-
-type Choice =
-  | { state: 'chosen'; root: string; setting: KnowledgeSetting }
-  | { state: 'untrusted' | 'unset' | 'no-folder' | 'not-chosen' | 'unusable' | 'changed'; root?: undefined };
-
-/** Whether the setting names a folder a person chose here, with the patterns and the entry file that person agreed to. */
-function choice(): Choice {
-  if (!vscode.workspace.isTrusted) return { state: 'untrusted' };
-  const setting = readKnowledgeSetting(settings().get('repository'));
-  if (!setting) return { state: 'unset' };
-  const root = knowledgeRoot(setting, roots());
-  if (!root) return { state: 'no-folder' };
-  const chosen = agreed();
-  if (!chosen || !same(chosen.root, root)) return { state: 'not-chosen' };
-  if (!setting.include.length) return { state: 'unusable' };
-  // What is listed is what is sent to the operations web, and the entry file is named to every worker: both are part of the choice.
-  if (patterns(setting.include) !== patterns(chosen.include) || !(chosen.anyEntry || setting.entry === chosen.entry)) return { state: 'changed' };
-  return { state: 'chosen', root, setting };
-}
-
-/** The repository's folder, when the setting names one and a person chose that folder here. */
-function chosenRoot(): { root: string; setting: KnowledgeSetting } | undefined {
-  const found = choice();
-  return found.state === 'chosen' ? { root: found.root, setting: found.setting } : undefined;
-}
-
-/** The knowledge repository with its index, read again only when its commit or the setting changed. Undefined when none is chosen. */
-export async function workspaceKnowledge(): Promise<WorkspaceKnowledge | undefined> {
-  const found = chosenRoot();
-  if (!found) return undefined;
-  const head = (await run(['rev-parse', 'HEAD'], found.root).catch(() => '')).trim();
-  if (!head) return undefined;
-  const key = JSON.stringify([found.root, head, found.setting]);
-  if (cached?.key !== key) {
-    const index = await knowledgeIndex(found.root, found.setting, run);
-    cached = { key, value: { root: found.root, setting: found.setting, index, context: knowledgeContext(found.root, index) } };
-  }
-  return cached.value;
-}
-
-/** What git sees of a folder now, for Squad to compare before and after a worker ran; undefined when git cannot say. */
-export const folderFingerprint = (folder: string): Promise<string | undefined> => knowledgeFingerprint(folder, run);
-
-/** How the clone stood against its remote at the last check; undefined before the first one or without a repository. */
-export const knowledgeBehind = (): KnowledgeState | undefined => chosenRoot() ? behind : undefined;
-
-/** What a person reads when the folder they chose is not used any more, because the setting no longer says what was agreed. */
-const notUsed = {
-  changed: 'The knowledge repository is not used: its include patterns or entry file differ from what was chosen.',
-  unusable: 'The knowledge repository is not used: the include patterns of its setting are not usable.',
-  'not-chosen': 'The knowledge repository is not used: its setting names another folder than the one chosen in this workspace.',
-  'no-folder': 'The knowledge repository is not used: the folder its setting names is not in this workspace.',
-  unset: 'The knowledge repository is not used: its setting was removed after a folder was chosen in this workspace.'
-};
-
-/**
- * The line the Squad view shows about the knowledge repository, and what its button does; undefined when nothing waits
- * for the user. A clone that is behind gets the Overview's line, with **Update** only when nothing of the user's would be
- * touched. A chosen folder that is not used any more gets the warning's words, with **Choose Knowledge Repository**:
- * also when the setting names another folder, or one that is gone, or was removed, after a person chose here. Nothing
- * is shown when nobody chose a folder here.
- */
-export function knowledgeLine(): { text: string; action?: 'update' | 'choose' } | undefined {
-  const now = choice().state;
-  if (now === 'changed' || now === 'unusable' || ((now === 'not-chosen' || now === 'no-folder' || now === 'unset') && agreed())) return { text: notUsed[now], action: 'choose' };
-  const state = knowledgeBehind();
-  const text = knowledgeNotice(state);
-  return text ? { text, ...(state && canUpdateKnowledge(state) ? { action: 'update' as const } : {}) } : undefined;
-}
-
+const roots = () => read.knowledgeRoots(windowHost());
 /** What `xdev_knowledge_status` and the status command say. */
 export async function knowledgeStatus(fetch = false): Promise<Record<string, unknown>> {
   const setting = readKnowledgeSetting(settings().get('repository'));
@@ -163,7 +59,7 @@ export async function knowledgeStatus(fetch = false): Promise<Record<string, unk
     };
   }
   const now = await exclusively(() => knowledgeState(knowledge.root, run, fetch)).catch(() => undefined);
-  if (now && (fetch || !behind)) behind = now;
+  if (now && (fetch || !kept().behind)) kept().behind = now;
   const { index } = knowledge;
   return {
     chosen: true, folder: knowledge.root, entry: index.entry, include: knowledge.setting.include, documents: index.total, listed: index.entries.length,
@@ -177,7 +73,9 @@ export function registerKnowledge(
   squad: { knowledge?: { status(): Promise<Record<string, unknown>>; update?(apply?: boolean, root?: string): Promise<Record<string, unknown>> } },
   audit: Audit, changed: () => void = () => {}
 ): void {
-  state = context.workspaceState;
+  host = createVscodeHost(context);
+  /** The setting or the choice changed: what was read for the old one is not used any more. */
+  const forget = () => { const memory = kept(); memory.cached = memory.behind = undefined; };
   // For MCP clients: the status asks the remote, as the check every 15 minutes does, and the line follows it.
   squad.knowledge = {
     async status() {
@@ -248,7 +146,7 @@ export function registerKnowledge(
         choosing = false;
       }
       warn();
-      cached = behind = undefined;
+      forget();
       void audit.record('user', 'knowledge_choose', true, { folder: null });
       changed();
       void vscode.window.showInformationMessage('No knowledge repository is used now.');
@@ -279,7 +177,7 @@ export function registerKnowledge(
       choosing = false;
     }
     warn();
-    cached = behind = undefined;
+    forget();
     const knowledge = await workspaceKnowledge();
     void audit.record('user', 'knowledge_choose', true, { folder: picked.label, documents: knowledge?.index.total });
     changed();
@@ -310,21 +208,21 @@ export function registerKnowledge(
       const head = (await run(['rev-parse', 'HEAD'], found.root)).trim();
       const was = JSON.stringify(knowledgeLine());
       try {
-        behind = apply
+        kept().behind = apply
           ? await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Updating the knowledge repository…' }, () => updateKnowledge(found.root, run))
           : await updateKnowledge(found.root, run, false);
       } catch (error) {
         // Refused or failed: the line says what the clone is now, and offers Update only when it still may.
-        behind = await knowledgeState(found.root, run, false).catch(() => behind);
+        kept().behind = await knowledgeState(found.root, run, false).catch(() => kept().behind);
         changed();
         throw error;
       }
       return { before: head, line: was };
     });
-    const state = behind!;
+    const state = kept().behind!;
     const moved = state.head !== before;
     if (apply) {
-      cached = undefined;
+      kept().cached = undefined;
       void audit.record(source, 'knowledge_update', true, { from: before.slice(0, 12), to: state.head.slice(0, 12), askedRemote: state.fetched });
       changed();
     } else if (JSON.stringify(knowledgeLine()) !== line) changed();
@@ -352,7 +250,7 @@ export function registerKnowledge(
     // Another folder may have been chosen while the remote was asked.
     if (!now || chosenRoot()?.root !== found.root) return;
     const line = JSON.stringify(knowledgeLine());
-    behind = now;
+    kept().behind = now;
     // The line of the Squad view follows the state: also local changes that came or went at the same count.
     if (JSON.stringify(knowledgeLine()) !== line) changed();
     if (!notify || !canUpdateKnowledge(now) || told === now.head) return;
@@ -370,7 +268,7 @@ export function registerKnowledge(
     vscode.commands.registerCommand('xdevAi.knowledge.update', guarded(update)),
     vscode.workspace.onDidChangeConfiguration(event => {
       if (!event.affectsConfiguration('xdevAi.knowledge')) return;
-      cached = behind = undefined;
+      forget();
       changed();
       // The state is asked again now, so the line does not wait for the next check; Choose asks once it has saved.
       if (!choosing) void check(false);

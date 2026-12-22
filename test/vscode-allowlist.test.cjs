@@ -5,24 +5,20 @@ const { test } = require('node:test');
 
 // Files of src/ that may import 'vscode' (type-only imports included), each with the phase of
 // docs/specs/2026-12-12-standalone-web-design.md that removes it. A file not on this list must not
-// import 'vscode'. Remove a file from the list when its phase lands; never add one.
+// import 'vscode'. Remove a file from the list when its phase lands. Add one only for the VS Code view of a larger file that leaves
+// the list in the same change (phase 2 plan, question 3).
 const allowed = new Map([
   // Stay for good: the VS Code entry and adapters, and what the daemon does not port (part 2.2).
   ['extension.ts', 'stays: the VS Code entry'],
   ['host-vscode.ts', 'stays: the VS Code adapter of the ports in host.ts'],
+  ['mcp-vscode.ts', 'stays: the VS Code UI of MCP (phase 2 plan, part 4.4)'],
+  ['squad-view.ts', 'stays: the VS Code view of Squad (webview, board panel, commands)'],
   ['chat-model-provider.ts', 'not ported'],
   ['squad-tools.ts', 'not ported'],
   ['xdev-participant.ts', 'not ported'],
   // Phase 0a, later steps: ports and splits.
   ['ai-terminal.ts', '0a: the tree view, status bar, commands, profile providers, input boxes, dialogs, withProgress, and openExternal stay; launch options are in terminal-launch.ts, the rest goes over the ports'],
   ['usage-status.ts', '0a: the status bar, commands, and window focus stay; settings, state, trust, terminals, and notify go over the ports'],
-  // Phase 2: Squad and MCP.
-  ['mcp.ts', 'phase 2'],
-  ['mcp-shared.ts', 'phase 2 (only `typeof import("vscode")` in mcpContext; follows mcp.ts; not named in part 2.2)'],
-  ['squad-host.ts', 'phase 2'],
-  ['squad-messages.ts', 'phase 2'],
-  ['squad-settings.ts', 'phase 2'],
-  ['squad-view.ts', 'phase 2'],
   // Phase 3: the rest.
   ['command-agreement-command.ts', 'phase 3'],
   ['knowledge-command.ts', 'phase 3'],

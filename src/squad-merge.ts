@@ -347,7 +347,8 @@ export async function gateBy(
   if (asked && folder) names?.set(folder, asked);
   const read = await asked;
   const by = origin.auto ? '' : (origin.by ?? read ?? '').replace(/\s+/g, ' ').trim().slice(0, 100);
-  return { from: origin.from, ...(origin.client ? { client: origin.client.slice(0, 100) } : {}), ...(origin.auto ? { auto: true } : {}), ...(by ? { by } : {}), ...(origin.via ? { via: origin.via } : {}) };
+  const from = origin.from === 'vscode' ? host?.here ?? 'vscode' : origin.from;
+  return { from, ...(origin.client ? { client: origin.client.slice(0, 100) } : {}), ...(origin.auto ? { auto: true } : {}), ...(by ? { by } : {}), ...(origin.via ? { via: origin.via } : {}) };
 }
 
 /** The folder of a run's repository, where git is asked who the person is. */

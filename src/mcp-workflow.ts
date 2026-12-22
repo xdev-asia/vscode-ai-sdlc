@@ -12,7 +12,7 @@ const stageArgs = {
 
 /** The tools of the SDLC workflow, given at every access level. */
 export function workflowTools(ctx: McpContext): McpTool[] {
-  const { squad, vscode, status, workflowTool, afterYes, viaClient, defer } = ctx;
+  const { squad, ports, status, workflowTool, afterYes, viaClient, defer } = ctx;
   let waitingForApproval = false;
   return [
     workflowTool('workflow_status', 'Get the ID and current step of the xDev SDLC workflow for this workspace.', true, {}, status),
@@ -109,9 +109,7 @@ export function workflowTools(ctx: McpContext): McpTool[] {
         }
         waitingForApproval = true;
         try {
-          const choice = await vscode.window.showWarningMessage(`Approve the xDev ${stage.name} stage?`, {
-            modal: true, detail: draft
-          }, approve);
+          const choice = await ports?.ui.notify('warning', `Approve the xDev ${stage.name} stage?`, { modal: true, detail: draft, buttons: [approve] });
           signal.throwIfAborted();
           if (choice !== approve) return { approved: false };
           squad.customizations.requireTool('xdev_sdlc');

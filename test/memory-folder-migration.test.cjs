@@ -32,14 +32,12 @@ async function view(t, { notes = [], folder = 'docs/memory', answers = [], saved
   const api = {
     ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
     EventEmitter: class { constructor() { this.event = () => disposable; } fire() {} dispose() {} },
-    RelativePattern: class { constructor(base, pattern) { this.base = base; this.pattern = pattern; } },
     Uri: { file: path => ({ scheme: 'file', fsPath: path }), joinPath: (...parts) => ({ path: parts.join('/') }) },
     workspace: {
       isTrusted: true,
       workspaceFolders: [{ name: 'app', index: 0, uri: { scheme: 'file', fsPath: root, toString: () => `file://${root}` } }],
       onDidChangeConfiguration: () => disposable,
       onDidGrantWorkspaceTrust: () => disposable,
-      createFileSystemWatcher: () => ({ onDidCreate: () => disposable, onDidChange: () => disposable, onDidDelete: () => disposable, dispose() {} }),
       getConfiguration(section) {
         const full = name => (section ? `${section}.${name}` : name);
         return {
@@ -95,12 +93,12 @@ async function view(t, { notes = [], folder = 'docs/memory', answers = [], saved
   const press = message => new Promise(resolve => { settled = resolve; receive(message); });
   /** What the webview was last told, after the view settled the work of `start()`. */
   const state = async () => {
-    await api.provider.refresh();
+    await api.provider.controller.refresh();
     return messages.filter(message => message.type === 'state').at(-1);
   };
   /** Turns the folder on: the view watches it, asks, and answers once that is done. */
-  const start = async () => { api.provider.watchMemory(); await api.provider.memoryStarted; };
-  return { api, chat, ids, root, saved, dialogs, confirms, confirmAnswers, infos, errors, handlers, press, state, start, provider: api.provider, setting, messages };
+  const start = async () => { api.provider.controller.watchMemory(); await api.provider.controller.memoryStarted; };
+  return { api, chat, ids, root, saved, dialogs, confirms, confirmAnswers, infos, errors, handlers, press, state, start, provider: api.provider.controller, setting, messages };
 }
 
 const files = (root, folder = 'docs/memory') => {

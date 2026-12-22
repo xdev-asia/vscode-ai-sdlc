@@ -10,7 +10,16 @@ function stub(t) {
   const vscode = {
     ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
     TerminalExitReason: { Unknown: 0, Shutdown: 1, Process: 2, User: 3, Extension: 4 },
-    Uri: { parse: (value, strict) => (strict === undefined ? { parsed: value } : { parsed: value, strict }) },
+    Uri: { parse: (value, strict) => (strict === undefined ? { parsed: value } : { parsed: value, strict }), file: path => ({ file: path }) },
+    ProgressLocation: { Notification: 15 },
+    ViewColumn: { Beside: -2 },
+    Range: class { constructor(...at) { this.at = at; } },
+    commands: { executeCommand: (...args) => { calls.push(['command', ...args]); return Promise.resolve(vscode.commandResult); } },
+    env: {
+      uriScheme: 'vscode',
+      openExternal: uri => { calls.push(['external', uri]); return Promise.resolve(vscode.externalOpens ?? true); },
+      clipboard: { writeText: text => { calls.push(['copy', text]); return Promise.resolve(); } }
+    },
     window: {
       terminals: [],
       createTerminal(options) {
@@ -26,10 +35,17 @@ function stub(t) {
       showInformationMessage: (...args) => { calls.push(['info', ...args]); return Promise.resolve('Yes'); },
       showWarningMessage: (...args) => { calls.push(['warning', ...args]); return Promise.resolve('Yes'); },
       showErrorMessage: (...args) => { calls.push(['error', ...args]); return Promise.resolve(undefined); },
-      showQuickPick: (...args) => { calls.push(['pick', ...args]); return Promise.resolve(args[0][1]); }
+      showQuickPick: (...args) => { calls.push(['pick', ...args]); return Promise.resolve(args[0][1]); },
+      showInputBox: options => { calls.push(['input', options]); return Promise.resolve('typed'); },
+      showOpenDialog: options => { calls.push(['open', options]); return Promise.resolve(vscode.opened); },
+      showTextDocument: (...args) => { calls.push(['show', ...args]); return Promise.resolve({}); },
+      withProgress: (options, task) => {
+        calls.push(['progress', options]);
+        return task({ report: value => { calls.push(['report', value]); } }, { onCancellationRequested: listener => { listeners.cancel = listener; return { dispose() {} }; } });
+      }
     },
     workspace: {
-      workspaceFolders: [{ name: 'app', uri: { fsPath: '/work/app', toString: () => 'file:///work/app' } }],
+      workspaceFolders: [{ name: 'app', uri: { scheme: 'file', fsPath: '/work/app', toString: () => 'file:///work/app' } }],
       workspaceFile: undefined,
       isTrusted: true,
       getConfiguration(section, scope) {
@@ -42,6 +58,7 @@ function stub(t) {
         configs.push(config);
         return config;
       },
+      openTextDocument: options => { calls.push(['document', options]); return Promise.resolve({ uri: { untitled: options.content } }); },
       onDidChangeConfiguration: on('config'),
       onDidChangeWorkspaceFolders: on('folders'),
       onDidGrantWorkspaceTrust: on('trust')
@@ -66,19 +83,21 @@ const context = {
 };
 
 test('inspect maps the VS Code levels and update maps the levels to targets', async t => {
-  const { calls, configs, load } = stub(t);
+  const { vscode, calls, configs, load } = stub(t);
   const { settings } = load().createVscodeHost(context);
   assert.equal(settings.get('xdevAi.known'), 'set');
   assert.equal(settings.get('xdevAi.other', 7), 7);
   assert.equal(configs[0].section, 'xdevAi');
   assert.deepEqual(settings.inspect('xdevAi.restoreTerminals', 'file:///work/app'),
     { defaultValue: 'd', userValue: 'u', workspaceValue: 'w', workspaceFolderValue: 'f' });
-  assert.deepEqual(configs.at(-1).scope, { parsed: 'file:///work/app' });
+  assert.equal(configs.at(-1).scope, vscode.workspace.workspaceFolders[0].uri, 'the uri of the workspace folder itself');
+  settings.inspect('xdevAi.restoreTerminals', 'file:///elsewhere');
+  assert.deepEqual(configs.at(-1).scope, { parsed: 'file:///elsewhere' });
   await settings.update('xdevAi.a', 1, 'user');
   await settings.update('xdevAi.a', 2, 'workspace');
   await settings.update('xdevAi.a', 3, 'folder', 'file:///work/app');
   assert.deepEqual(calls.filter(call => call[0] === 'update').map(call => [call[3], call[4], call[5]]), [['a', 1, 1], ['a', 2, 2], ['a', 3, 3]]);
-  assert.deepEqual(calls.at(-1)[2], { parsed: 'file:///work/app' });
+  assert.equal(calls.at(-1)[2], vscode.workspace.workspaceFolders[0].uri);
   await assert.rejects(() => settings.update('xdevAi.a', 4, 'folder'), /folder/);
 });
 
@@ -96,7 +115,10 @@ test('settings and workspace events pass through', async t => {
   assert.equal(count, 2);
   subscription.dispose();
   assert.equal(listeners.folders, undefined);
-  assert.deepEqual(host.workspace.folders(), [{ name: 'app', path: '/work/app', uri: 'file:///work/app' }]);
+  assert.deepEqual(host.workspace.folders(), [{ name: 'app', path: '/work/app', uri: 'file:///work/app', local: true }]);
+  vscode.workspace.workspaceFolders.push({ name: 'far', uri: { scheme: 'vscode-vfs', fsPath: '/a/b', toString: () => 'vscode-vfs://github/a/b' } });
+  assert.equal(host.workspace.folders()[1].local, false);
+  vscode.workspace.workspaceFolders.pop();
   assert.equal(host.workspace.trusted(), true);
   assert.equal(host.workspace.identity(), 'file:///work/app');
   vscode.workspace.workspaceFile = { scheme: 'file', toString: () => 'file:///work/a.code-workspace' };
@@ -218,4 +240,141 @@ test('terminals: show, sendText, and find work for a terminal that window.termin
   terminals.sendText(handle.id, 'hi');
   assert.deepEqual(calls.slice(-2), [['show', 'late'], ['sendText', 'late', 'hi']]);
   assert.equal(terminals.find(handle.id).name, 'late');
+});
+
+test('input passes the validator and stays open only when asked', async t => {
+  const { calls, load } = stub(t);
+  const { ui } = load().createVscodeHost(context);
+  const validate = value => value ? undefined : 'Enter a title.';
+  assert.equal(await ui.input({ title: 'T', prompt: 'P', value: 'v', placeHolder: 'h', password: true, keepOpen: true, validate }), 'typed');
+  await ui.input({ title: 'Plain' });
+  assert.deepEqual(calls, [
+    ['input', { title: 'T', prompt: 'P', value: 'v', placeHolder: 'h', password: true, ignoreFocusOut: true, validateInput: validate }],
+    ['input', { title: 'Plain' }]
+  ]);
+  calls.length = 0;
+  const items = [{ label: 'a' }, { label: 'b' }];
+  await ui.pick(items, { title: 'T', keepOpen: true });
+  assert.deepEqual(calls, [['pick', items, { title: 'T', ignoreFocusOut: true }]]);
+});
+
+test('an icon is a part of the label only in VS Code, and the items given back are the ones asked with', async t => {
+  const { calls, load, vscode } = stub(t);
+  const { ui } = load().createVscodeHost(context);
+  const items = [{ icon: 'edit', label: 'One' }, { icon: 'folder', label: 'Two', picked: true }, { label: 'Three' }];
+  const shown = [{ icon: 'edit', label: '$(edit) One' }, { icon: 'folder', label: '$(folder) Two', picked: true }, { label: 'Three' }];
+  assert.equal(await ui.pick(items), items[1]);
+  vscode.window.showQuickPick = async (...args) => { calls.push(['pick', ...args]); return [args[0][0], args[0][2]]; };
+  const several = await ui.pickMany(items, { title: 'T', keepOpen: true });
+  assert.deepEqual([several.length, several[0] === items[0], several[1] === items[2]], [2, true, true]);
+  vscode.window.showQuickPick = async () => undefined;
+  assert.equal(await ui.pickMany(items), undefined);
+  assert.deepEqual(calls, [['pick', shown, undefined], ['pick', shown, { title: 'T', ignoreFocusOut: true, canPickMany: true }]]);
+});
+
+test('progress shows a notice, gives back what the task gives, and aborts its signal on cancel', async t => {
+  const { calls, listeners, load } = stub(t);
+  const { ui } = load().createVscodeHost(context);
+  let signal;
+  assert.equal(await ui.progress({ title: 'Checking…', cancellable: true }, async (given, report) => { signal = given; report('api'); return 7; }), 7);
+  assert.deepEqual(calls, [['progress', { location: 15, title: 'Checking…', cancellable: true }], ['report', { message: 'api' }]]);
+  assert.equal(signal.aborted, false);
+  listeners.cancel();
+  assert.equal(signal.aborted, true);
+  await assert.rejects(Promise.resolve(ui.progress({ title: 'x' }, async () => { throw new Error('failed'); })), /failed/);
+});
+
+test('files, texts, links and the clipboard', async t => {
+  const { vscode, calls, load } = stub(t);
+  const { ui } = load().createVscodeHost(context);
+  await ui.openFile('/a.md');
+  await ui.openFile('/a.md', { preview: true, beside: true, line: 3 });
+  await ui.showText('# R', { language: 'markdown', preview: false });
+  await ui.showText('d', { language: 'diff', preview: true, beside: true, title: 'not shown by VS Code' });
+  await ui.copy('c');
+  assert.equal(await ui.openExternal('https://x.example/a?b=1'), true);
+  vscode.externalOpens = false;
+  assert.equal(await ui.openExternal('https://x.example/'), false);
+  assert.deepEqual(calls, [
+    ['show', { file: '/a.md' }],
+    ['show', { file: '/a.md' }, { preview: true, viewColumn: -2, selection: new vscode.Range(2, 0, 2, 0) }],
+    ['document', { language: 'markdown', content: '# R' }], ['show', { uri: { untitled: '# R' } }, { preview: false }],
+    ['document', { language: 'diff', content: 'd' }], ['show', { uri: { untitled: 'd' } }, { preview: true, viewColumn: -2 }],
+    ['copy', 'c'],
+    ['external', { parsed: 'https://x.example/a?b=1' }], ['external', { parsed: 'https://x.example/' }]
+  ]);
+});
+
+test('showDiff takes a text or a file on each side', async t => {
+  const { calls, load } = stub(t);
+  const { ui } = load().createVscodeHost(context);
+  await ui.showDiff({ content: 'before' }, { path: '/w/a.ts' }, 'a.ts (branch)');
+  await ui.showDiff({ content: 'before' }, { content: '' }, 'gone');
+  assert.deepEqual(calls, [
+    ['document', { content: 'before' }],
+    ['command', 'vscode.diff', { untitled: 'before' }, { file: '/w/a.ts' }, 'a.ts (branch)', { preview: true }],
+    ['document', { content: 'before' }], ['document', { content: '' }],
+    ['command', 'vscode.diff', { untitled: 'before' }, { untitled: '' }, 'gone', { preview: true }]
+  ]);
+});
+
+test('pickFile gives the path of one file or folder', async t => {
+  const { vscode, calls, load } = stub(t);
+  const { ui } = load().createVscodeHost(context);
+  assert.equal(await ui.pickFile({ title: 'T' }), undefined);
+  vscode.opened = [{ scheme: 'file', fsPath: '/picked' }];
+  assert.equal(await ui.pickFile({ title: 'T', openLabel: 'Use', folders: true }), '/picked');
+  await ui.pickFile({ filters: { Text: ['md'] } });
+  assert.deepEqual(calls, [
+    ['open', { title: 'T', canSelectFiles: true, canSelectFolders: false, canSelectMany: false }],
+    ['open', { title: 'T', openLabel: 'Use', canSelectFiles: false, canSelectFolders: true, canSelectMany: false }],
+    ['open', { filters: { Text: ['md'] }, canSelectFiles: true, canSelectFolders: false, canSelectMany: false }]
+  ]);
+  vscode.opened = [{ scheme: 'vscode-vfs', fsPath: '/picked' }];
+  await assert.rejects(ui.pickFile({ title: 'T' }), /Choose a file on the computer xDev AI runs on\./);
+});
+
+test('secrets go to the extension context, which is asked only when one is used', async t => {
+  const { load } = stub(t);
+  const kept = new Map(); let changed;
+  const secrets = {
+    get: async key => kept.get(key), store: async (key, value) => { kept.set(key, value); }, delete: async key => { kept.delete(key); },
+    onDidChange: listener => { changed = listener; return { dispose() { changed = undefined; } }; }
+  };
+  const host = load().createVscodeHost({ ...context, secrets });
+  await host.secrets.store('k', 'v');
+  assert.equal(await host.secrets.get('k'), 'v');
+  const keys = [];
+  const subscription = host.secrets.onDidChange(event => keys.push(event));
+  changed({ key: 'k', extra: 1 });
+  assert.deepEqual(keys, [{ key: 'k' }]);
+  subscription.dispose();
+  assert.equal(changed, undefined);
+  await host.secrets.delete('k');
+  assert.equal(await host.secrets.get('k'), undefined);
+  assert.doesNotThrow(() => load().createVscodeHost(context), 'a context without secrets, as the tests of other files have');
+});
+
+test('commands run the command ids of VS Code', async t => {
+  const { vscode, calls, load } = stub(t);
+  const { commands } = load().createVscodeHost(context);
+  await commands.openSettings({ query: 'xdevAi.squad' });
+  await commands.openSettings({ file: 'workspace' });
+  await commands.showAuditLog();
+  await commands.openFolder('/w');
+  await commands.addAccount();
+  await commands.openTerminal();
+  await commands.openTerminal('p1');
+  await commands.checkUsage('p1');
+  await commands.knowledge('update');
+  await commands.knowledge('choose');
+  assert.deepEqual(calls.map(call => call.slice(1)), [
+    ['workbench.action.openSettings', 'xdevAi.squad'], ['workbench.action.openWorkspaceSettingsFile'], ['xdevAi.showAuditLog'],
+    ['vscode.openFolder', { file: '/w' }, { forceNewWindow: true }], ['xdevAi.addAiAccount'], ['xdevAi.openTerminal'], ['xdevAi.openTerminal', 'p1'],
+    ['xdevAi.checkUsage', 'p1'], ['xdevAi.knowledge.update'], ['xdevAi.knowledge.choose']
+  ]);
+  calls.length = 0;
+  vscode.externalOpens = false;
+  assert.equal(await commands.nativeCustomizations('tools'), false);
+  assert.equal(calls.length, 1);
 });
