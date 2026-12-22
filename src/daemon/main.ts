@@ -139,6 +139,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     // The pty host needs the daemon's port: it accepts terminal streams only from the shell's origin http://127.0.0.1:<P>.
     // A daemon whose pty host cannot start still serves its page; the terminals API answers 503 and tries again.
     await terminals?.start(port).catch((error: unknown) => log(`terminals: ${error instanceof Error ? error.message : String(error)}`));
+    // The projects that are sent to the operations web go on without a page. A project that cannot be opened now is opened by its page.
+    void cores.openConnected().catch((error: unknown) => log(`operations web: ${error instanceof Error ? error.message : String(error)}`));
     return { port, server, terminals, settings, accounts, projects, cores, stopped, stop };
   } catch (error) {
     await cores?.dispose().catch(() => undefined);

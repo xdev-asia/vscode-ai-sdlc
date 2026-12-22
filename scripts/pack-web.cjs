@@ -83,9 +83,9 @@ function readme(version) {
 xDev AI as a web page on your own computer, without VS Code: a small local daemon (a Node.js process) and a page in your browser with
 Squad and its Board, Terminals for Claude Code, Codex and Gemini CLI, Accounts with their quota, Projects with trust, and Settings.
 
-**Preview (${version}).** This is phase 2 of the standalone version: terminals, accounts, projects, settings, Squad with its SDLC workflow, and the
-MCP server. Of the VS Code extension it does not have yet: the project overview, API profiles and their chat, the knowledge repository, Notion,
-Spec Kit, the link to the operations web, and the audit log page.
+**Preview (${version}).** This is phase 2 of the standalone version: terminals, accounts, projects, settings, Squad with its SDLC workflow, the MCP
+server, and of phase 3 the link to the operations web and the knowledge repository. Of the VS Code extension it does not have yet: the project
+overview, API profiles and their chat, Notion, Spec Kit, and the audit log page.
 
 ## Use
 
@@ -120,6 +120,10 @@ A step goes on with every page closed, until the daemon stops; a step started in
   only the first server that starts has it: a client you start yourself finds the server of another project through the variables, not through the port.
 - **Auto approve** is on the **Workflow** tab: **Turn on auto approve…** asks once and says what goes on without a question and what still asks. It holds for every
   project of this data folder, and a project cannot turn it on.
+- **The team's operations web and knowledge repository** are in the section **Team** on the **Project** tab. **Connect** asks for the address, lets this machine in
+  with the browser or a token, and shows what is sent before anything is. A connected project goes on without a page, also after the daemon starts again.
+  With the team library, skills, Squad memory and artifacts are the same on every machine of the project. When the documents are in a repository beside the code, add a
+  \`.code-workspace\` file with both folders as the project, then press **Choose**. When VS Code uses the same data folder, one of the two sends a project at a time.
 - **Open a run's folder.** Set \`xdevAi.web.editorCommand\` to a program such as \`code\`; without it the folder is only named.
 - **Commands from the project's own settings** (service, worktree set-up and check commands in its \`.vscode/settings.json\` or workspace file) run after you read and
   agree to them: with the button of the notice, or **Review Workspace Commands** on the **Project** tab of Squad, where you can also withdraw it. A changed command asks

@@ -28,28 +28,18 @@ async function until(find, what, ms = 5_000) {
   }
 }
 
-/** A daemon on a data folder of its own, `folder(name)` for project folders, and `page()` for a page that is open. */
-async function open(t, options = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'xdev-daemon-page-'));
-  const data = join(root, 'data');
-  mkdirSync(data);
-  const lines = [];
-  const daemon = await startDaemon({ data, port: 0, log: line => lines.push(line), ptyHost: false, ...options });
-  const session = await signIn(daemon.port, readFileSync(join(data, 'daemon.key')));
+/** Signs a page in to the daemon on `port`: `api()`, `page()` for a page that is open, and folders under `root` as projects. */
+async function attach(port, key, root) {
+  const session = await signIn(port, key);
   const pages = [];
-  t.after(async () => {
-    for (const page of pages) page.close();
-    await daemon.stop();
-    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-  });
-  const headers = { Origin: `http://127.0.0.1:${daemon.port}`, Authorization: `Bearer ${session.secret}` };
+  const headers = { Origin: `http://127.0.0.1:${port}`, Authorization: `Bearer ${session.secret}` };
   const api = async (path, body) => {
-    const answer = await post(daemon.port, path, body, headers);
+    const answer = await post(port, path, body, headers);
     if (answer.status !== 200) throw new Error(`${path}: ${answer.status} ${answer.json?.error}`);
     return answer.json;
   };
   const page = async () => {
-    const socket = new WebSocket(`ws://127.0.0.1:${daemon.port}/ws`, ['xdev.v1', `xdev.auth.${session.secret}`], { origin: `http://127.0.0.1:${daemon.port}` });
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`, ['xdev.v1', `xdev.auth.${session.secret}`], { origin: `http://127.0.0.1:${port}` });
     const got = [];
     socket.on('message', text => got.push(JSON.parse(String(text))));
     await new Promise((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
@@ -72,7 +62,23 @@ async function open(t, options = {}) {
     if (trusted) await api('/api/projects/trust', { path, trusted: true });
     return path;
   };
-  return { root, data, daemon, api, page, folder, project, lines };
+  return { api, page, folder, project, closePages: () => { for (const page of pages) page.close(); } };
 }
 
-module.exports = { open, until };
+/** A daemon on a data folder of its own, with what `attach` gives. */
+async function open(t, options = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'xdev-daemon-page-'));
+  const data = join(root, 'data');
+  mkdirSync(data);
+  const lines = [];
+  const daemon = await startDaemon({ data, port: 0, log: line => lines.push(line), ptyHost: false, ...options });
+  const { closePages, ...client } = await attach(daemon.port, readFileSync(join(data, 'daemon.key')), root);
+  t.after(async () => {
+    closePages();
+    await daemon.stop();
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+  return { root, data, daemon, ...client, lines };
+}
+
+module.exports = { attach, open, until };

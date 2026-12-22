@@ -485,7 +485,9 @@ class Store {
       if (known?.hash === hash) continue;
       const file = this.documentFile(key, document.name);
       mkdirSync(join(file, '..'), { recursive: true, mode: 0o700 });
-      writeFileSync(file, document.text, { mode: 0o600 });
+      // Beside it and renamed: a crash, or a backup that reads meanwhile, never finds half a document.
+      writeFileSync(`${file}.tmp`, document.text, { mode: 0o600 });
+      renameSync(`${file}.tmp`, file);
       const entry = { name: document.name, size: Buffer.byteLength(document.text), time: now, hash };
       workflow.docs = [...workflow.docs.filter(item => item.name !== document.name), entry];
       documents++;

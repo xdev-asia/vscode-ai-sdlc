@@ -14,6 +14,8 @@ const allowed = new Map([
   ['mcp-vscode.ts', 'stays: the VS Code UI of MCP (phase 2 plan, part 4.4)'],
   ['squad-view.ts', 'stays: the VS Code view of Squad (webview, board panel, commands)'],
   ['command-agreement-command.ts', 'stays: the two VS Code commands of command-agreement-ask.ts'],
+  ['knowledge-command.ts', 'stays: the VS Code commands of knowledge-manage.ts'],
+  ['observe-command.ts', 'stays: the VS Code commands of observe-link.ts'],
   ['chat-model-provider.ts', 'not ported'],
   ['squad-tools.ts', 'not ported'],
   ['xdev-participant.ts', 'not ported'],
@@ -21,9 +23,7 @@ const allowed = new Map([
   ['ai-terminal.ts', '0a: the tree view, status bar, commands, profile providers, input boxes, dialogs, withProgress, and openExternal stay; launch options are in terminal-launch.ts, the rest goes over the ports'],
   ['usage-status.ts', '0a: the status bar, commands, and window focus stay; settings, state, trust, terminals, and notify go over the ports'],
   // Phase 3: the rest.
-  ['knowledge-command.ts', 'phase 3'],
   ['notion-command.ts', 'phase 3'],
-  ['observe-command.ts', 'phase 3'],
   ['overview-command.ts', 'phase 3'],
   ['panel.ts', 'phase 3'],
   ['remote-review-command.ts', 'phase 3'],

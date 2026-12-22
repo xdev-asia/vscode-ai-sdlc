@@ -259,6 +259,24 @@ export function squadPage({ cspSource, nonce, script, chatScript, workspaceScrip
       <ul id="project-commands" class="workspace-list"></ul>
       <div class="actions"><button type="button" id="project-withdraw">Withdraw agreement…</button></div>
     </section>
+    <section class="detail" id="project-team">
+      <div class="workspace-heading"><h2>Team</h2></div>
+      <p class="subtle">The operations web is your team's shared site. It shows the runs, workflow, cost and quotas of this project, and keeps skills, Squad memory and shared artifacts in step between everyone's computers. Nothing is sent before you agree to what goes there.</p>
+      <p id="team-web" role="status"></p>
+      <p id="team-library" class="subtle"></p>
+      <div class="actions" id="team-web-actions">
+        <button type="button" id="team-connect" class="primary">Connect</button>
+        <button type="button" id="team-sync">Sync now</button>
+        <button type="button" id="team-open">Open</button>
+        <button type="button" id="team-disconnect">Disconnect</button>
+      </div>
+      <p class="subtle">The knowledge repository is a git repository of shared documents that Lead and every worker may read.</p>
+      <p id="team-knowledge" role="status"></p>
+      <div class="actions">
+        <button type="button" id="team-choose">Choose</button>
+        <button type="button" id="team-update">Update</button>
+      </div>
+    </section>
     <section class="detail">
       <div class="workspace-heading"><h2>MCP servers for workers</h2><button type="button" id="project-open-mcp">Open the MCP tab</button></div>
       <p class="subtle">The MCP servers this project gives Squad workers are managed on the MCP tab, with the rest of MCP.</p>

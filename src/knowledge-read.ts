@@ -1,5 +1,5 @@
 /**
- * The knowledge repository a person chose for a workspace, read over a `Host` (src/host.ts): the read part of knowledge-command.ts,
+ * The knowledge repository a person chose for a workspace, read over a `Host` (src/host.ts): the read part of knowledge-manage.ts,
  * which asks, updates and warns. What is kept in memory is kept per workspace, since the daemon serves several projects in one process.
  */
 import { execFile } from 'node:child_process';
@@ -133,6 +133,18 @@ export const notUsed = {
   unset: 'The knowledge repository is not used: its setting was removed after a folder was chosen in this workspace.'
 };
 
+export interface KnowledgeLine { text: string; action?: 'update' | 'choose' }
+
+/** What the section **Team** shows of the knowledge repository: also when all is well. `chosen`: there is a clone to update. No git is run for it. */
+export function knowledgeSummary(host: KnowledgeHost, here: 'window' | 'page' = 'window'): { text: string; chosen?: true; problem?: true } {
+  const line = knowledgeLine(host, here), found = knowledgeChoice(host);
+  if (found.state === 'chosen') {
+    const index = knowledgeKept(host).cached?.value.index;
+    return { chosen: true, text: `“${found.setting.folder}” (${found.root})${index ? `, ${index.total} document${index.total === 1 ? '' : 's'}` : ''}.${line ? ` ${line.text}.` : ''}` };
+  }
+  return line ? { text: line.text, problem: true } : { text: 'None chosen: Lead and the workers read no knowledge repository.' };
+}
+
 /**
  * The line the Squad view shows about the knowledge repository, and what its button does; undefined when nothing waits
  * for the user. A clone that is behind gets the Overview's line, with **Update** only when nothing of the user's would be
@@ -140,10 +152,10 @@ export const notUsed = {
  * also when the setting names another folder, or one that is gone, or was removed, after a person chose here. Nothing
  * is shown when nobody chose a folder here.
  */
-export function knowledgeLine(host: KnowledgeHost): { text: string; action?: 'update' | 'choose' } | undefined {
+export function knowledgeLine(host: KnowledgeHost, here: 'window' | 'page' = 'window'): KnowledgeLine | undefined {
   const now = knowledgeChoice(host).state;
   if (now === 'changed' || now === 'unusable' || ((now === 'not-chosen' || now === 'no-folder' || now === 'unset') && agreed(host))) return { text: notUsed[now], action: 'choose' };
   const state = knowledgeBehind(host);
-  const text = knowledgeNotice(state);
+  const text = knowledgeNotice(state, here);
   return text ? { text, ...(state && canUpdateKnowledge(state) ? { action: 'update' as const } : {}) } : undefined;
 }

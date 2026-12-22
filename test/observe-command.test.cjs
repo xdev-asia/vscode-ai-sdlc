@@ -120,7 +120,7 @@ async function site(t) {
         return typeof answer === 'function' ? answer(options, items) : answer;
       },
       context: {
-        subscriptions: [], extension: { packageJSON: { version: '0.38.0' } }, workspaceState: memento(),
+        subscriptions: [], extension: { packageJSON: { version: '0.38.0' } }, workspaceState: memento(), globalStorageUri: { fsPath: join(root, name, 'storage') },
         secrets: { get: async key => secrets.get(key), store: async (key, value) => { secrets.set(key, value); }, delete: async key => { secrets.delete(key); } }
       },
       secrets,
@@ -141,7 +141,8 @@ async function site(t) {
     };
     machines.push(self);
     current = self;
-    registerObserve(self.context, squad, { read: async () => [{ at: new Date().toISOString(), source: 'user', action: 'squad_send', ok: true, details: { prompt: 'private' } }], record: async (...entry) => { audited.push(entry); } },
+    const audits = new Date().toISOString();
+    registerObserve(self.context, squad, { read: async () => [{ at: audits, source: 'user', action: 'squad_send', ok: true, details: { prompt: 'private' } }], record: async (...entry) => { audited.push(entry); } },
       async () => ({
         accounts: [{ name: 'Max', provider: 'Claude Code', plan: 'max', state: 'ok', windows: [{ label: '5h', usedPercent: 10 }] }],
         runs: squad.runs.map(item => ({ id: item.id, title: item.prompt, state: squad.busyRuns.includes(item.id) ? 'working' : 'waiting' }))
@@ -411,6 +412,175 @@ test('the library goes up from one machine and comes down on another, with remov
   assert.equal((await shelf()).artifacts.length, 1);
 });
 
+/** Two machines that share the document Design and one note, both in step with the site. */
+async function shared(t) {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const world = await site(t);
+  const a = await world.machine('linh'), b = await world.machine('khoa');
+  await a.squad.artifacts.save({ name: 'Design', kind: 'markdown', description: '', content: '# Design v1' }, 'Linh');
+  await a.squad.memory.add(['Use pnpm 8.'], 'You');
+  await a.connect();
+  await b.connect();
+  const sync = one => one.as(() => one.squad.observe.syncLibrary());
+  const write = (one, content) => one.squad.artifacts.save({ name: 'Design', kind: 'markdown', description: '', content }, one.name);
+  const noted = (one, text) => one.squad.memory.edit(one.squad.memory.read().find(item => /^Use pnpm/.test(item.text)).id, { text });
+  const documents = async one => Object.fromEntries(await Promise.all((await one.squad.artifacts.list()).map(async item => [item.name, (await one.squad.artifacts.read(item.id)).content])));
+  const notes = one => one.squad.memory.read().map(item => item.text).sort();
+  /** Once, before the site answers the first request that `matches`: does `task`. */
+  const before = (matches, task) => {
+    let done = false;
+    world.answerWith((request, response) => {
+      if (done || !matches(request)) return false;
+      done = true;
+      void Promise.resolve(task()).then(() => world.ops.handle(request, response));
+      return true;
+    });
+    return () => done;
+  };
+  return { ...world, a, b, sync, write, noted, documents, notes, before };
+}
+const sends = request => request.method === 'POST' && request.url === '/api/machine/library';
+
+test('two people change the same document and note: both machines end with both texts, and the summary says so', { timeout: 60_000 }, async t => {
+  const { a, b, sync, write, noted, documents, notes } = await shared(t);
+  await write(a, '# Design by Linh');
+  await noted(a, 'Use pnpm 9.');
+  await write(b, '# Design by Khoa');
+  await noted(b, 'Use pnpm 10.');
+  await sync(a);
+  const clash = await sync(b);
+  assert.equal(clash.kept, 2);
+  assert.match(clash.summary, /2 changed on both sides: the teammate’s text is kept as a copy/);
+  // The later text keeps the name, and the copies are here at once: nobody waits for the next round.
+  const both = { Design: '# Design by Khoa', 'Design (kept copy)': '# Design by Linh' }, texts = ['Use pnpm 10.', 'Use pnpm 9.'];
+  assert.deepEqual([await documents(b), notes(b)], [both, texts]);
+  await sync(a);
+  assert.deepEqual([await documents(a), notes(a)], [both, texts]);
+  for (const one of [a, b]) assert.equal((await sync(one)).summary, 'In step with the operations web', 'no copy of a copy');
+});
+
+test('a change of a teammate that lands between the read and the send of a sync is not lost', { timeout: 60_000 }, async t => {
+  const { a, b, sync, write, noted, documents, notes, before } = await shared(t);
+  await write(b, '# Design by Khoa');
+  await noted(b, 'Use pnpm 10.');
+  const landed = before(sends, async () => {
+    await write(a, '# Design by Linh');
+    await noted(a, 'Use pnpm 9.');
+    await sync(a);
+    current = b;
+  });
+  await sync(b);
+  assert.ok(landed(), 'the change of Linh came while Khoa’s sync was under way');
+  await sync(a);
+  const both = { Design: '# Design by Khoa', 'Design (kept copy)': '# Design by Linh' }, texts = ['Use pnpm 10.', 'Use pnpm 9.'];
+  for (const one of [a, b]) assert.deepEqual([await documents(one), notes(one)], [both, texts], one.name);
+});
+
+test('a look that finds nothing new while a person syncs does not change what the person is told', { timeout: 60_000 }, async t => {
+  const { a, write, before } = await shared(t);
+  const push = () => a.as(() => a.squad.observe.push());
+  // The audit entry of the first sync is with the site too: the next look has nothing new.
+  await push();
+  let last;
+  const looked = before(request => request.method === 'GET' && request.url.startsWith('/api/machine/library'), async () => {
+    await write(a, '# Design v2');
+    current = a;
+    t.mock.timers.tick(1_000);
+    for (const end = Date.now() + 10_000; last !== 'unchanged' && Date.now() < end; await new Promise(resolve => setTimeout(resolve, 10))) last = (await a.squad.observe.status()).lastResult;
+  });
+  const { result, library } = await push();
+  assert.ok(looked() && library);
+  assert.equal(last, 'unchanged', 'the look came while the site was asked for the library');
+  assert.equal(result, 'sent');
+});
+
+test('a change that lands while something else is sent comes down at the next sync, and is not written over by the old text', { timeout: 60_000 }, async t => {
+  const { a, b, sync, write, noted, documents, notes, before } = await shared(t);
+  await b.squad.memory.add(['Node 24 only.'], 'You');
+  const landed = before(sends, async () => {
+    await write(a, '# Design v2');
+    await noted(a, 'Use pnpm 9.');
+    await sync(a);
+    current = b;
+  });
+  await sync(b);
+  assert.ok(landed());
+  await sync(b);
+  await sync(a);
+  for (const one of [a, b]) assert.deepEqual([await documents(one), notes(one)], [{ Design: '# Design v2' }, ['Node 24 only.', 'Use pnpm 9.']], one.name);
+});
+
+test('a machine that joins with a document of the same name keeps the teammates’ text too', { timeout: 60_000 }, async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { machine } = await site(t);
+  const a = await machine('linh'), b = await machine('khoa');
+  const save = (one, content) => one.squad.artifacts.save({ name: 'Design', kind: 'markdown', description: '', content }, one.name);
+  await save(a, '# Design by Linh');
+  await save(b, '# Design by Khoa');
+  await a.connect();
+  await b.connect();
+  await a.as(() => a.squad.observe.syncLibrary());
+  for (const one of [a, b]) {
+    assert.deepEqual((await one.squad.artifacts.list()).map(item => item.name).sort(), ['Design', 'Design (kept copy)'], one.name);
+    assert.equal((await one.squad.artifacts.read('Design (kept copy)')).content, '# Design by Linh');
+  }
+});
+
+test('a change made here while the sync asks is not written over', { timeout: 60_000 }, async t => {
+  const { a, b, sync, write, noted, documents, notes, before } = await shared(t);
+  await write(a, '# Design by Linh');
+  await noted(a, 'Use pnpm 9.');
+  await sync(a);
+  // Khoa saves while the new text is on its way. The note is taken before the document, so Khoa changes the note after that.
+  const landed = before(request => request.url.startsWith('/api/machine/artifact'), () => write(b, '# Design by Khoa'));
+  await sync(b);
+  assert.ok(landed());
+  assert.equal((await documents(b)).Design, '# Design by Khoa');
+  await sync(b);
+  await sync(a);
+  const both = { Design: '# Design by Khoa', 'Design (kept copy)': '# Design by Linh' };
+  for (const one of [a, b]) assert.deepEqual([await documents(one), notes(one)], [both, ['Use pnpm 9.']], one.name);
+});
+
+test('a text changed here while it is sent is no copy of itself at the next sync', { timeout: 60_000 }, async t => {
+  const { a, b, sync, write, documents, before } = await shared(t);
+  await write(b, '# Design v2');
+  const landed = before(sends, () => write(b, '# Design v3'));
+  await sync(b);
+  assert.ok(landed());
+  await sync(b);
+  await sync(a);
+  for (const one of [a, b]) assert.deepEqual(await documents(one), { Design: '# Design v3' }, one.name);
+});
+
+test('a site restored from an older copy is filled from the machines without a copy of every item', { timeout: 60_000 }, async t => {
+  const { a, b, sync, write, noted, documents, notes, answerWith, page } = await shared(t);
+  // What the site held before the last changes comes back; its count of changes with it.
+  const library = (await page('/api/library')).projects[0];
+  await write(a, '# Design v2');
+  await noted(a, 'Use pnpm 9.');
+  await sync(a);
+  await sync(b);
+  const saved = a.context.workspaceState.get('xdevAi.observe.library');
+  assert.ok(saved.rev > 1);
+  const old = { v: 1, project: { id: library.id, name: library.name }, memory: { upsert: library.memory.map(({ id, text }) => ({ id, text })) }, artifacts: { upsert: [{ name: 'Design', kind: 'markdown', description: '', content: '# Design v1' }] } };
+  await fetch(`${a.settings['xdevAi.observe.url']}/api/machine/library`, { method: 'POST', headers: { Authorization: `Bearer ${a.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(old) });
+  for (const one of [a, b]) await one.context.workspaceState.update('xdevAi.observe.library', { ...one.context.workspaceState.get('xdevAi.observe.library'), rev: 1000 });
+  let sent;
+  answerWith(request => {
+    if (sends(request)) {
+      const chunks = [];
+      request.on('data', chunk => chunks.push(chunk));
+      request.on('end', () => { sent ??= JSON.parse(Buffer.concat(chunks).toString()); });
+    }
+    return false;
+  });
+  await sync(a);
+  assert.ok(sent.artifacts.upsert.length === 1 && !('base' in sent.artifacts.upsert[0]) && !('base' in sent.memory.upsert[0]), 'nothing is said to be agreed on');
+  await sync(b);
+  for (const one of [a, b]) assert.deepEqual([await documents(one), notes(one)], [{ Design: '# Design v2' }, ['Use pnpm 9.']], one.name);
+});
+
 test('with a memory folder, a note the library brings with an email address is refused, and the summary says how many and why (check 11)', { timeout: 60_000 }, async t => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const { machine } = await site(t);
@@ -432,6 +602,30 @@ test('with a memory folder, a note the library brings with an email address is r
   assert.equal(again.memoryRefused, 1);
   assert.match(again.summary, /1 memory note refused: an email address/);
   assert.equal(again.summary.includes('jo@corp'), false);
+});
+
+test('a teammate’s change that the memory folder refuses here is not written over there by the old text', { timeout: 60_000 }, async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { machine } = await site(t);
+  const a = await machine('linh'), b = await machine('khoa');
+  const root = mkdtempSync(join(tmpdir(), 'xdev-observe-memory-'));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const values = new Map();
+  b.squad.memory = new SquadMemory({ get: key => values.get(key), update: async (key, value) => { values.set(key, value); } }, {
+    folder: () => ({ status: 'ok', folder: join(root, 'docs', 'memory'), relative: 'docs/memory' }), accountNames: async () => []
+  });
+  await a.squad.memory.add(['Ask the team lead for the key.'], 'You');
+  await a.connect();
+  await b.connect();
+  await a.squad.memory.edit(a.squad.memory.read()[0].id, { text: 'Ask jo@corp.com for the key.' });
+  const sync = one => one.as(() => one.squad.observe.syncLibrary());
+  await sync(a);
+  for (let round = 0; round < 2; round++) {
+    const answer = await sync(b);
+    assert.deepEqual([answer.sent, answer.received, answer.memoryRefused], [0, 0, 1]);
+  }
+  await sync(a);
+  assert.deepEqual(a.squad.memory.read().map(item => item.text), ['Ask jo@corp.com for the key.']);
 });
 
 test('what the workspace shares comes down on a machine of any project, and the status names the workspace', { timeout: 60_000 }, async t => {

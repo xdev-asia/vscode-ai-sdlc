@@ -273,7 +273,7 @@ export class DaemonProjects {
   }
 
   /** The paths of projects.json; a missing or bad file lists none (`strict`: a bad file is refused, so a write does not replace it). */
-  private paths(strict = false): string[] {
+  paths(strict = false): string[] {
     const { value, bad } = readObject(this.projects);
     if (bad && strict) throw new ProjectsError(409, `${this.projects} is not valid JSON; fix or delete it before a project is changed.`);
     const list = Array.isArray(value.projects) ? value.projects as unknown[] : [];

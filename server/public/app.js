@@ -448,11 +448,16 @@ const VIEWS = {
       : kind === 'note' ? common.memory.find(other => other.id === item.id) : common.artifacts.find(other => other.name.toLowerCase() === item.name.toLowerCase());
     const same = (item, other, kind) => kind === 'skill' ? item.description === other.description && item.size === other.size && item.instructions === other.instructions
       : kind === 'note' ? item.text === other.text && item.pinned === other.pinned : item.hash === other.hash;
-    const act = (item, kind, key) => !LIB.canShare ? null : twin(item, kind) && same(item, twin(item, kind), kind) ? el('span', { class: 'acts' }, el('span', { class: 'sub nw', style: 'font-size:12px', text: 'Đã dùng chung' })) : el('span', { class: 'acts' },
+    // Bản cũ của một mục: máy chủ giữ lại chữ của bản bị thay hoặc bị xoá.
+    const older = (item, kind, key) => S.me.details && item.version > 1 && el('button', { class: 'btn small nw', type: 'button', text: 'Bản cũ', title: 'Các bản trước của mục này: ai lưu, lúc nào, nội dung gì',
+      onclick: event => { event.stopPropagation(); void openVersions(item.p, kind, key, `${kindWords[kind]} · ${fromText(item)}`); } });
+    const act = (item, kind, key) => !LIB.canShare ? older(item, kind, key) ? el('span', { class: 'acts' }, older(item, kind, key)) : null
+      : twin(item, kind) && same(item, twin(item, kind), kind) ? el('span', { class: 'acts' }, older(item, kind, key), el('span', { class: 'sub nw', style: 'font-size:12px', text: 'Đã dùng chung' })) : el('span', { class: 'acts' }, older(item, kind, key),
       isCommon(item) && kind === 'artifact' && el('button', { class: 'btn small', type: 'button', text: 'Sửa', onclick: event => { event.stopPropagation(); void editShared(item); } }),
       el('button', { class: `btn small nw ${isCommon(item) ? 'danger' : ''}`, type: 'button', text: isCommon(item) ? 'Bỏ' : twin(item, kind) ? 'Cập nhật bản chung' : 'Dùng chung', title: isCommon(item) ? 'Bỏ khỏi thư viện dùng chung của workspace' : 'Đưa lên thư viện dùng chung của workspace',
         onclick: event => { event.stopPropagation(); void share(isCommon(item) ? { remove: { kind, key } } : { add: { project: item.p, kind, key } }, isCommon(item) && `Bỏ “${kind === 'note' ? item.text.slice(0, 60) : key}” khỏi thư viện dùng chung? Máy của mọi dự án sẽ thôi nhận mục này.`); } }));
-    const more = LIB.canShare ? [['', true]] : [];
+    const more = S.me.details ? [['', true]] : [];
+    const removed = each(shelf => shelf.removed ?? []).sort((a, b) => b.at - a.at);
     // Kho tri thức của workspace: danh mục đọc từ git, chỉ đường dẫn và tiêu đề. Tài liệu chỉ sửa trong git.
     const know = LIB.knowledge, knowCard = [];
     if (know) {
@@ -486,15 +491,18 @@ const VIEWS = {
     return [
       el('p', { class: 'banner', text: `Máy nào bật xdevAi.observe.library sẽ gửi skills, bộ nhớ Squad và tài liệu dự án lên đây, và tự nhận phần của đồng đội về. Mục gắn “Cả workspace” là của chung ${common?.name ?? 'workspace'}: máy của mọi dự án đều nhận.${LIB.canShare ? '' : ' Admin và Lead quản lý phần dùng chung.'}` }),
       card('c7', `Skills · ${skills.length}`, el('span', { class: 'sub', text: 'Worker và Lead nhận khi skill đang bật' }), table([['Skill'], ['Thuộc'], ['Cỡ', true], ['Cập nhật', true], ...more],
-        skills.map(skill => ({ cells: [two(skill.name, skill.description || 'Chưa có mô tả'), from(skill), el('span', { class: 'nw', text: `${compact(skill.size)} ký tự` }), el('span', { class: 'nw', text: by(skill) }), ...(LIB.canShare ? [act(skill, 'skill', skill.name)] : [])],
+        skills.map(skill => ({ cells: [two(skill.name, skill.description || 'Chưa có mô tả'), from(skill), el('span', { class: 'nw', text: `${compact(skill.size)} ký tự` }), el('span', { class: 'nw', text: by(skill) }), ...(more.length ? [act(skill, 'skill', skill.name)] : [])],
           open: skill.instructions ? () => openText(skill.name, `Skill · ${fromText(skill)} · ${by(skill)}`, skill.instructions) : undefined })), 'Chưa có skill nào được gửi lên.')),
       card('c5', `Bộ nhớ Squad · ${notes.length}`, el('span', { class: 'sub', text: 'Ghi chú mọi agent nhận kèm task' }), notes.length ? el('div', { class: 'memo' }, notes.slice(0, 60).map(note => el('div', { class: `row ${note.pinned ? 'info' : ''}` },
         el('span', {}, note.text, el('span', { class: 's', text: `${fromText(note)} · ${note.source && note.source !== note.by ? `${note.source} · ` : ''}${by(note)}` })), note.pinned && el('span', { class: 'tag', text: 'Ghim' }), act(note, 'note', note.id)))) : nothing('Chưa có ghi chú nào được gửi lên.')),
       card('', `Tài liệu · ${docs.length}`, LIB.canShare ? el('button', { class: 'btn', type: 'button', id: 'shared-add', text: 'Thêm tài liệu dùng chung', onclick: () => sharedForm() }) : el('span', { class: 'sub', text: 'Artifact dùng chung: design, report, spec' }),
         table([['Tài liệu'], ['Thuộc'], ['Loại'], ['Bản', true], ['Cỡ', true], ['Cập nhật', true], ...more],
-          docs.map(doc => ({ cells: [two(doc.name, doc.description || 'Chưa có mô tả'), from(doc), el('span', { class: 'tag', text: doc.kind }), `v${doc.version}`, `${compact(doc.size)} ký tự`, by(doc), ...(LIB.canShare ? [act(doc, 'artifact', doc.name)] : [])],
+          docs.map(doc => ({ cells: [two(doc.name, doc.description || 'Chưa có mô tả'), from(doc), el('span', { class: 'tag', text: doc.kind }), `v${doc.version}`, `${compact(doc.size)} ký tự`, by(doc), ...(more.length ? [act(doc, 'artifact', doc.name)] : [])],
             open: S.me.details ? () => openRemote(doc.name, `Tài liệu · ${fromText(doc)} · ${by(doc)}`, `/api/artifact?project=${doc.p}&name=${encodeURIComponent(doc.name)}`, data => data.artifact.content) : undefined })),
           'Chưa có tài liệu nào. Tài liệu phân tích, thiết kế, quy ước dùng cho mọi dự án thì thêm ở đây; tài liệu của một dự án thì lưu thành artifact trong VS Code.')),
+      ...(removed.length ? [card('', `Đã xoá · ${removed.length}`, el('span', { class: 'sub', text: 'Bản cũ còn đọc được trong 90 ngày' }), table([['Mục'], ['Thuộc'], ['Xoá', true]],
+        removed.map(item => ({ cells: [two(item.name, kindWords[item.kind]), from(item), el('span', { class: 'nw', text: `${item.by} · ${ago(mins(item.at))}` })],
+          open: () => openVersions(item.p, item.kind, item.key, `${kindWords[item.kind]} đã xoá · ${fromText(item)}`) }))))] : []),
       ...knowCard
     ];
   }],
@@ -641,7 +649,7 @@ const detailText = detail => Object.entries(detail ?? {}).map(([key, value]) => 
 function accessRow(entry) {
   const what = ACCESS_WHAT[entry.what]?.[0] ?? String(entry.what), object = entry.object ?? {}, security = entry.kind === 'security';
   const method = entry.method === 'oidc' ? ' · tài khoản công ty' : entry.method === 'password' ? ' · mật khẩu' : '';
-  const thing = [entry.p ? projectOf(entry.p) : '', object.title, object.name, object.run, object.workflow, object.offer, object.stage].filter(Boolean).join(' · ');
+  const thing = [entry.p ? projectOf(entry.p) : '', object.title, object.name, object.run, object.workflow, object.offer, object.stage, object.versions && 'các bản cũ'].filter(Boolean).join(' · ');
   const reasons = entry.reasons?.length ? entry.reasons.join(', ') : entry.reason;
   const failed = entry.ok === false;
   return [
@@ -927,6 +935,23 @@ async function openRemote(title, sub, path, pick) {
   const body = el('pre', { class: 'doc', tabindex: 0, text: 'Đang tải…' });
   showDrawer(true, drawerHead(title, sub), body);
   try { body.textContent = pick((await api(path)).data); } catch (error) { body.textContent = error.message; }
+}
+const kindWords = { skill: 'Skill', note: 'Ghi chú', artifact: 'Tài liệu' };
+/* Các bản cũ của một mục trong thư viện, mới nhất trước. Admin và Lead xoá được chúng, như khi một mật khẩu bị lưu nhầm. */
+async function openVersions(shelf, kind, key, sub) {
+  const query = `shelf=${encodeURIComponent(shelf)}&kind=${kind}&key=${encodeURIComponent(key)}`;
+  let found;
+  try { found = (await api(`/api/library/versions?${query}`)).data; } catch (error) { alert(error.message); return; }
+  const count = found.versions.length;
+  showDrawer(true, drawerHead(found.name, `${sub} · ${found.current ? `đang dùng bản ${found.current}` : 'không còn trong thư viện'}`),
+    el('p', { class: 'note', text: count ? 'Muốn dùng lại một bản cũ thì chép nội dung và lưu lại trong VS Code hoặc trên trang của xDev AI.' : 'Không có bản cũ nào được giữ.' }),
+    found.versions.map((version, index) => el('details', { class: 'fold', open: index === 0 },
+      el('summary', {}, el('span', { class: 't', text: `Bản ${version.version}` }), el('span', { class: 'sub', text: ` ${version.by} · ${ago(mins(version.updated))}${version.pinned ? ' · ghim' : ''}${version.description ? ` · ${version.description}` : ''}` })),
+      el('pre', { class: 'doc', tabindex: 0, text: version.content ?? version.instructions ?? version.text }))),
+    count && LIB?.canShare ? el('button', { class: 'btn danger', type: 'button', id: 'versions-forget', text: 'Xoá các bản cũ', onclick: async () => {
+      if (!confirm(`Xoá ${count} bản cũ của “${found.name.slice(0, 60)}”? Không khôi phục được. Bản đang dùng không đổi.`)) return;
+      try { await api('/api/library/versions/forget', { shelf, kind, key }); closeDrawer(); await loadLibrary(true); } catch (error) { alert(error.message); }
+    } }) : null);
 }
 function openFlow(flow) {
   const body = el('pre', { class: 'doc', tabindex: 0, text: 'Chọn một tài liệu ở trên.' });

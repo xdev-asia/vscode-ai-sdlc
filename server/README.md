@@ -63,6 +63,20 @@ A forgotten password is reset on the server:
 node server/ops-server.cjs --data /var/lib/xdev-ops reset-password admin
 ```
 
+### Back up and restore
+
+```sh
+node server/ops-server.cjs backup /backups/xdev-ops-2026-12-23.tar.gz --data /var/lib/xdev-ops
+node server/ops-server.cjs restore /backups/xdev-ops-2026-12-23.tar.gz --data /var/lib/xdev-ops-new
+```
+
+- **`backup`** writes one file with everything in the data folder. The server may run meanwhile. It never writes over a file, so give each backup its own name. When and where it runs is up to you, for example a daily `cron` job and a copy on another computer.
+- **Keep the file as safe as the server.** It holds all of the team's data, the hashes of passwords and machine tokens, and the key that signs pushes. It is made with mode `0600`.
+- **`restore`** checks the whole file first and then fills a data folder that has no records. A file that is cut, changed, or not a backup changes nothing, and a folder that is in use is refused. Stop the old server, restore into a new folder, and start the server with `--data` on that folder. People sign in again; machines go on with their tokens.
+- What the team changed after the backup comes back from the machines: the library is filled from them, and each run they still have is sent again. An item that was deleted after the backup comes back too.
+- A backup of a running server can be a second behind for the records.
+- On Kubernetes, run it in the pod and copy the file out: `kubectl -n xdev-ops exec deploy/xdev-ops -- node /app/ops-server.cjs backup /data/backup-2026-12-23.tar.gz --data /data`, then `kubectl cp`. Remove the file from the volume afterwards; a backup does not hold the backups beside it.
+
 ### Sign in with the company's provider
 
 With `--oidc-issuer` set (above), the sign-in page shows **Đăng nhập bằng tài khoản công ty**, and people sign in through an OpenID Connect provider such as Keycloak. The server uses the authorization code flow with PKCE, checks the ID token's signature (RS256, PS256 or ES256, keys only from the provider's published set), issuer, audience, nonce and times, and keeps only the identity. The issuer and the public URL must be `https`, except on a loopback host for a try on one computer. With an `https` public URL the cookies are `__Host-xdev_ops` and `__Host-xdev_ops_login`, which a neighbouring site under the same domain cannot set. Without these options sign-in works as before.
@@ -211,6 +225,8 @@ Over MCP, `xdev_workflow_metrics` returns the measured figures of the changes th
 
 ## What is sent
 
+VS Code and the standalone daemon send the same. [docs/operations-web-fields.md](../docs/operations-web-fields.md) lists every field, and a test compares it with what is sent.
+
 Always, for a connected project:
 
 - Run titles; each step's role, model, effort, state, tries, tokens, cost and time; the question of a blocked step and the summary of a failed one; branch names and merge request links.
@@ -224,11 +240,11 @@ Always, for a connected project:
 Only when the member turned it on:
 
 - **Live log:** one line per tool call of a working step: the file it read or edited, the search, the command. No file contents. Common secret shapes in a command (tokens, `password=…`, credentials in a URL) are hidden before the line leaves the machine. That is a net for the usual shapes, not a guarantee.
-- **Stage documents:** the approved result of each SDLC stage, the report, and the evidence file (`Evidence`), which names the person git has for each gate of a run.
-- **Library:** skills, Squad memory notes and shared artifacts.
+- **Stage documents:** the approved result of each SDLC stage, the report, and the evidence file (`Evidence`), which names the person git has for each gate of a run. Common secret shapes are hidden here too.
+- **Library:** skills, Squad memory notes and shared artifacts, as they are written.
 - **Approvals:** what waits for a yes. For a plan, each task's role, a title made from the first sentence of its brief, repository and model, and what the setup check found; for a stage, its draft; for a merge, push or deploy, the branches, the number of changed files, the target branch and the title.
 
-Never: API keys, sign-in data, source code, diffs, prompts, or chat text.
+Never: API keys, sign-in data, source code, diffs, prompts, or chat text. The folders of the computer are replaced in everything but the library: a project's folder by its name, xDev AI's data folder by `<data>`, the home folder by `~`.
 
 The project is named by a hash of its git remote's host and path, so every clone of one repository is one project, and by the repository name. No git identity is sent: the token says whose machine it is.
 
@@ -237,7 +253,10 @@ The project is named by a hash of its git remote's host and path, so every clone
 With `xdevAi.observe.library`, a machine syncs about once a minute and when you run **xDev AI: Sync Library with Operations Web**:
 
 - What changed on the machine goes up; what teammates changed comes down. A skill, note or artifact that someone deleted is deleted for everyone.
-- When you and a teammate changed the same skill, yours stays and theirs is added as a disabled “(sync copy)”. For a note or an artifact, the machine that syncs later wins.
+- When you and a teammate changed the same skill, yours stays and theirs is added as a disabled “(sync copy)”.
+- When you and a teammate changed the same note or artifact, the text of the machine that syncs later keeps its place, and the other one is kept as a copy that every machine gets: a second note, or an artifact named “(kept copy)”. The sync says so. A pin alone makes no copy. A machine with an older version of xDev AI does not say which text it knew: its text wins, and the other one is among the earlier versions only.
+- **Earlier versions.** **Thư viện** keeps the newest 20 texts of each skill, note and artifact, at most 2,000,000 characters of each item, with who saved them; **Bản cũ** shows them. Those of a deleted item stay 90 days, in the list of deleted items. Members, Leads and Admins who see the project read them, and it is in the record. To put one back, save its text again on a machine.
+- **A secret that was saved by mistake** stays in the earlier versions after you change or delete the item. An Admin or a Lead removes them with **Xoá các bản cũ**.
 - A server whose library is empty or was restored from an older copy is filled again from the machines. Nothing is deleted on them.
 
 ### What the workspace shares
@@ -273,7 +292,7 @@ A workspace can have one knowledge repository: the git repository where the team
 
 ## What the server keeps
 
-Everything is in the data folder. Back it up as files; stop the server or copy `store.json` and `users.json` together.
+Everything is in the data folder. **Back up and restore** above says how to keep a copy.
 
 | Data | Kept |
 | --- | --- |
@@ -286,7 +305,8 @@ Everything is in the data folder. Back it up as files; stop the server or copy `
 | Phones that take notifications | With the person, in `users.json` |
 | Step logs | 3 months, 4,000 lines per run |
 | Stage documents | Until the folder is cleared |
-| Library | Until a member deletes the item in VS Code, or an Admin or a Lead takes a shared item back |
+| Library | Until a member deletes the item on a machine, or an Admin or a Lead takes a shared item back |
+| Earlier versions of the library (`library/<project>/history/`) | The newest 20 of an item, at most 2,000,000 characters; 90 days after the item was deleted |
 | Users, machines, and workspaces (`users.json`) | Passwords as scrypt hashes, tokens as SHA-256 hashes. With company sign-in: each account's email and provider identity (`iss`, `sub`), the identity lock list, and the names of deleted accounts. No provider token is kept |
 | The record of reads and the security log (`access/`, one `YYYY-MM.jsonl` file per month) | 12 months (365 days); the daily prune deletes older months. Removing a project or a machine leaves its entries |
 
@@ -320,6 +340,6 @@ For a computer with approvals on, and only for the kinds it allows: say yes to w
 
 ## Tests
 
-`npm test` at the repository root runs them with the extension's tests: `test/ops-server.test.cjs` (HTTP, roles, storage), `test/ops-web.test.cjs` (the pages in jsdom), `test/qr.test.cjs` (the QR encoder of the page), `test/ops-oidc.test.cjs`, `test/ops-access.test.cjs` and `test/ops-oidc-sign-in.test.cjs` (company sign-in against a fake provider, and the record), `test/ops-push.test.cjs` (push notifications against a stand-in push service, and the service worker), and `test/observe-command.test.cjs` (the extension against a real server).
+`npm test` at the repository root runs them with the extension's tests: `test/ops-server.test.cjs` (HTTP, roles, storage), `test/ops-web.test.cjs` (the pages in jsdom), `test/ops-library.test.cjs` (earlier versions and kept copies), `test/ops-backup.test.cjs` (backup and restore with the real program), `test/team-store.test.cjs` (two daemons and this server as programs of their own), `test/qr.test.cjs` (the QR encoder of the page), `test/ops-oidc.test.cjs`, `test/ops-access.test.cjs` and `test/ops-oidc-sign-in.test.cjs` (company sign-in against a fake provider, and the record), `test/ops-push.test.cjs` (push notifications against a stand-in push service, and the service worker), and `test/observe-command.test.cjs` (the extension against a real server).
 
 The PNG icons are made from `public/icon.svg` by `node server/tools/icons.cjs`; run it again after a change to the SVG.

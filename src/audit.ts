@@ -10,6 +10,8 @@ export interface AuditEntry {
   ok: boolean;
   details?: Record<string, unknown>;
   error?: string;
+  /** The project it happened in, as its path: the daemon keeps one log for all of its projects. */
+  project?: string;
 }
 
 const maxFileBytes = 1024 * 1024;
@@ -33,11 +35,20 @@ export class AuditLog {
   constructor(readonly file: string, private readonly output?: { appendLine(line: string): void }) {}
 
   record(source: AuditSource, action: string, ok: boolean, details?: Record<string, unknown>, error?: unknown): Promise<void> {
-    const entry: AuditEntry = { at: new Date().toISOString(), source, action, ok };
+    return this.write({ at: new Date().toISOString(), source, action, ok }, details, error);
+  }
+
+  /** This log as one project of the daemon writes to it: the entries name the project. What it reads is the whole log. */
+  forProject(project: string): ProjectAudit {
+    return new ProjectAudit(this, project);
+  }
+
+  /** @internal */
+  write(entry: AuditEntry, details?: Record<string, unknown>, error?: unknown): Promise<void> {
     if (details && Object.keys(details).length) entry.details = clip(details) as Record<string, unknown>;
     if (error !== undefined) entry.error = String(clip(error instanceof Error ? error.message : String(error)));
     const line = JSON.stringify(entry);
-    this.output?.appendLine(`${entry.at} ${source.toUpperCase()} ${action} ${ok ? 'ok' : 'failed'}${entry.details ? ` ${JSON.stringify(entry.details)}` : ''}${entry.error ? ` – ${entry.error}` : ''}`);
+    this.output?.appendLine(`${entry.at} ${entry.source.toUpperCase()} ${entry.action} ${entry.ok ? 'ok' : 'failed'}${entry.details ? ` ${JSON.stringify(entry.details)}` : ''}${entry.error ? ` – ${entry.error}` : ''}`);
     const pending = this.writes.then(async () => {
       await mkdir(dirname(this.file), { recursive: true, mode: 0o700 });
       const size = await stat(this.file).then(info => info.size, () => 0);
@@ -48,17 +59,40 @@ export class AuditLog {
     return pending.catch(() => undefined);
   }
 
-  /** The newest entries, oldest first, from the current file and the one before it. */
-  async read(last: number): Promise<AuditEntry[]> {
+  /** The newest entries, oldest first, from the current file and the one before it; with `fits`, the newest of those that fit. */
+  async read(last: number, fits: (entry: AuditEntry) => boolean = () => true): Promise<AuditEntry[]> {
     await this.writes;
-    const lines = (await Promise.all([`${this.file}.1`, this.file].map(file => readFile(file, 'utf8').catch(() => ''))))
-      .flatMap(text => text.split('\n')).filter(Boolean).slice(-Math.max(1, Math.floor(last)));
-    return lines.flatMap(line => {
+    const lines = (await Promise.all([`${this.file}.1`, this.file].map(file => readFile(file, 'utf8').catch(() => '')))).flatMap(text => text.split('\n')).filter(Boolean);
+    const most = Math.max(1, Math.floor(last)), entries: AuditEntry[] = [];
+    let read = 0;
+    for (let index = lines.length - 1; index >= 0 && read < most; index--) {
       try {
-        return [JSON.parse(line) as AuditEntry];
+        const entry = JSON.parse(lines[index]) as AuditEntry;
+        if (!fits(entry)) continue;
+        entries.push(entry);
       } catch {
-        return [];
+        // A line that was cut counts as one that was read.
       }
-    });
+      read++;
+    }
+    return entries.reverse();
+  }
+}
+
+/** The log of the daemon for one of its projects. */
+export class ProjectAudit extends AuditLog {
+  constructor(private readonly log: AuditLog, private readonly project: string) { super(log.file); }
+
+  override write(entry: AuditEntry, details?: Record<string, unknown>, error?: unknown): Promise<void> {
+    return this.log.write({ ...entry, project: this.project }, details, error);
+  }
+
+  override read(last: number, fits?: (entry: AuditEntry) => boolean): Promise<AuditEntry[]> {
+    return this.log.read(last, fits);
+  }
+
+  /** The newest entries of this project and those that belong to none, such as a change of an account. */
+  own(last: number): Promise<AuditEntry[]> {
+    return this.read(last, ({ project }) => project === undefined || project === this.project);
   }
 }

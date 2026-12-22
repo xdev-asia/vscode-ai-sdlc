@@ -316,7 +316,7 @@ test('the consent text names approvals from the web, what they allow, and what t
   assert.match(on, /plan, step, stage/);
   assert.match(on, /not its brief/);
   assert.match(on, /draft of a stage/);
-  assert.match(on, /VS Code or in the Lead session/);
+  assert.match(on, /the full plan is read in Squad on this computer or in the Lead session/, 'the same text is shown in VS Code and on the page');
 });
 
 test('the default budget seals a step that names none, and a step that names its own is not sealed by it', () => {

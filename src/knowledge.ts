@@ -333,11 +333,11 @@ export async function knowledgeState(root: string, git: KnowledgeGit, fetch = tr
 /** Whether **Update** may be offered: the clone is only behind, and nothing of the user's would be touched. */
 export const canUpdateKnowledge = (state: KnowledgeState) => state.behind > 0 && state.ahead === 0 && !state.dirty && Boolean(state.branch);
 
-/** What the Overview says about a clone that is not at its remote's commit; undefined when there is nothing to say. */
-export function knowledgeNotice(state: KnowledgeState | undefined): string | undefined {
+/** What the Overview says about a clone that is not at its remote's commit; undefined when there is nothing to say. The daemon's page has a button in place of the command. */
+export function knowledgeNotice(state: KnowledgeState | undefined, here: 'window' | 'page' = 'window'): string | undefined {
   if (!state?.behind) return undefined;
   const commits = `${state.behind} commit${state.behind === 1 ? '' : 's'}`;
-  if (canUpdateKnowledge(state)) return `The knowledge repository is ${commits} behind: run “xDev AI: Update Knowledge Repository”`;
+  if (canUpdateKnowledge(state)) return `The knowledge repository is ${commits} behind${here === 'page' ? '' : ': run “xDev AI: Update Knowledge Repository”'}`;
   return `The knowledge repository is ${commits} behind and ${state.dirty ? 'has local changes' : state.ahead ? `${state.ahead} ahead` : 'not on a branch'}: update it by hand`;
 }
 

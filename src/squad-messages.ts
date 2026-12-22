@@ -140,6 +140,21 @@ export async function receiveViewMessage(view: MessageView, input: unknown): Pro
         if (!commandAgreement) throw new Error('The agreement to the commands of this project is not available here.');
         return commandAgreement.ask(message.action === 'reviewCommands' ? 'review' : 'withdraw');
       }
+      // Connecting and choosing ask in dialogs of their own, and signing in can take minutes: the view is not held, and each says itself how it ended.
+      case 'connectWeb':
+      case 'syncWeb':
+      case 'openWeb':
+        void Promise.resolve(commands.observe(message.action === 'connectWeb' ? 'connect' : message.action === 'syncWeb' ? 'push' : 'open')).then(undefined, () => undefined);
+        return;
+      case 'disconnectWeb':
+        if (!await agreed(ui, 'Stop sending this project to the operations web?', 'Disconnect', 'What was sent stays there, and teammates no longer get the changes of this project’s library from this computer.')) return;
+        // Not awaited, as the ones above: it ends with a notice that stays until the person closes it.
+        void Promise.resolve(commands.observe('disconnect')).then(undefined, () => undefined);
+        return;
+      case 'chooseKnowledge':
+      case 'updateKnowledge':
+        void Promise.resolve(commands.knowledge(message.action === 'chooseKnowledge' ? 'choose' : 'update')).then(undefined, () => undefined);
+        return;
     }
     return;
   }

@@ -174,7 +174,7 @@ function ui(): HostUi {
     },
     progress: (options, task) => vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, ...options }, (progress, token) => {
       const controller = new AbortController();
-      token.onCancellationRequested(() => controller.abort());
+      token?.onCancellationRequested(() => controller.abort());
       return task(controller.signal, message => progress.report({ message }));
     }),
     openExternal: url => vscode.env.openExternal(vscode.Uri.parse(url)),
@@ -220,6 +220,7 @@ function commands(): HostCommands {
     openTerminal: profileId => profileId === undefined ? run('xdevAi.openTerminal') : run('xdevAi.openTerminal', profileId),
     checkUsage: profileId => run('xdevAi.checkUsage', profileId),
     knowledge: action => run(`xdevAi.knowledge.${action}`),
+    observe: action => run(`xdevAi.observe.${action}`),
     nativeCustomizations: page => vscode.env.openExternal(vscode.Uri.parse(`${vscode.env.uriScheme}://chat-customizations/open?page=${page}`))
   };
 }

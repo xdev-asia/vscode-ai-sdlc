@@ -1,0 +1,1195 @@
+/**
+ * The operations web over a `Host` (src/host.ts): sends a project's runs, workflow, quotas and audit entries to the team's shared site, keeps
+ * its skills, Squad memory and shared artifacts in step with it, and carries out what a person approved there. VS Code brings its commands
+ * in observe-command.ts; the daemon has one link for each project it has open.
+ */
+import { homedir, hostname } from 'node:os';
+import { basename } from 'node:path';
+import type { AuditLog } from './audit';
+import type { Host, HostDisposable, NotifyLevel } from './host';
+import type { Memento } from './host-types';
+import { knowledgeHash, type KnowledgeIndex } from './knowledge';
+import {
+  observeAddress, observeConsent, observeDocuments, observePayload, observeProject, ObserveSender, observeTokenPattern,
+  type ObserveLive, type ObservePayload, type ObserveResult
+} from './observe';
+import { allOffer, approvalKinds, defaultApprovalKinds, observeOffers, offerSubject, redactSecrets, type ApprovalKind, type ObserveAllOffer, type ObserveDecided, type ObserveOffer } from './observe';
+import { hideFolders, mapTexts } from './observe-folders';
+import {
+  artifactHash, emptyLibraryBase, libraryBase, libraryMark, noteHash, planCounts, planLibrarySync, type LibraryArtifact, type LibraryBase, type LibraryIndex, type LibraryLocal, type LibrarySkill
+} from './observe-library';
+import { turnRenewMs, type ObserveTurn } from './observe-turn';
+import type { Overview } from './overview';
+import { artifactKinds, isDigest } from './squad-artifacts';
+import { isDigestName } from './spec-digest';
+import { approveAllKinds, approveBatch, executeOffer, implementCommandsOf, offerSourceOf, pendingApprovals, type BatchKind, type PendingList } from './squad-approve-all';
+import { skillHash } from './skill-sync';
+import { webBy, type SquadChat } from './squad-chat';
+import { skillDescriptionLimit, skillInstructionsLimit, skillNameLimit } from './squad-customizations';
+import { refusalStart, refusedSummary, type MemoryNote } from './squad-memory';
+import { gitIn } from './team-git';
+
+/** The token with the address it was issued for: it is never sent anywhere else. */
+const secretKey = 'xdevAi.observe.connection';
+/**
+ * What the user agreed to send for this project, and where, per workspace. The settings can come from the
+ * repository (.vscode/settings.json), so a setting alone never widens what was agreed to on this computer.
+ */
+const consentKey = 'xdevAi.observe.agreed';
+type Extra = 'activity' | 'documents' | 'library' | 'approvals';
+interface Consent {
+  base: string;
+  activity: boolean;
+  documents: boolean;
+  library: boolean;
+  /** Yes from the web to what this computer offers, of these kinds only. Absent in an agreement from before approvals. */
+  approvals?: boolean;
+  approvalKinds?: ApprovalKind[];
+  /** The workspace of the operations web that the token sends into, as the server named it when connecting. */
+  workspace?: string;
+}
+const libraryKey = 'xdevAi.observe.library';
+/** What was sent of the knowledge repository last, and where: an unchanged list is sent again only to say this machine is still at that commit. */
+const knowledgeKey = 'xdevAi.observe.knowledge';
+const knowledgeAgainMs = 30 * 60_000;
+/** How often the loop looks: a change in the runs or the workflow is sent on the next look. */
+const loopMs = 1_000;
+/** How often the log of a working step is sent. */
+const logMs = 2_000;
+/** How often a machine that waits to be allowed in the browser asks whether it was. */
+const allowMs = 1_500;
+const requestMs = 15_000;
+const libraryMs = 60_000;
+/** The most characters of artifact content in one request. */
+const batchChars = 2_000_000;
+/** Decisions already carried out here, by id, so that one is never carried out twice, also after a restart. */
+const decidedKey = 'xdevAi.observe.decided';
+/** A decision older than this, by the server's count, is not carried out; an offer is remembered as long, and a little longer. */
+const decisionMs = 10 * 60_000;
+const madeMs = 15 * 60_000;
+/** An operations web from before approvals has no decisions to ask for: it is asked again after this long. */
+const oldServerMs = 10 * 60_000;
+/** What a push or a deploy would target is read again after this long, or when the run's commits change. */
+const proposalMs = 60_000;
+/** The kinds a yes on the web merges, pushes, or deploys with, which need the Squad view of this window. */
+const deliveryKinds: readonly ApprovalKind[] = ['merge', 'push', 'deploy'];
+
+/** The most refs one decision on the batch offer names, and what a ref looks like (a kind and 8 or 16 hex digits of a hash). */
+const refsLimit = 20;
+const refPattern = /^(plan|step|stage|merge):[0-9a-f]{8}([0-9a-f]{8})?$/;
+
+/** A decision as the operations web hands it over, checked field by field: the server is another machine. */
+interface Decision {
+  id: string;
+  offer: string;
+  kind: ApprovalKind | 'all';
+  seal: string;
+  unchecked: boolean;
+  /**
+   * Only on a decision of kind `all`: the refs of the items the person said yes to, at most 20, each shaped like a ref. Absent when
+   * the decision has none or has one that is not shaped like a ref; no other decision keeps one, whatever else it carries.
+   */
+  refs?: string[];
+  /** The name of the person who said yes, and their user name. */
+  by: string;
+  user: string;
+  /** How long ago the person said yes, by the server's clock. */
+  age: number;
+}
+
+function readDecisions(value: unknown): Decision[] {
+  const hex = (item: unknown, size: number): item is string => typeof item === 'string' && item.length === size && /^[0-9a-f]+$/.test(item);
+  const name = (item: unknown, max: number) => typeof item === 'string' ? item.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : '';
+  return (Array.isArray(value) ? value : []).slice(0, 20).flatMap((raw): Decision[] => {
+    const item = raw as Record<string, unknown> | null;
+    const kind = item?.kind === 'all' ? 'all' : approvalKinds.find(candidate => candidate === item?.kind);
+    if (!item || typeof item !== 'object' || !hex(item.id, 16) || !hex(item.offer, 16) || !hex(item.seal, 64) || !kind) return [];
+    const age = typeof item.age === 'number' && Number.isFinite(item.age) && item.age >= 0 ? item.age : Number.POSITIVE_INFINITY;
+    // Only a decision on the batch offer has refs. A single decision with `refs` or `batch` is read as a single decision: they are dropped here.
+    const refs = kind === 'all' && Array.isArray(item.refs) && item.refs.length <= refsLimit && item.refs.every(ref => typeof ref === 'string' && refPattern.test(ref)) ? item.refs as string[] : undefined;
+    return [{
+      id: item.id, offer: item.offer, kind, seal: item.seal, unchecked: item.unchecked === true, by: name(item.by, 60) || name(item.user, 40) || 'someone', user: name(item.user, 40), age,
+      ...(refs ? { refs } : {})
+    }];
+  });
+}
+
+/** What a yes is about, in a sentence of the notice. */
+function whatOf(offer: ObserveOffer): string {
+  switch (offer.kind) {
+    case 'plan': return `the plan “${offer.title}”`;
+    case 'step': return `step ${(offer.shown.step?.index ?? 0) + 1} (${offer.shown.step?.role ?? 'step'}) of “${offer.title}”`;
+    case 'stage': return `the ${offer.shown.stage?.name ?? ''} stage of “${offer.title}”`;
+    case 'merge': return `merging “${offer.title}”`;
+    case 'push': return `pushing “${offer.title}”${offer.shown.target ? ` for ${offer.shown.target}` : ''}`;
+    case 'deploy': return `a deploy of “${offer.title}”`;
+  }
+}
+
+/** Whether a person agreed on this computer to send the project whose state this is. */
+export const agreedToSend = (state: Pick<Memento, 'get'>): boolean => typeof state.get<Partial<Consent>>(consentKey)?.base === 'string';
+
+interface Link {
+  base: string;
+  token: string;
+}
+
+function savedLink(text: string | undefined): Link | undefined {
+  try {
+    const value = JSON.parse(text ?? '') as Partial<Link>;
+    return typeof value?.base === 'string' && typeof value.token === 'string' && observeTokenPattern.test(value.token) ? { base: value.base, token: value.token } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function request(link: Link, path: string, body?: unknown): Promise<{ status: number; data: Record<string, unknown> }> {
+  const response = await fetch(`${link.base}${path}`, {
+    method: body === undefined ? 'GET' : 'POST',
+    // A redirect could carry the token to another host.
+    redirect: 'error', signal: AbortSignal.timeout(requestMs),
+    headers: { Authorization: `Bearer ${link.token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    body: body === undefined ? undefined : JSON.stringify(body)
+  });
+  const data = await response.json().catch(() => ({})) as Record<string, unknown>;
+  return { status: response.status, data: data && typeof data === 'object' ? data : {} };
+}
+
+/** A request without a token, for a machine that is not let in yet. */
+async function ask(base: string, path: string, body: unknown): Promise<{ status: number; data: Record<string, unknown> }> {
+  const response = await fetch(`${base}${path}`, {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(requestMs), headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  });
+  const data = await response.json().catch(() => ({})) as Record<string, unknown>;
+  return { status: response.status, data: data && typeof data === 'object' ? data : {} };
+}
+
+/**
+ * Signs this machine in through the browser: the operations web gives a code, the user signs in there and allows
+ * the machine that shows this code, and the web then hands the machine its token once. Returns nothing when the user cancels.
+ * `label` is how the web names the machine, and `again` says how to start over.
+ */
+async function browserToken(ui: Host['ui'], base: string, label: string, again: string): Promise<string | undefined> {
+  const started = await ask(base, '/api/connect', { label });
+  const { code, secret } = started.data;
+  if (started.status !== 200 || started.data.service !== 'xdev-ops' || typeof code !== 'string' || !/^[A-Z0-9-]{4,20}$/.test(code) || typeof secret !== 'string') {
+    throw new Error(started.status === 429 ? 'The operations web has too many machines waiting to be let in. Try again in a few minutes.'
+      : `${base} did not answer as an xDev AI operations web that signs a machine in with the browser (status ${started.status}). Update that server, or paste a machine token.`);
+  }
+  const until = Date.now() + Math.min(600, Math.max(30, Number(started.data.expiresIn) || 600)) * 1000;
+  await ui.openExternal(`${base}/?connect=${encodeURIComponent(code)}`);
+  return ui.progress({ cancellable: true, title: `Operations web: sign in in the browser and allow the machine with code ${code}` }, async signal => {
+    while (Date.now() < until) {
+      await new Promise(done => setTimeout(done, allowMs));
+      if (signal.aborted) return undefined;
+      // A request that fails on the way is asked again; an answer of the server ends the wait.
+      const answer = await ask(base, '/api/connect/poll', { secret }).catch(() => undefined);
+      if (!answer || answer.data.state === 'waiting') continue;
+      if (answer.data.state === 'refused') throw new Error('The request to connect this machine was refused on the operations web.');
+      if (answer.data.state === 'allowed' && typeof answer.data.token === 'string' && observeTokenPattern.test(answer.data.token)) return answer.data.token;
+      throw new Error(`The request to connect ended before it was allowed. ${again} again.`);
+    }
+    throw new Error(`Nobody allowed this machine within ten minutes. ${again} again.`);
+  });
+}
+
+const serverError = (answer: { status: number; data: Record<string, unknown> }) =>
+  new Error(`The operations web answered ${answer.status}${typeof answer.data.error === 'string' ? `: ${answer.data.error.slice(0, 200)}` : ''}`);
+
+/**
+ * What the server says the library holds, with only the items this machine would accept from a teammate. The
+ * server is another machine: a skill or a note from it becomes an instruction for agents here, so its shape is checked.
+ */
+function libraryIndex(data: Record<string, unknown>): LibraryIndex {
+  const list = (value: unknown) => Array.isArray(value) ? value.filter(item => item && typeof item === 'object') as Record<string, unknown>[] : [];
+  const single = (value: unknown, max: number): value is string => typeof value === 'string' && value.length > 0 && value.length <= max && !/[\r\n]/.test(value);
+  return {
+    rev: typeof data.rev === 'number' ? data.rev : 0,
+    skills: list(data.skills).flatMap((item): LibrarySkill[] => single(item.name, skillNameLimit) && typeof item.instructions === 'string' && item.instructions.trim()
+      && item.instructions.length <= skillInstructionsLimit && typeof (item.description ?? '') === 'string' && String(item.description ?? '').length <= skillDescriptionLimit
+      ? [{ name: item.name, description: String(item.description ?? ''), instructions: item.instructions }] : []),
+    memory: list(data.memory).flatMap((item): MemoryNote[] => typeof item.id === 'string' && /^[A-Za-z0-9-]{1,64}$/.test(item.id) && single(item.text, 300)
+      ? [{ id: item.id, text: item.text, source: typeof item.source === 'string' ? item.source.slice(0, 40) : 'Team', pinned: item.pinned === true, time: typeof item.time === 'number' ? item.time : Date.now() }] : []),
+    artifacts: list(data.artifacts).flatMap((item): LibraryArtifact[] => {
+      const kind = artifactKinds.find(candidate => candidate === item.kind);
+      // A spec digest belongs to one plan on one machine: never taken from the server, so never saved here (the name is reserved).
+      return single(item.name, 80) && !isDigestName(item.name) && kind && typeof item.hash === 'string'
+        ? [{ name: item.name, kind, description: typeof item.description === 'string' ? item.description : '', hash: item.hash, by: typeof item.by === 'string' ? item.by.slice(0, 60) : undefined }] : [];
+    })
+  };
+}
+
+/** What a host brings to the link beside its ports. */
+export interface ObserveParts {
+  /** The version of xDev AI, sent with each picture. */
+  version: string;
+  /** Where the person is: the messages name the commands of a VS Code window, or the buttons of the daemon's page. */
+  here: 'window' | 'page';
+  overview(): Promise<Pick<Overview, 'accounts' | 'runs'>>;
+  /** The knowledge repository chosen for the project; its list of documents goes up with the library. */
+  knowledge?(): Promise<{ index: KnowledgeIndex } | undefined>;
+  /** Who sends when VS Code and the daemon hold the same runs; absent where nobody else can. */
+  turn?: ObserveTurn;
+  /** What `line` says changed. */
+  changed?(): void;
+}
+
+/** What the section **Team** shows of the operations web. */
+export interface ObserveLine {
+  /** `off`: not connected. `problem`: connected once, and nothing is sent now. `waiting`: another host of this computer sends. */
+  state: 'off' | 'on' | 'waiting' | 'problem';
+  text: string;
+  /** What is sent besides runs, cost and quotas, as a person chose it when connecting. */
+  extras?: string[];
+  sentAt?: string;
+  /** Why the last round failed. */
+  error?: string;
+  library?: { at: string; summary?: string; error?: string };
+}
+
+/** Each asks and answers in dialogs of the host; an error is for the caller to show. */
+export interface ObserveLink extends HostDisposable {
+  connect(): Promise<void>;
+  disconnect(): Promise<void>;
+  /** Opens the site in the browser. */
+  open(): Promise<void>;
+  /** Sends now, and syncs the library when it is shared. */
+  sync(): Promise<void>;
+  /** Syncs the library only. */
+  syncLibrary(): Promise<void>;
+  line(): Promise<ObserveLine>;
+}
+
+/** A machine as the web names it, at most 40 characters: the daemon is told from the VS Code of the same computer. */
+export function machineLabel(here: ObserveParts['here'], name = hostname()): string {
+  const mark = here === 'page' ? ' (xDev AI web)' : '';
+  return name.slice(0, 40 - mark.length) + mark;
+}
+
+/**
+ * The operations web of one project. Off until the person connects, and each project is agreed to by itself. It sets
+ * `squad.observe`, which the MCP tools and the Project tab read.
+ */
+export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog, 'record' | 'read'>, parts: ObserveParts): ObserveLink {
+  const { ui } = host;
+  const { workspaceState } = host.store;
+  const page = parts.here === 'page';
+  /** How a person connects, as a request and as the name of the place. */
+  const connectNow = page ? 'Press Connect in the section Team of the Project tab' : 'Run “xDev AI: Connect Operations Web”';
+  const connectPlace = page ? 'Connect, in the section Team of the Project tab' : '“xDev AI: Connect Operations Web”';
+  const workspace = page ? 'project' : 'workspace';
+  const setting = <T>(key: string, fallback: T): T => host.settings.get<T>(`xdevAi.observe.${key}`, fallback);
+  const workspaceFolder = (): string | undefined => {
+    const folder = host.workspace.folders()[0];
+    return folder?.local ? folder.path : undefined;
+  };
+  const say = (level: NotifyLevel, text: string, ...buttons: string[]) => ui.notify(level, text, buttons.length ? { buttons } : undefined);
+  /** Set when the project is closed: what still waits for the site sends and carries out nothing more. */
+  let ended = false;
+  let sender: ObserveSender | undefined;
+  let senderKey = '';
+  let busy = false;
+  let lastRound = 0;
+  let glanced = '';
+  let lastResult: ObserveResult | undefined;
+  let warned = false;
+  let lastLibrary = 0;
+  let library: { time: number; summary: string; error?: string } | undefined;
+  let syncing: Promise<Record<string, unknown>> | undefined;
+  let named: { folder: string; time: number; project: { id: string; name: string } } | undefined;
+  const hashes = new Map<string, string>();
+  /**
+   * The offers this window sent, by id, with when they were last in a picture: a yes is taken only for these. The offer of
+   * kind `all` keeps the list it was made from, whose snapshot a decision on it is carried out against.
+   */
+  const made = new Map<string, { offer: ObserveOffer | ObserveAllOffer; at: number; list?: PendingList }>();
+  /** What this window did with decisions, sent with the next picture; and the decisions being carried out now. */
+  let answers: ObserveDecided[] = [];
+  const inFlight = new Set<string>();
+  const proposals = new Map<string, { key: string; at: number; push?: { target?: string; title: string }; deploys?: { repo: string; from: string; to?: string }[] }>();
+  /** Every how many looks decisions are asked for, as the server says; and when a server without decisions is asked again. */
+  let askEvery = 3, askTicks = 0, asking = false, askAgainAt = 0;
+
+  const agreed = () => workspaceState.get<Consent>(consentKey);
+  const turnedOn = (key: 'enabled' | Extra) => setting<boolean>(key, false) === true;
+  /** An extra is sent when its setting is on and the user agreed to it when connecting. */
+  const flag = (key: 'enabled' | Extra) => turnedOn(key) && (key === 'enabled' || agreed()?.[key] === true);
+  const interval = () => Math.max(15, Math.min(3600, Number(setting('intervalSeconds', 60)) || 60)) * 1000;
+  /**
+   * The kinds a person on the web may say yes to on this computer: approvals turned on and agreed to here, and each
+   * kind both in xdevAi.observe.approvalKinds and agreed to here. A merge, a push, and a deploy need the Squad view.
+   */
+  const allowedKinds = (): ApprovalKind[] => {
+    if (!flag('enabled') || !flag('approvals')) return [];
+    const wanted = setting<unknown>('approvalKinds', defaultApprovalKinds), mine = agreed()?.approvalKinds ?? [];
+    return approvalKinds.filter(kind => Array.isArray(wanted) && wanted.includes(kind) && mine.includes(kind) && (!deliveryKinds.includes(kind) || Boolean(squad.delivery?.web)));
+  };
+
+  /** The commands the Implement worker may run, as the plan's workers are given them; absent when this window has no worker host. */
+  const implementCommands = (): string[] | undefined => implementCommandsOf(squad);
+
+  /** What waits for a person here, as offers of the kinds allowed. What a push or a deploy would target is asked of the Squad view. */
+  async function offersNow(kinds: readonly ApprovalKind[]): Promise<ObserveOffer[]> {
+    if (!kinds.length) return [];
+    const snapshot = squad.snapshot(), web = squad.delivery?.web;
+    const pushes: Record<string, { target?: string; title: string } | undefined> = {};
+    const deploys: Record<string, { repo: string; from: string; to?: string }[] | undefined> = {};
+    for (const run of web && (kinds.includes('push') || kinds.includes('deploy')) ? snapshot.runs : []) {
+      if (run.status === 'active' || !run.trees?.some(tree => tree.commit)) continue;
+      const key = JSON.stringify(run.trees.map(tree => [tree.target, tree.commit, tree.merged, tree.pushed?.time, tree.deploy?.time]));
+      let known = proposals.get(run.id);
+      if (!known || known.key !== key || Date.now() - known.at > proposalMs) {
+        known = { key, at: Date.now() };
+        if (run.trees.some(tree => tree.commit && !tree.pushed)) known.push = await web!.pushTarget(run.id).catch(() => undefined);
+        if (run.trees.some(tree => tree.pushed)) {
+          try {
+            known.deploys = web!.deployTargets(run.id);
+          } catch {
+            known.deploys = undefined;
+          }
+        }
+        proposals.set(run.id, known);
+      }
+      pushes[run.id] = known.push;
+      deploys[run.id] = known.deploys;
+    }
+    // The same source approve-all lists from (squad-approve-all.ts), with the push and deploy targets this window asked for.
+    return observeOffers({ ...offerSourceOf(squad, snapshot), kinds, pushes, deploys });
+  }
+
+  /**
+   * The kinds approve-all applies from the web: xdevAi.squad.approveAllKinds and what a person on the web may say yes to on this
+   * computer, both read now. Empty turns the batch offer off.
+   */
+  const batchKindsNow = (): BatchKind[] => {
+    const allowed = allowedKinds();
+    return approveAllKinds(host.settings.get<unknown>('xdevAi.squad.approveAllKinds')).filter(kind => allowed.includes(kind));
+  };
+
+  /**
+   * The one offer of kind `all`: what a batch carries out of the web's kinds, as the core lists it, with what it leaves out.
+   * None when no kind is on or nothing is listed. A list that cannot be made (the core refuses two items with one ref) is no offer.
+   */
+  function batchOffer(): { offer: ObserveAllOffer; list: PendingList } | undefined {
+    const kinds = batchKindsNow();
+    if (!kinds.length) return undefined;
+    try {
+      const list = pendingApprovals(squad.pendingSource(), kinds);
+      if (!list.items.length) return undefined;
+      const offer = allOffer({ kinds: list.snapshot.kinds, items: list.items, left: list.left });
+      // Nothing fits in one web batch: there is no offer, and each single offer is still there.
+      if (!offer.shown.items.length) return undefined;
+      // What a yes is carried out against is what the offer showed and sealed: an item that went to `left` is not in the list that is kept.
+      const shown = new Set(offer.shown.items.map(item => item.ref));
+      const kept: PendingList = { ...list, snapshot: { ...list.snapshot, items: list.snapshot.items.filter(item => shown.has(item.ref)) }, items: list.items.filter(item => shown.has(item.ref)) };
+      return { offer, list: kept };
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The offers of the next picture, remembered as made by this window. */
+  async function offersToSend(): Promise<(ObserveOffer | ObserveAllOffer)[] | undefined> {
+    const now = Date.now(), singles = await offersNow(allowedKinds());
+    const batch = batchOffer();
+    // First, so that the site's limit on offers in a picture never drops it.
+    const offers: (ObserveOffer | ObserveAllOffer)[] = [...(batch ? [batch.offer] : []), ...singles];
+    for (const offer of singles) made.set(offer.id, { offer, at: now });
+    // The list is kept with the offer: a yes on it is carried out against that list, put in the store when it is carried out, so it never expires while the offer is fresh.
+    if (batch) made.set(batch.offer.id, { offer: batch.offer, at: now, list: batch.list });
+    for (const [id, item] of made) if (now - item.at > madeMs) made.delete(id);
+    return offers.length ? offers : undefined;
+  }
+
+  /** The server to send to, or why nothing is sent. */
+  async function connection(): Promise<Link | { reason: string }> {
+    if (ended) return { reason: 'This project is closed.' };
+    // Before the setting: the daemon does not read the settings of a project that is not trusted.
+    if (!host.workspace.trusted()) return { reason: `Trust this ${workspace} to send it to the operations web.` };
+    if (!flag('enabled')) return { reason: 'Sending is turned off for this project (xdevAi.observe.enabled).' };
+    if (!workspaceFolder()) return { reason: 'Open a folder: the operations web is sent a project.' };
+    let base: string;
+    try {
+      base = observeAddress(setting('url', '')).base;
+    } catch {
+      return { reason: `No address is set. ${connectNow}.` };
+    }
+    const link = savedLink(await host.secrets.get(secretKey));
+    if (!link || link.base !== base) return { reason: `No token is saved for this address. ${connectNow} and ${page ? 'sign in' : 'type the token'} there.` };
+    if (agreed()?.base !== base) return { reason: `Sending this project to that address was not agreed to yet. ${connectNow}.` };
+    return link;
+  }
+
+  async function project(): Promise<{ id: string; name: string }> {
+    const folder = workspaceFolder() ?? '';
+    if (named && named.folder === folder && Date.now() - named.time < 10 * 60_000) return named.project;
+    const remote = await gitIn(folder, 10_000)(['remote', 'get-url', 'origin']).catch(() => undefined);
+    named = { folder, time: Date.now(), project: observeProject(remote, basename(folder)) };
+    return named.project;
+  }
+
+  /** A per-role setting of Squad, such as the model of each role; only short plain names are sent. */
+  const roleSetting = (key: string): Record<string, string | undefined> => {
+    const value = host.settings.get<Record<string, unknown>>(`xdevAi.squad.${key}`, {});
+    return Object.fromEntries(Object.entries(value ?? {}).filter(([, item]) => typeof item === 'string' && /^[\w.:[\]-]{1,80}$/.test(item))) as Record<string, string>;
+  };
+
+  /** What the steps that work in this window are doing. A step of another window is sent by that window. */
+  async function live(busyRuns: readonly string[]): Promise<ObserveLive[]> {
+    const steps: ObserveLive[] = [];
+    for (const id of busyRuns) {
+      const activity = await squad.stepActivity(id).catch(() => undefined);
+      if (activity?.source !== 'live' || !activity.since) continue;
+      steps.push({
+        run: id, step: activity.step, role: activity.role, since: activity.since, counts: activity.counts ?? { reads: 0, edits: 0, commands: 0, problems: 0 },
+        items: activity.items.map(item => ({ n: item.n, kind: item.kind, text: item.text, time: item.time ?? Date.now() }))
+      });
+    }
+    return steps;
+  }
+
+  /** The folders of this computer do not leave it: a title, a question or an error can name one. The library is sent as it is, since it comes back. */
+  let hiding: { key: string; hide(text: string): string } | undefined;
+  function hide(): (text: string) => string {
+    const own = host.workspace.folders().filter(folder => folder.local).map(({ name, path }) => ({ path, as: name }));
+    const key = JSON.stringify(own);
+    if (hiding?.key !== key) hiding = { key, hide: hideFolders([...own, { path: host.paths.dataFolder(), as: '<data>' }, { path: homedir(), as: '~' }]) };
+    return hiding.hide;
+  }
+
+  async function payload(): Promise<ObservePayload> {
+    const snapshot = squad.snapshot();
+    const [view, entries, where] = await Promise.all([parts.overview(), audit.read(100), project()]);
+    let report: string | undefined;
+    let evidence: string | undefined;
+    if (flag('documents') && snapshot.workflow) {
+      try {
+        report = squad.workflowReport();
+      } catch {
+        // No report yet: the stage results are sent without it.
+      }
+      try {
+        evidence = squad.evidenceFile().markdown;
+      } catch {
+        // No evidence file yet: the other documents are sent without it.
+      }
+    }
+    return mapTexts(observePayload({
+      extension: parts.version, project: where, overview: view,
+      runs: snapshot.runs, currentStep: run => squad.currentStep(run), workflow: snapshot.workflow, planTasks: snapshot.plan?.jobs.length ?? 0,
+      roleModels: roleSetting('workerModels'), roleEfforts: roleSetting('workerEfforts'), audit: entries,
+      live: flag('activity') ? await live(snapshot.busyRuns) : undefined,
+      documents: flag('documents') ? observeDocuments(snapshot.workflow, report, evidence) : undefined,
+      offers: await offersToSend(), decided: answers.length ? [...answers] : undefined
+    }), hide());
+  }
+
+  function senderFor(link: Link): ObserveSender {
+    const key = `${link.base}\n${link.token}`;
+    if (!sender || senderKey !== key) {
+      senderKey = key;
+      warned = false;
+      sender = new ObserveSender(async body => {
+        const answer = await request(link, '/api/ingest', body);
+        return { status: answer.status, error: typeof answer.data.error === 'string' ? answer.data.error.slice(0, 200) : undefined };
+      });
+    }
+    return sender;
+  }
+
+  async function localLibrary(): Promise<LibraryLocal> {
+    const artifacts: { name: string; hash: string }[] = [];
+    for (const artifact of await squad.artifacts?.list() ?? []) {
+      // Spec digests stay on this machine: not sent, and so never removed on the server when one is removed here.
+      if (isDigest(artifact)) continue;
+      const key = `${artifact.id}:${artifact.version}:${artifact.updated}`;
+      let hash = hashes.get(key);
+      if (!hash) {
+        const read = await squad.artifacts!.read(artifact.id).catch(() => undefined);
+        if (!read) continue;
+        hash = artifactHash(artifact.kind, artifact.description ?? '', read.content);
+        hashes.set(key, hash);
+      }
+      artifacts.push({ name: artifact.name, hash });
+    }
+    return { skills: squad.customizations.read().skills, memory: squad.memory.read(), artifacts };
+  }
+
+  /** `head` is empty when the repository could not be read, so nothing was sent. */
+  let knowledgeSent: { at: number; head: string; documents: number; kept?: boolean; error?: string } | undefined;
+
+  /**
+   * Sends the list of documents of the knowledge repository: paths and titles, no content. The server keeps the
+   * list of the newest commit. A server that does not take it is not a failed sync, and neither is a repository
+   * that could not be read: the status says so.
+   */
+  async function sendKnowledge(link: Link): Promise<void> {
+    let found: { index: KnowledgeIndex } | undefined;
+    try {
+      found = await parts.knowledge?.();
+    } catch (error) {
+      knowledgeSent = { at: Date.now(), head: '', documents: 0, error: `The knowledge repository could not be read: ${error instanceof Error ? error.message : String(error)}`.slice(0, 500) };
+      return;
+    }
+    if (!found) {
+      knowledgeSent = undefined;
+      return;
+    }
+    const hash = knowledgeHash(found.index);
+    const saved = workspaceState.get<{ server: string; hash: string; at: number }>(knowledgeKey);
+    if (saved?.server === link.base && saved.hash === hash && Date.now() - saved.at < knowledgeAgainMs) return;
+    const report = { at: Date.now(), head: found.index.head, documents: found.index.total };
+    try {
+      const answer = await request(link, '/api/machine/knowledge', { v: 1, project: await project(), knowledge: mapTexts(found.index, hide()) });
+      if (answer.status !== 200) {
+        knowledgeSent = { ...report, error: answer.status === 404 || answer.status === 403 ? 'This operations web does not take a knowledge list yet. Update the server.' : serverError(answer).message };
+        return;
+      }
+      knowledgeSent = { ...report, kept: answer.data.kept === true };
+      await workspaceState.update(knowledgeKey, { server: link.base, hash, at: report.at });
+    } catch (error) {
+      knowledgeSent = { ...report, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /** What one pass of a sync moved. `copied` and `versioned`: texts of a teammate that this machine's replaced, by where they are kept. */
+  interface Pass { sent: number; received: number; removed: number; conflicts: number; refused: string[]; skipped: string[]; copied: number; versioned: number }
+
+  /** One pass: takes teammates' changes, sends this machine's, and remembers what both now agree on. */
+  async function syncPass(link: Link): Promise<Pass> {
+    const where = await project();
+    const read = await request(link, `/api/machine/library?project=${where.id}`);
+    if (read.status !== 200) throw serverError(read);
+    const remote = libraryIndex(read.data);
+    // With a memory folder, what `git pull` changed since the last sync.
+    await squad.memory.reload();
+    const local = await localLibrary();
+    const saved = workspaceState.get<{ server: string; rev: number; base: LibraryBase }>(libraryKey);
+    // A server that lost its library must not look like teammates who deleted everything: then nothing is removed here.
+    const older = saved?.server === link.base && remote.rev < saved.rev;
+    const lost = !saved || saved.server !== link.base || older || remote.skills.length + remote.memory.length + remote.artifacts.length === 0;
+    const before = lost ? emptyLibraryBase() : saved.base;
+    const plan = planLibrarySync(local, remote, before);
+    // What the plan wants; an item that could not be saved here, or that the server did not take, is taken off below.
+    const counts = planCounts(plan);
+    counts.received = plan.skills.pulled + plan.skills.conflicts;
+    // Every text this machine had during the sync. A person goes on working meanwhile, and a change made now starts from one of these.
+    const had = new Set([
+      ...plan.skills.merged.map(skill => libraryMark('skill', skill.name, skillHash(skill))), ...local.memory.map(note => libraryMark('note', note.id, noteHash(note))),
+      ...local.artifacts.map(item => libraryMark('artifact', item.name.toLowerCase(), item.hash))
+    ]);
+
+    if (plan.skills.changed) await squad.customizations.replaceSkills(plan.skills.merged);
+    const mine = new Map(local.memory.map(note => [note.id, noteHash(note)]));
+    /** Whether a note is still as the plan saw it. One that was changed here meanwhile is left alone: the next sync sees both changes. */
+    const sameNote = (id: string) => squad.memory.read().some(note => note.id === id && noteHash(note) === mine.get(id));
+    // With a memory folder, a note the filter refuses is not written; the summary says how many and why.
+    const refusedNotes: string[] = [];
+    for (const note of plan.memory.pull.filter(item => mine.has(item.id))) {
+      if (!sameNote(note.id)) continue;
+      counts.received += await squad.memory.edit(note.id, { text: note.text, pinned: note.pinned }).then(() => {
+        had.add(libraryMark('note', note.id, noteHash(note)));
+        return 1;
+      }, (error: unknown) => {
+        if (error instanceof Error && error.message.startsWith(refusalStart)) refusedNotes.push(error.message);
+        return 0;
+      });
+    }
+    if (plan.memory.pull.some(note => !mine.has(note.id))) {
+      counts.received += await squad.memory.merge(plan.memory.pull.filter(note => !mine.has(note.id)), reason => refusedNotes.push(reason));
+    }
+    for (const id of plan.memory.removeLocal) if (sameNote(id)) await squad.memory.remove(id);
+    const hashHere = async (name: string) => {
+      const read = await squad.artifacts?.read(name).catch(() => undefined);
+      return read && artifactHash(read.kind, read.description ?? '', read.content);
+    };
+    const seen = new Map(local.artifacts.map(item => [item.name.toLowerCase(), item.hash]));
+    const sameArtifact = async (name: string) => await hashHere(name) === seen.get(name.toLowerCase());
+    for (const item of plan.artifacts.pull) {
+      const got = await request(link, `/api/machine/artifact?project=${where.id}&name=${encodeURIComponent(item.name)}`);
+      const content = (got.data.artifact as { content?: unknown } | undefined)?.content;
+      if (got.status !== 200 || typeof content !== 'string' || !await sameArtifact(item.name)) continue;
+      counts.received += await squad.artifacts?.save({ name: item.name, kind: item.kind, description: item.description, content }, item.by ?? 'Teammate', undefined, true)
+        .then(() => {
+          had.add(libraryMark('artifact', item.name.toLowerCase(), artifactHash(item.kind, item.description, content)));
+          return 1;
+        }, () => 0) ?? 0;
+    }
+    for (const name of plan.artifacts.removeLocal) if (await sameArtifact(name)) await squad.artifacts?.remove(name).catch(() => undefined);
+
+    // The server compares what it holds with what both sides last agreed on, so a teammate's change that this one replaces is kept as
+    // a copy, also one that landed after the read above. A server that went back holds texts nobody changed: then nothing is said.
+    const base = (kind: 'memory' | 'artifacts', key: string) => older ? {} : { base: before[kind][key] ?? '' };
+    // Artifacts go in batches by size; skills and notes go with the first.
+    const batches: { name: string; kind: string; description: string; content: string; base?: string }[][] = [[]];
+    let size = 0;
+    for (const name of plan.artifacts.upsert) {
+      const artifact = await squad.artifacts?.read(name).catch(() => undefined);
+      if (!artifact) continue;
+      if (size && size + artifact.content.length > batchChars) {
+        batches.push([]);
+        size = 0;
+      }
+      const key = artifact.name.toLowerCase(), description = artifact.description ?? '';
+      had.add(libraryMark('artifact', key, artifactHash(artifact.kind, description, artifact.content)));
+      batches.at(-1)!.push({ name: artifact.name, kind: artifact.kind, description, content: artifact.content, ...base('artifacts', key) });
+      size += artifact.content.length;
+    }
+    let index = remote;
+    const skipped: string[] = [], kept: { copy?: unknown }[] = [];
+    const first = {
+      skills: { upsert: plan.skills.upsert, remove: plan.skills.remove },
+      memory: { upsert: plan.memory.upsert.map(note => ({ ...note, ...base('memory', note.id) })), remove: plan.memory.remove }
+    };
+    const sending = counts.sent || plan.skills.remove.length || plan.memory.remove.length || plan.artifacts.remove.length;
+    counts.sent = plan.skills.upsert.length + plan.memory.upsert.length + batches.flat().length;
+    for (const [at, batch] of (sending ? batches : []).entries()) {
+      const answer = await request(link, '/api/machine/library', {
+        v: 1, project: where, ...(at === 0 ? first : {}), artifacts: { upsert: batch, remove: at === 0 ? plan.artifacts.remove : [] }
+      });
+      if (answer.status !== 200) throw serverError(answer);
+      index = libraryIndex(answer.data);
+      if (Array.isArray(answer.data.skipped)) skipped.push(...answer.data.skipped.filter((item): item is string => typeof item === 'string').map(item => item.slice(0, 100)));
+      if (Array.isArray(answer.data.kept)) kept.push(...answer.data.kept.filter(item => item && typeof item === 'object') as { copy?: unknown }[]);
+    }
+
+    // A server that went back while this machine sent says nothing about what teammates removed.
+    const agreed = index.rev < remote.rev ? libraryBase(await localLibrary(), index) : libraryBase(await localLibrary(), index, before, had);
+    await workspaceState.update(libraryKey, { server: link.base, rev: index.rev, base: agreed });
+    const changedHere = plan.skills.changed || counts.received || plan.memory.removeLocal.length || plan.artifacts.removeLocal.length;
+    if (plan.skills.changed) await squad.delivery?.skillsChanged?.();
+    else if (changedHere) await squad.delivery?.refresh?.();
+    const copied = kept.filter(item => typeof item.copy === 'string').length;
+    return {
+      sent: Math.max(0, counts.sent - skipped.length), received: counts.received, removed: counts.removed, conflicts: plan.skills.conflicts,
+      refused: refusedNotes, skipped, copied, versioned: kept.length - copied
+    };
+  }
+
+  /** One sync of the library: a pass, and a second one when it left copies on the server, so that both texts are here at once. */
+  async function syncLibraryWith(link: Link): Promise<Record<string, unknown>> {
+    const done = await syncPass(link);
+    if (done.copied) {
+      // The first pass is done whatever happens to this one; what it did not bring comes with the next round.
+      const more = await syncPass(link).catch(() => { lastLibrary = 0; return undefined; });
+      if (more) {
+        for (const key of ['sent', 'received', 'removed', 'conflicts', 'copied', 'versioned'] as const) done[key] += more[key];
+        done.refused = more.refused;
+        done.skipped = [...new Set([...done.skipped, ...more.skipped])];
+      }
+    }
+    const { sent, received, removed, conflicts, refused, skipped, copied, versioned } = done;
+    const counts = { sent, received, removed, conflicts, ...(copied + versioned ? { kept: copied + versioned } : {}) };
+    const summary = sent + received + removed === 0 && !refused.length && !skipped.length ? 'In step with the operations web'
+      : [`${sent} sent`, `${received} received`, removed ? `${removed} removed` : '',
+        conflicts ? `${conflicts} skill conflict${conflicts === 1 ? '' : 's'} kept as “(sync copy)”` : '',
+        copied ? `${copied} changed on both sides: the teammate’s text is kept as a copy` : '',
+        versioned ? `${versioned} changed on both sides: the teammate’s text is among the earlier versions on the operations web` : '',
+        refusedSummary(refused) ?? '',
+        skipped.length ? `not taken by the server: ${skipped.slice(0, 5).join(', ')}` : ''].filter(Boolean).join(' · ');
+    if (sent + received + removed) void audit.record('team', 'observe_library_sync', true, counts);
+    library = { time: Date.now(), summary };
+    await sendKnowledge(link);
+    return { ...counts, ...(refused.length ? { memoryRefused: refused.length } : {}), ...(skipped.length ? { skipped } : {}), summary };
+  }
+
+  function syncLibrary(link: Link): Promise<Record<string, unknown>> {
+    lastLibrary = Date.now();
+    syncing ??= syncLibraryWith(link).catch((error: unknown) => {
+      library = { time: Date.now(), summary: library?.summary ?? '', error: error instanceof Error ? error.message : String(error) };
+      throw error;
+    }).finally(() => { syncing = undefined; });
+    return syncing;
+  }
+
+  /** The other host of this computer that sends this project now, as it was at the last look. */
+  let sentBy: string | undefined;
+  const elsewhere = async (): Promise<boolean> => {
+    sentBy = await parts.turn?.other();
+    return sentBy !== undefined;
+  };
+  const sentElsewhere = () => `${sentBy} on this computer sends this project now. ${page ? 'This page' : 'This window'} goes on when that one stops.`;
+
+  /** One round: sends the picture, and syncs the library when its turn has come. With `force`, a problem is thrown. */
+  async function round(force = false): Promise<{ result: ObserveResult; library?: Record<string, unknown> }> {
+    const link = await connection();
+    if ('reason' in link) {
+      parts.turn?.release();
+      if (force) throw new Error(link.reason);
+      return { result: 'waiting' };
+    }
+    if (await elsewhere()) {
+      if (force) throw new Error(sentElsewhere());
+      return { result: 'waiting' };
+    }
+    const sending = senderFor(link);
+    const picture = await payload();
+    // The project may have been closed, or its trust taken back, while its picture was put together.
+    if (ended || !host.workspace.trusted()) return { result: 'waiting' };
+    // Of this round: another one may end while this one waits for the library.
+    const result = await sending.send(picture, force);
+    lastResult = result;
+    // The answers to decisions that this picture carried are with the server now.
+    if (result === 'sent' && picture.decided) answers = answers.filter(item => !picture.decided!.some(sent => sent.id === item.id));
+    if (result === 'rejected' && !warned) {
+      warned = true;
+      const connect = 'Connect Again';
+      void Promise.resolve(say('warning', `The operations web at ${link.base} no longer accepts this machine’s token. Nothing is sent until you connect again.`, connect))
+        .then(choice => choice === connect ? host.commands.observe('connect') : undefined).then(undefined, () => undefined);
+    }
+    if (force && result === 'failed') throw new Error(sending.lastError ?? 'The operations web could not be reached.');
+    if (force && result === 'rejected') throw new Error(`The operations web did not accept the token. ${connectNow}.`);
+    let synced: Record<string, unknown> | undefined;
+    if (flag('library') && result !== 'rejected' && (force || Date.now() - lastLibrary >= libraryMs)) {
+      synced = await syncLibrary(link).catch(error => {
+        if (force) throw error;
+        return undefined;
+      });
+    }
+    return { result, ...(synced ? { library: synced } : {}) };
+  }
+
+  /** What a look compares, cheap to build: the state and use of every step, the workflow's stage, and a plan that waits. */
+  function glance(): string {
+    const { runs, busyRuns, workflow, plan } = squad.snapshot();
+    return JSON.stringify([
+      busyRuns, runs.map(run => [run.id, run.status, run.finished, run.steps.map(step => [step.status, step.attempts, step.costUsd, step.tokens, step.question])]),
+      workflow ? [workflow.id, workflow.approved.length, Boolean(workflow.draft), workflow.planId] : null, plan?.id
+    ]);
+  }
+
+  /**
+   * Renews the turn, or looks whether the other host still has it: a round may be up to an hour away. The host that waited sends
+   * at the next look once the other one is gone.
+   */
+  let turnAt = 0;
+  async function keepTurn(): Promise<void> {
+    turnAt = Date.now();
+    busy = true;
+    try {
+      const waited = sentBy !== undefined;
+      if ('reason' in await connection()) return;
+      if (!await elsewhere() && waited) lastRound = 0;
+    } finally {
+      busy = false;
+      tell();
+    }
+  }
+
+  async function loop(): Promise<void> {
+    if (busy || !flag('enabled')) return;
+    if (parts.turn && Date.now() - turnAt >= turnRenewMs) await keepTurn();
+    // A change is sent at once. While a step works and its log is sent, a round every two seconds; otherwise one per interval.
+    const now = glance() + offerGlance(), changed = now !== glanced, waited = Date.now() - lastRound;
+    const watching = flag('activity') && squad.snapshot().busyRuns.length > 0;
+    if (!changed && !(watching && waited >= logMs) && waited < interval()) return;
+    glanced = now;
+    busy = true;
+    lastRound = Date.now();
+    try {
+      await round();
+    } catch {
+      // Kept for the status; the next round tries again.
+    } finally {
+      busy = false;
+      tell();
+    }
+  }
+
+  /** Has the view drawn again when what it shows changed; the time of the last picture alone does not count. */
+  let told = '';
+  function tell(): void {
+    const now = JSON.stringify([lastResult, sentBy, sender?.lastError, library?.summary, library?.error]);
+    if (now === told || ended) return;
+    told = now;
+    parts.changed?.();
+  }
+
+  /** With approvals on, what changes an offer and is not in a glance: the commits of finished runs, the draft, and the plan's tasks. */
+  function offerGlance(): string {
+    if (!allowedKinds().length) return '';
+    const { runs, workflow, plan } = squad.snapshot();
+    return JSON.stringify([runs.map(run => (run.trees ?? []).map(tree => [tree.commit, tree.merged, tree.pushed?.time, tree.deploy?.time])), workflow?.draft?.length, plan?.jobs.length, allowedKinds(), implementCommands(), squad.defaultBudget?.(),
+      host.settings.get<unknown>('xdevAi.squad.approveAllKinds')]);
+  }
+
+  /** Asks for decisions while this window has offers that a person may still say yes to: every three seconds, or as the server says. */
+  async function askLoop(): Promise<void> {
+    askTicks++;
+    if (asking || askTicks < askEvery || Date.now() < askAgainAt || !flag('enabled')) return;
+    const now = Date.now();
+    if (![...made.values()].some(item => now - item.at <= decisionMs)) return;
+    askTicks = 0;
+    asking = true;
+    try {
+      await askDecisions();
+    } catch {
+      // The next ask tries again.
+    } finally {
+      asking = false;
+    }
+  }
+
+  async function askDecisions(): Promise<void> {
+    const link = await connection();
+    // Offers are made by the host that sends; a yes to one of them is for that host.
+    if ('reason' in link || await elsewhere()) return;
+    const where = await project();
+    const answer = await request(link, `/api/machine/decisions?project=${where.id}`);
+    // An operations web from before approvals: nothing to ask for, and it keeps working with what is sent.
+    if (answer.status === 404) {
+      askAgainAt = Date.now() + oldServerMs;
+      return;
+    }
+    if (answer.status !== 200) return;
+    const next = Number(answer.data.next);
+    askEvery = Number.isFinite(next) ? Math.min(60, Math.max(3, Math.round(next))) : 3;
+    for (const decision of readDecisions(answer.data.decisions)) {
+      // Closed, or its trust taken back, while the site was asked: nothing is started in it any more.
+      if (ended || !host.workspace.trusted()) return;
+      await carryOut(decision);
+    }
+  }
+
+  /** Writes what was done with a decision: its answer goes with the next picture, which is sent at the next look. */
+  function answerDecision(decision: Decision, ok: boolean, message: string, offer?: ObserveOffer, error?: unknown, written = false): void {
+    const text = hide()(redactSecrets(message.replace(/\s+/g, ' ').trim())).slice(0, 200);
+    answers = [...answers.filter(item => item.id !== decision.id), { id: decision.id, ok, message: text }].slice(-50);
+    // Once the core ran, its entries (`approve_all` and one per item) are the record: no entry of this one is added to them.
+    if (!written) {
+      void audit.record('web', `web_${decision.kind}`, ok, {
+        decision: decision.id, offer: decision.offer, by: decision.by, user: decision.user, ...(offer ? { [offer.run ? 'runId' : offer.workflow ? 'workflowId' : 'planId']: offerSubject(offer) } : {}),
+        ...(decision.unchecked ? { unchecked: true } : {}), ...(ok ? {} : { refused: text })
+      }, error);
+    }
+    glanced = '';
+  }
+
+  /**
+   * Carries out a yes from the web, after checking, in this order: approvals are on here for this kind; this window
+   * made the offer; its seal fits what waits now; the yes is at most ten minutes old by the server's count; it was not
+   * carried out before. Then it calls what the button in VS Code calls, so every refusal of VS Code holds too.
+   */
+  async function carryOut(decision: Decision): Promise<void> {
+    if (inFlight.has(decision.id) || answers.some(item => item.id === decision.id)) return;
+    inFlight.add(decision.id);
+    const refuse = (message: string, offer?: ObserveOffer) => {
+      answerDecision(decision, false, message, offer);
+      void say('warning', `A yes on the operations web by ${decision.by} was not carried out: ${message}`);
+    };
+    try {
+      // A yes on the batch offer is the one way to approve several items with one decision, and it goes through the core.
+      if (decision.kind === 'all') return await carryOutAll(decision, refuse);
+      if (!allowedKinds().includes(decision.kind)) {
+        return refuse(flag('approvals') ? `This computer does not take a yes for “${decision.kind}” from the web.` : 'Approvals from the web are off on this computer.');
+      }
+      const mine = made.get(decision.offer)?.offer;
+      if (!mine || mine.kind === 'all' || mine.kind !== decision.kind) return refuse('This computer did not offer this.');
+      const now = (await offersNow([decision.kind])).find(offer => offer.id === decision.offer);
+      if (!now || now.seal !== decision.seal || mine.seal !== decision.seal) return refuse('What was approved changed on this computer after it was shown. Nothing was done.', mine);
+      if (!(decision.age <= decisionMs)) return refuse('The yes is older than ten minutes. Nothing was done.', mine);
+      const done = workspaceState.get<string[]>(decidedKey) ?? [];
+      if (done.includes(decision.id)) return refuse('This yes was carried out before.', mine);
+      if ((now.kind === 'merge' || now.kind === 'push') && (now.check?.state === 'unchecked' || now.check?.state === 'failed') && !decision.unchecked) {
+        return refuse('This run is not checked, and the yes did not say to go ahead anyway.', mine);
+      }
+      // Kept before it is carried out: a window that stops halfway never carries it out a second time.
+      await workspaceState.update(decidedKey, [...done, decision.id].slice(-200));
+      const what = whatOf(now);
+      try {
+        const result = await execute(now, decision);
+        answerDecision(decision, true, result, now);
+        void say('info', `Approved on the operations web by ${decision.by}: ${what}. ${result}`);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        answerDecision(decision, false, message, now, error);
+        void say('warning', `Approved on the operations web by ${decision.by}: ${what}. It was not done: ${message}`);
+      }
+    } finally {
+      inFlight.delete(decision.id);
+    }
+  }
+
+  /**
+   * A yes on the batch offer. Checks, in this order: a kind of approve-all is on for the web here; this window made that offer
+   * with this seal; the yes is at most ten minutes old; it was not carried out before; it names refs. Then the list the offer
+   * was made from is kept as a snapshot and `approveBatch` carries out the refs, each through the method its own button calls,
+   * after it applies every rule of the list again on what waits now. The core writes the `approve_all` entry and one entry per
+   * item, so the answer adds none. A ref that is not in the list refuses the whole decision, in the core, with nothing done.
+   */
+  async function carryOutAll(decision: Decision, refuse: (message: string) => void): Promise<void> {
+    if (!batchKindsNow().length) {
+      return refuse(flag('approvals') ? 'Approve all is off on this computer: xdevAi.squad.approveAllKinds and the kinds a person on the web may approve here have nothing in common.'
+        : 'Approvals from the web are off on this computer.');
+    }
+    const mine = made.get(decision.offer);
+    if (!mine?.list || mine.offer.kind !== 'all') return refuse('This computer did not offer this.');
+    if (mine.offer.seal !== decision.seal) return refuse('What was approved changed on this computer after it was shown. Nothing was done.');
+    if (!(decision.age <= decisionMs)) return refuse('The yes is older than ten minutes. Nothing was done.');
+    const done = workspaceState.get<string[]>(decidedKey) ?? [];
+    if (done.includes(decision.id)) return refuse('This yes was carried out before.');
+    const refs = decision.refs;
+    if (!refs?.length) return refuse('The yes names no items to approve. Nothing was done.');
+    // As a whole, before the core: a ref the offer did not show (one that went to `left`, or any other) is not carried out.
+    const shownRefs = new Set(mine.offer.shown.items.map(item => item.ref));
+    if (refs.some(ref => !shownRefs.has(ref))) return refuse('This computer did not offer this. Nothing was done.');
+    // Kept before it is carried out: a window that stops halfway never carries it out a second time.
+    await workspaceState.update(decidedKey, [...done, decision.id].slice(-200));
+    const items = mine.list.snapshot.items;
+    const by = webBy(decision.by), what = `${refs.length} item${refs.length === 1 ? '' : 's'} in one batch`;
+    try {
+      // The list is put in the store now, so that it is as young as the yes and not older than the offer's last picture.
+      const snapshot = squad.approveSnapshots.put(mine.list);
+      const result = await approveBatch({
+        squad, store: squad.approveSnapshots, read: () => squad.pendingSource(),
+        // Read at the apply: a kind taken from either side since the offer is refused item by item.
+        kinds: () => batchKindsNow(), audit: { record: (...entry) => audit.record(...entry) }, decision: decision.id
+      }, snapshot, refs, { from: 'web', by, via: 'approve-all' }, undefined, {
+        count: refs.length, kinds: [...new Set(refs.flatMap(ref => items.filter(item => item.ref === ref).map(item => item.kind)))]
+      });
+      const ok = result.refused === undefined && result.summary.approved + result.summary.started > 0;
+      // A batch refused for an audit log that cannot be written has no entry of its own: the answer writes the one a refusal writes.
+      answerDecision(decision, ok, result.text, undefined, undefined, !/^The audit log could not be written/.test(result.refused ?? ''));
+      // What a batch approved closes a confirmation that waits for the same yes.
+      // The core has written its entries and the answer is kept: a listener that fails adds nothing to them.
+      if (result.refused === undefined) {
+        try { squad.batchApplied(result.results); } catch { /* the entries of the core are the record */ }
+      }
+      const text = redactSecrets(result.text.replace(/\s+/g, ' ').trim()).slice(0, 200);
+      void (ok ? say('info', `Approved on the operations web by ${decision.by}: ${what}. ${text}`)
+        : say('warning', `A yes on the operations web by ${decision.by} was not carried out: ${text}`));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      answerDecision(decision, false, message, undefined, error);
+      void say('warning', `Approved on the operations web by ${decision.by}: ${what}. It was not done: ${message}`);
+    }
+  }
+
+  /**
+   * What the button in VS Code does after its dialog, without the dialog. What the dialog would ask is decided by
+   * the offer: the approver set here for a plan, the draft as it was shown for a stage, the proposed target and title
+   * for a push. A step that waits for an answer, or a plan that needs a repository chosen, is refused by Squad with its message.
+   */
+  function execute(offer: ObserveOffer, decision: Decision): Promise<string> {
+    // The gate and the stage name the person who said yes on the web, not the one git names on this computer.
+    return executeOffer(squad, offer, { from: 'web', by: webBy(decision.by) }, decision.by);
+  }
+
+  const notAgreed = () => (['activity', 'documents', 'library', 'approvals'] as const).filter(key => turnedOn(key) && !flag(key)).map(key => `xdevAi.observe.${key}`);
+
+  async function status(): Promise<Record<string, unknown>> {
+    const link = await connection();
+    const connected = !('reason' in link);
+    return {
+      connected, ...(connected ? {} : { reason: link.reason }),
+      enabled: flag('enabled'), ...(connected && sentBy ? { sentBy, note: sentElsewhere() } : {}), url: setting('url', '') || undefined,
+      // The workspace of the operations web this project is sent into; a project belongs to one workspace there.
+      workspace: connected ? agreed()?.workspace : undefined,
+      project: workspaceFolder() ? await project() : undefined,
+      sends: { liveLog: flag('activity'), stageDocuments: flag('documents'), library: flag('library') },
+      // A yes from the web to what this computer offers: on or off, and for which kinds. Only the person at this computer turns it on.
+      approvals: {
+        on: allowedKinds().length > 0, kinds: allowedKinds(),
+        ...(allowedKinds().length ? { asksEverySeconds: askEvery, offers: [...made.values()].filter(item => Date.now() - item.at <= decisionMs).length } : {}),
+        ...(flag('approvals') && !squad.delivery?.web && (agreed()?.approvalKinds ?? []).some(kind => deliveryKinds.includes(kind)) ? { note: 'Merge, push, and deploy are offered from a window with the Squad view.' } : {})
+      },
+      ...(notAgreed().length ? { notAgreed: notAgreed(), note: `These are turned on in the settings but were not agreed to on this computer, so they are not sent. The user ${page ? 'presses' : 'runs'} ${connectPlace} to agree.` } : {}),
+      intervalSeconds: interval() / 1000,
+      pace: `A change in a run or the workflow is sent within ${loopMs / 1000} second; the log of a working step every ${logMs / 1000} seconds; an unchanged picture every intervalSeconds.`,
+      lastSentAt: sender?.lastSentAt ? new Date(sender.lastSentAt).toISOString() : undefined, lastResult, lastError: sender?.lastError,
+      library: flag('library') ? { lastSyncAt: library ? new Date(library.time).toISOString() : undefined, summary: library?.summary || undefined, error: library?.error } : undefined,
+      // The knowledge repository: the commit this machine's list was read at, and whether the web keeps that list or a newer one.
+      knowledge: flag('library') && knowledgeSent ? {
+        ...(knowledgeSent.head ? { sentAt: new Date(knowledgeSent.at).toISOString(), head: knowledgeSent.head, documents: knowledgeSent.documents } : {}),
+        ...(knowledgeSent.error ? { error: knowledgeSent.error } : { state: knowledgeSent.kept ? 'The web shows this list.' : 'The web keeps the list of a newer commit; this clone is behind.' })
+      } : undefined
+    };
+  }
+
+  squad.observe = {
+    status,
+    async push() {
+      const { result, library: synced } = await round(true);
+      return { result, ...(synced ? { library: synced } : {}), ...(await status()) };
+    },
+    async syncLibrary() {
+      if (!flag('library')) throw new Error(`The library is not shared. The user picks “Team library” in ${connectPlace}, which turns on xdevAi.observe.library and records the agreement on this computer.`);
+      const link = await connection();
+      if ('reason' in link) throw new Error(link.reason);
+      if (await elsewhere()) throw new Error(sentElsewhere());
+      return syncLibrary(link).finally(tell);
+    },
+    line
+  };
+
+  /** One at a time: a second press of Connect does not ask everything twice. */
+  let connecting: Promise<void> | undefined;
+  const connect = (): Promise<void> => connecting ??= askToConnect().finally(() => { connecting = undefined; });
+
+  async function askToConnect(): Promise<void> {
+    if (!host.workspace.trusted()) throw new Error(`Trust this ${workspace} to send it to the operations web.`);
+    if (!workspaceFolder()) throw new Error('Open a folder first: the operations web is sent a project.');
+    const typed = await ui.input({
+      title: 'Connect Operations Web (1/2): address',
+      prompt: 'The address of your team’s operations web. You sign in there with your own account in the next step.',
+      value: setting('url', ''), placeHolder: 'https://ops.example.com', keepOpen: true,
+      validate: value => {
+        try {
+          observeAddress(value);
+          return undefined;
+        } catch (error) {
+          return error instanceof Error ? error.message : 'Enter the address.';
+        }
+      }
+    });
+    if (!typed) return;
+    const address = observeAddress(typed);
+    const kept = savedLink(await host.secrets.get(secretKey));
+    const reuse = kept?.base === address.base ? kept.token : undefined;
+    if (address.insecure) {
+      const anyway = 'Connect Without Encryption';
+      const choice = await ui.notify('warning', `${address.base} does not use HTTPS.`, {
+        modal: true, detail: 'The token and everything sent travel unencrypted, so anyone on the network path can read them. Use this only inside a network you trust.', buttons: [anyway]
+      });
+      if (choice !== anyway) return;
+    }
+    const ways = [
+      { way: 'browser' as const, label: 'Sign in with the browser', detail: 'Opens the operations web. You sign in there and allow this machine; no token is typed.' },
+      ...(reuse ? [{ way: 'keep' as const, label: 'Keep the saved token', detail: 'This machine was let in at this address before.' }] : []),
+      { way: 'token' as const, label: 'Paste a machine token', detail: 'A token that an admin of the operations web issued for this machine.' }
+    ];
+    const how = await ui.pick(ways, { title: 'Connect Operations Web (2/2): how this machine signs in', keepOpen: true });
+    if (!how) return;
+    let token = reuse;
+    if (how.way === 'browser') token = await browserToken(ui, address.base, machineLabel(parts.here), connectNow);
+    else if (how.way === 'token') {
+      token = (await ui.input({
+        title: 'Connect Operations Web: machine token',
+        prompt: `Paste the token the admin issued for this machine (it starts with xdo_). It stays in ${page ? 'the secret file of xDev AI on this computer' : 'VS Code secret storage'}.`,
+        password: true, keepOpen: true,
+        validate: value => observeTokenPattern.test(value.trim()) ? undefined : 'Paste the machine token. It starts with xdo_.'
+      }))?.trim();
+    }
+    if (!token) return;
+    const link: Link = { base: address.base, token };
+    const ping = await ui.progress({ title: 'Checking the operations web…' }, () => request(link, '/api/ingest'));
+    if (ping.status === 401) throw new Error('The operations web did not accept this token. Ask its admin for a new one.');
+    if (ping.status !== 200 || ping.data.service !== 'xdev-ops') throw new Error(`${address.base} did not answer as an xDev AI operations web (status ${ping.status}).`);
+
+    const extras = [
+      { key: 'activity' as const, label: 'Live log of working steps', detail: 'The files a worker reads and edits, its searches, and the commands it runs.' },
+      { key: 'documents' as const, label: 'Stage documents', detail: 'The approved result of each workflow stage, the SDLC report, and the evidence file.' },
+      { key: 'library' as const, label: 'Team library', detail: 'Skills, Squad memory, and shared artifacts go up, and teammates’ come down to this machine.' },
+      { key: 'approvals' as const, label: 'Approve on the web', detail: 'People who may approve on the web can say yes to what waits here: a plan, a step, a stage, and the kinds you add next.' }
+    ];
+    const picked = await ui.pickMany(extras.map(item => ({ ...item, picked: turnedOn(item.key) })), {
+      title: 'Besides runs, cost, and quotas: what else does this project send?', keepOpen: true
+    });
+    if (!picked) return;
+    const chosen = Object.fromEntries(extras.map(item => [item.key, picked.some(candidate => candidate.key === item.key)])) as Record<Extra, boolean>;
+    // What a yes from the web may do here: each kind is chosen at this computer. Merge, push, and deploy use your git sign-in.
+    let kinds: ApprovalKind[] = [];
+    if (chosen.approvals) {
+      const labels: Record<ApprovalKind, [string, string]> = {
+        plan: ['Approve a plan', 'Prepares its runs, as Approve in the Squad view does.'], step: ['Run the next step', 'Starts a worker on the next step of a run.'],
+        stage: ['Approve a workflow stage', 'Approves the draft of the current stage as it was shown.'], merge: ['Merge a run', 'Merges its branch locally, with your git.'],
+        push: ['Push a run', 'Pushes its branch with your git sign-in and opens a merge request.'], deploy: ['Ask for a deploy', 'Opens the deploy merge request of a pushed run.']
+      };
+      const wanted = setting<unknown>('approvalKinds', defaultApprovalKinds);
+      const kindsPicked = await ui.pickMany(approvalKinds.map(key => ({ key, label: labels[key][0], detail: labels[key][1], picked: Array.isArray(wanted) && wanted.includes(key) })), {
+        title: 'What may people say yes to on the web, on this computer?', keepOpen: true
+      });
+      if (!kindsPicked) return;
+      kinds = approvalKinds.filter(kind => kindsPicked.some(item => item.key === kind));
+      if (!kinds.length) chosen.approvals = false;
+    }
+    const send = 'Send This Project';
+    // A token sends into one workspace of the operations web: the one the user chose in the browser, or the one whose admin made the token.
+    const space = typeof ping.data.workspace === 'string' ? ping.data.workspace.replace(/[\r\n]/g, ' ').slice(0, 40) : undefined;
+    const who = [typeof ping.data.user === 'string' ? `as ${ping.data.user.slice(0, 60)}` : '', typeof ping.data.machine === 'string' ? `machine “${ping.data.machine.slice(0, 40)}”` : '',
+      space ? `into workspace “${space}”` : ''].filter(Boolean).join(', ');
+    const agreed = await ui.notify('warning', `Send this project to ${address.base}?`, {
+      modal: true, detail: `${who ? `The token signs this machine in ${who}.\n\n` : ''}${observeConsent({ ...chosen, approvalKinds: kinds })}`, buttons: [send]
+    });
+    if (agreed !== send || ended) return;
+
+    await host.secrets.store(secretKey, JSON.stringify(link));
+    await workspaceState.update(consentKey, { base: address.base, ...chosen, ...(chosen.approvals ? { approvalKinds: kinds } : {}), ...(space ? { workspace: space } : {}) } satisfies Consent);
+    const set = (key: string, value: unknown) => host.settings.update(`xdevAi.observe.${key}`, value, 'workspace');
+    await set('url', address.base);
+    for (const item of extras) await set(item.key, chosen[item.key]);
+    if (chosen.approvals) await set('approvalKinds', kinds);
+    await set('enabled', true);
+    void audit.record('user', 'observe_connect', true, { url: address.base, ...chosen, ...(chosen.approvals ? { approvalKinds: kinds } : {}) });
+    lastRound = Date.now();
+    const other = await elsewhere();
+    const { result } = other ? { result: 'waiting' } : await round(true).finally(tell);
+    tell();
+    const open = 'Open Operations Web';
+    const choice = await say('info', `This project is ${result === 'sent' ? 'now sent' : 'connected'} to ${address.base}.${other ? ` ${sentElsewhere()}` : ''}`, open);
+    if (choice === open) void ui.openExternal(address.base);
+  }
+
+  async function disconnect(): Promise<void> {
+    // The agreement goes first: without it nothing is sent, whatever becomes of the setting.
+    await workspaceState.update(consentKey, undefined);
+    parts.turn?.release();
+    sentBy = undefined;
+    // The settings of a project the person does not trust are not written; they do not count either.
+    if (host.workspace.trusted()) await host.settings.update('xdevAi.observe.enabled', false, host.workspace.folders().length ? 'workspace' : 'user');
+    void audit.record('user', 'observe_disconnect', true);
+    const forget = 'Forget the Token';
+    parts.changed?.();
+    const choice = await say('info', 'This project is no longer sent to the operations web. What was sent stays there.', forget);
+    if (choice === forget) {
+      await host.secrets.delete(secretKey);
+      sender = undefined;
+      void say('info', 'The machine token is removed from this computer. Other projects stop sending too.');
+    }
+  }
+
+  /** What the section **Team** shows: read from what is known here, the site is not asked. */
+  async function line(): Promise<ObserveLine> {
+    if (host.workspace.trusted() && !turnedOn('enabled')) return { state: 'off', text: 'Not connected: runs, the workflow, cost and quotas of this project stay on this computer.' };
+    const link = await connection();
+    if ('reason' in link) return { state: 'problem', text: `Nothing is sent. ${link.reason}` };
+    const space = agreed()?.workspace;
+    const names: Record<Extra, string> = { activity: 'live log', documents: 'stage documents', library: 'team library', approvals: 'approvals from the web' };
+    const extras = (Object.keys(names) as Extra[]).filter(key => flag(key)).map(key => names[key]);
+    return {
+      state: sentBy ? 'waiting' : lastResult === 'rejected' ? 'problem' : 'on',
+      text: `Connected to ${link.base}${space ? `, workspace “${space}”` : ''}.${sentBy ? ` ${sentElsewhere()}` : lastResult === 'rejected' ? ` The site no longer accepts this machine’s token, so nothing is sent. ${connectNow} again.` : ''}`,
+      ...(extras.length ? { extras } : {}),
+      ...(sender?.lastSentAt ? { sentAt: new Date(sender.lastSentAt).toISOString() } : {}),
+      ...(!sentBy && lastResult !== 'rejected' && sender?.lastError ? { error: sender.lastError } : {}),
+      ...(flag('library') && library ? { library: { at: new Date(library.time).toISOString(), ...(library.summary ? { summary: library.summary } : {}), ...(library.error ? { error: library.error } : {}) } } : {})
+    };
+  }
+
+  const timer = setInterval(() => void loop(), loopMs);
+  const askTimer = setInterval(() => void askLoop(), loopMs);
+  // An artifact saved here reaches teammates on the next look instead of the next minute.
+  const saved = squad.artifacts?.onDidSave(() => { lastLibrary = 0; lastRound = 0; });
+  return {
+    connect, disconnect, line,
+    async open() {
+      const { base } = observeAddress(setting('url', ''));
+      await ui.openExternal(base);
+    },
+    async sync() {
+      const { result, library: synced } = await round(true).finally(tell);
+      void say('info', `Operations web: ${result === 'sent' ? 'sent' : 'nothing new to send'}${synced ? ` · library: ${String(synced.summary)}` : ''}.`);
+    },
+    async syncLibrary() {
+      const synced = await squad.observe!.syncLibrary();
+      void say('info', `Library: ${String(synced.summary)}.`);
+    },
+    dispose() {
+      ended = true;
+      clearInterval(timer);
+      clearInterval(askTimer);
+      saved?.dispose();
+      parts.turn?.release();
+    }
+  };
+}

@@ -31,7 +31,7 @@ import { TeamSync, type TeammateApprovals } from './team-sync';
 import { findCard, kanbanBoard, kanbanMove, remainingSteps, type KanbanColumn } from './kanban';
 import { approveAllKinds, approveBatch, batchText, pendingApprovals, type BatchKind } from './squad-approve-all';
 import { buildIndex, CodegraphIndexes, CodegraphPauses, hasCodegraph, indexFolders, indexState, refreshIndex, workspaceRepositories } from './squad-codegraph';
-import { knowledgeLine } from './knowledge-read';
+import { knowledgeLine, knowledgeSummary } from './knowledge-read';
 import { sessionIdPattern } from './squad-codex';
 import { commandText, launch, readCommands, resumeArguments, terminalArguments, workerSummary } from './squad-worker';
 import { findingName, type PreflightFinding } from './squad-preflight';
@@ -154,6 +154,8 @@ export class SquadController implements MessageView, BoardView, HostView {
   /** @internal */
   readonly settings: SquadSettings;
   readonly audit?: AuditLog;
+  /** Where the person is: some lines name a command of VS Code or a button of the page. */
+  private readonly here: 'window' | 'page';
   readonly gitBash?: Pick<GitBashHolder, 'state'>;
   /** @internal */
   team?: TeamSync;
@@ -173,6 +175,7 @@ export class SquadController implements MessageView, BoardView, HostView {
     private readonly options: SquadControllerOptions = {}
   ) {
     this.audit = options.audit;
+    this.here = options.here === 'page' ? 'page' : 'window';
     this.gitBash = options.gitBash;
     this.settings = squadSettings(host);
     const dataFolder = host.paths.dataFolder();
@@ -602,6 +605,8 @@ export class SquadController implements MessageView, BoardView, HostView {
       trusted: this.host.workspace.trusted(),
       repositories,
       commands: await workspaceCommands(this.host, repositories),
+      // The operations web and the knowledge repository; the first is absent where nothing sends.
+      team: { observe: await this.teamChat.observe?.line?.(), knowledge: knowledgeSummary(this.host, this.here) },
       folders: this.settings.folderCommands(),
       settings: {
         baseBranch: this.settings.squadSetting<string>('baseBranch', '').trim(),
@@ -1671,7 +1676,7 @@ export class SquadController implements MessageView, BoardView, HostView {
         ...this.surface.extraState(),
         project: await this.projectInfo(),
         // A knowledge repository that is behind its remote, or not used any more: the line of the Chat tab. Absent when all is well.
-        knowledge: knowledgeLine(this.host),
+        knowledge: knowledgeLine(this.host, this.here),
         accounts,
         running: [...this.running.keys()],
         errors: Object.fromEntries(this.errors)

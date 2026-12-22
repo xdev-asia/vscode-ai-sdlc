@@ -634,6 +634,8 @@ function mountSquadWorkspace(vscode) {
     if (!project.commands?.length) byId('project-commands').append(element('li', project.trusted ? 'No command of this project needs your agreement.' : 'Trust this project first: none of its commands runs until then.', 'subtle'));
     for (const id of ['project-review', 'project-withdraw']) byId(id).disabled = Boolean(pending) || !project.trusted;
 
+    renderTeam(project);
+
     const list = byId('project-mcp');
     if (!project.trusted) list.replaceChildren(element('li', 'Trust this workspace to give workers MCP servers.', 'subtle'));
     else if (!project.mcp.length) {
@@ -687,6 +689,28 @@ function mountSquadWorkspace(vscode) {
     byId('project-clean').disabled = Boolean(pending) || project.storageBusy;
     byId('project-edit').disabled = Boolean(pending);
     renderSetup(project.setup, memory.unmoved ?? 0);
+  }
+
+  /** The operations web and the knowledge repository. The texts come from the host; a date is written as this computer writes it. */
+  function renderTeam({ team, trusted }) {
+    const web = team?.observe, off = !web || web.state === 'off', busy = Boolean(pending) || !trusted;
+    const time = value => new Date(value).toLocaleString();
+    byId('team-web').textContent = !trusted ? 'Trust this project first: nothing of it is sent until then.' : web ? [web.text, web.extras ? `Sent too: ${web.extras.join(', ')}.` : '',
+      web.sentAt ? `Last sent ${time(web.sentAt)}.` : '', web.error ?? ''].filter(Boolean).join(' ') : 'The operations web is not available here.';
+    byId('team-web').classList.toggle('problem', trusted && (web?.state === 'problem' || Boolean(web?.error)));
+    const library = trusted && web?.library;
+    byId('team-library').textContent = library ? `Library, ${time(library.at)}: ${library.error ?? library.summary ?? ''}` : '';
+    byId('team-library').classList.toggle('problem', Boolean(library?.error));
+    byId('team-connect').disabled = busy || !web;
+    byId('team-connect').textContent = off ? 'Connect' : 'Connect again';
+    for (const id of ['team-sync', 'team-open', 'team-disconnect']) byId(id).hidden = off;
+    byId('team-sync').disabled = busy || web?.state !== 'on';
+    for (const id of ['team-open', 'team-disconnect']) byId(id).disabled = busy;
+    byId('team-knowledge').textContent = trusted ? team?.knowledge?.text ?? '' : '';
+    byId('team-knowledge').classList.toggle('problem', trusted && Boolean(team?.knowledge?.problem));
+    byId('team-choose').disabled = busy;
+    byId('team-update').hidden = !team?.knowledge?.chosen;
+    byId('team-update').disabled = busy;
   }
 
   function render(data) {
@@ -801,7 +825,8 @@ function mountSquadWorkspace(vscode) {
   });
   byId('setup-preset').addEventListener('click', () => send('applyPreset', {}, 'project', 'project'));
   for (const [id, action] of [['project-edit', 'editSettings'], ['project-check', 'checkStorage'], ['project-clean', 'cleanStorage'],
-    ['project-review', 'reviewCommands'], ['project-withdraw', 'withdrawCommands']]) {
+    ['project-review', 'reviewCommands'], ['project-withdraw', 'withdrawCommands'], ['team-connect', 'connectWeb'], ['team-sync', 'syncWeb'],
+    ['team-open', 'openWeb'], ['team-disconnect', 'disconnectWeb'], ['team-choose', 'chooseKnowledge'], ['team-update', 'updateKnowledge']]) {
     byId(id).addEventListener('click', () => send(action, {}, 'project', 'project'));
   }
   for (const [id, action] of [['project-add-mcp', 'addMcp'], ['project-mcp-file', 'openMcpFile']]) {

@@ -79,10 +79,10 @@ The core already reaches the host through interfaces in several places: `WorkerH
 | `chat-model-provider.ts` | 41 | `lm.registerLanguageModelChatProvider` | Not ported | |
 | `command-agreement-command.ts` | 544 | settings `inspect` per level, `workspaceState`, `SecretStorage` (hash key), trust, dialogs | Logic over ports; a page lists the commands to agree to. **Built 2026-12-23** ([plan](2026-12-23-page-command-agreement-plan.md)): `command-agreement-ask.ts`, and the Project tab | 3 |
 | `extension.ts` | 292 | activation, API Profiles tree, 7 input boxes, 3 quick picks, messages, `showTextDocument` (audit log), output channel, `secrets.onDidChange`, commands | Stays the VS Code entry; the daemon has its own entry (`src/daemon/main.ts`) | |
-| `knowledge-command.ts` | 371 | settings write (workspace), `workspaceState`, quick pick, progress, trust | Logic over ports | 3 |
+| `knowledge-command.ts` | 371 | settings write (workspace), `workspaceState`, quick pick, progress, trust | Logic over ports. **Built 2026-12-23** in `knowledge-manage.ts` ([plan](2026-12-23-team-store-plan.md)) | 3 |
 | `mcp.ts` | 511 | settings read and write, `SecretStorage` (token), status bar, quick picks, clipboard, folder events, trust | Logic over ports; confirmations on the page (part 3.9); **built**: the core takes a `Host`, its VS Code menu and status bar are in `mcp-vscode.ts` (217) | 2 |
 | `notion-command.ts` | 269 | `SecretStorage` (token), input boxes, open dialog, active editor | Logic over ports; "the open file" becomes a file chosen on the page | 3 |
-| `observe-command.ts` | 897 | `workspaceState` (consent, decided ids), `SecretStorage` (link), `openExternal` (sign-in), `hostname()` as the machine label (`:153`), dialogs, settings write | Logic over ports; part 4 | 3 |
+| `observe-command.ts` | 897 | `workspaceState` (consent, decided ids), `SecretStorage` (link), `openExternal` (sign-in), `hostname()` as the machine label (`:153`), dialogs, settings write | Logic over ports; part 4. **Built 2026-12-23** in `observe-link.ts` ([plan](2026-12-23-team-store-plan.md)) | 3 |
 | `overview-command.ts` | 135 | webview panel, terminal events, settings (`:36`, `:46`), `executeCommand` (`:86`, `:91`) | Overview page with `media/overview.js` | 3 |
 | `panel.ts` | 209 | webview panel (chat with an API profile) | Chat page with `media/chat.js` | 3 |
 | `remote-review-command.ts` | 324 | terminals and their exit reason, dialogs, `openExternal` | Over `HostTerminals` and `HostUi` | 3 |
