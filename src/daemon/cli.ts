@@ -1,13 +1,13 @@
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { keyFile, redact } from './auth';
 import { DaemonStartFailed, ensureDaemon, findDaemon, provenRequest, readInfo } from './daemon-start';
-import { chooseDataFolder, defaultPort, type PathEnvironment } from './paths';
+import { chooseDataFolder, currentEnvironment, defaultPort, makeDataFolder, type PathEnvironment } from './paths';
 import { writePrivateFile } from './private-file';
 import { findPtyHost, processAlive, PtyHostClient } from './pty-client';
-import { DaemonSettings, importSettings, userSettingsFile } from './settings';
+import { DaemonSettings, importSettings, terminalPortKey, userSettingsFile } from './settings';
 
 /**
  * `xdev-ai`: start, stop, open, status (spec parts 3.10, 3.11). Every command proves the daemon with daemon.key
@@ -35,8 +35,10 @@ Commands:
   start [--port <port>] [--no-open]  Start the daemon when none runs, then open the page
   stop [--terminals]                 Stop the daemon (terminals keep running); with
                                      --terminals also the pty host and every terminal
-  open                               Open the page with a one-time code
-  status                             Show whether the daemon runs, and where
+  open [--print]                     Open the page with a one-time code; with --print, print the
+                                     address with the code instead, for a server you reach by ssh
+  status                             Show whether the daemon runs, and where, and the ssh command
+                                     that reaches it from another computer
   import-settings <file>             Copy the xdevAi.* keys of a VS Code user settings.json into
                                      the daemon's settings; asks y/N for each key that names a
                                      program (*Executable, *Cli) or that MCP, observe, or
@@ -106,7 +108,7 @@ async function stopPtyHost(data: string, daemonPort: number | undefined, io: Cli
 const commandOptions: Record<string, Record<string, boolean>> = {
   start: { '--data': true, '--port': true, '--no-open': false },
   stop: { '--data': true, '--terminals': false },
-  open: { '--data': true },
+  open: { '--data': true, '--print': false },
   status: { '--data': true },
   'import-settings': { '--data': true }
 };
@@ -127,6 +129,31 @@ function badArgument(command: string, args: string[]): string | undefined {
     }
   }
   return undefined;
+}
+
+/** Linux without a display: a server, where no browser can open. */
+export function hasNoDisplay(e: PathEnvironment): boolean {
+  return e.platform === 'linux' && !e.env.DISPLAY && !e.env.WAYLAND_DISPLAY;
+}
+
+/** What `status` says about the terminals and the way in from another computer; nothing for a daemon too old to tell. */
+export function statusLines(status: Record<string, unknown>): string[] {
+  const { port, ptyPort, terminalPort, terminalsProblem } = status;
+  if (ptyPort === undefined) return [];
+  if (typeof ptyPort !== 'number') return [typeof terminalsProblem === 'string' ? `Terminals: not available: ${terminalsProblem}` : 'Terminals: starting.'];
+  const restart = 'xdev-ai stop --terminals (it ends every terminal) and xdev-ai start';
+  return [
+    `Terminals: port ${ptyPort}.`,
+    `From another computer: ssh -N -L ${String(port)}:127.0.0.1:${String(port)} -L ${ptyPort}:127.0.0.1:${ptyPort} <user>@<server>`,
+    ...(!terminalPort ? [`The terminals' port changes when the terminal host starts again. To keep one, set ${terminalPortKey} on the Settings page, then run ${restart}.`]
+      : terminalPort !== ptyPort ? [`${terminalPortKey} is ${String(terminalPort)}. It is used after ${restart}.`] : [])
+  ];
+}
+
+/** A warning when the group or others have any right on the data folder; Windows keeps access lists, not a mode. */
+function folderWarning(data: string): string[] {
+  if (process.platform === 'win32' || !(statSync(data).mode & 0o077)) return [];
+  return [`Other users of this computer may read the data folder. To close it: chmod 700 '${data.replace(/'/g, `'\\''`)}'`];
 }
 
 function packageVersion(): string {
@@ -156,9 +183,21 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   const data = choice.folder;
 
   async function open(port: number, key: Buffer): Promise<void> {
+    const print = argv.includes('--print');
+    // No code is made that nobody asked for: this text can end in a log.
+    if (!print && hasNoDisplay(io.environment ?? currentEnvironment())) {
+      io.out(`xDev AI runs at http://127.0.0.1:${port}/. There is no display here, so no browser was started.\nRun xdev-ai open --print for an address to open, and xdev-ai status for the ssh command that reaches it from another computer.\n`);
+      return;
+    }
     const { code } = await provenRequest(port, key, 'code', timeoutMs);
     if (typeof code !== 'string') throw new Error('The daemon gave no code.');
-    await io.openUrl(`http://127.0.0.1:${port}/#code=${code}`, data);
+    const url = `http://127.0.0.1:${port}/#code=${code}`;
+    if (print) {
+      io.out(`${url}\n`);
+      io.err('The address is good once, for 60 seconds.\n');
+      return;
+    }
+    await io.openUrl(url, data);
     io.out(`Opened xDev AI at http://127.0.0.1:${port}/\n`);
   }
 
@@ -166,6 +205,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     if (command === 'import-settings') {
       const file = argv[1];
       if (!file || file.startsWith('--')) { io.err(`import-settings needs the VS Code settings.json to copy from.\n${usage}`); return 2; }
+      makeDataFolder(data);
       const { copied, declined, invalid, refused } = await importSettings(file, new DaemonSettings({ dataFolder: data }), async (key, value) => {
         if (!io.confirm) return false;
         return io.confirm(`${key} = ${JSON.stringify(value)}\nThis setting names a program to run or decides what MCP clients may do. Copy it? [y/N] `);
@@ -191,6 +231,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       if (!found) { io.out(`The xDev AI daemon is not running. Data folder: ${data}\n`); return 3; }
       const s = found.status;
       io.out(`The xDev AI daemon runs at http://127.0.0.1:${String(s.port)}/ (process ${String(s.pid)}, version ${String(s.version)}, ${String(s.sessions)} session(s)). Data folder: ${data}\n`);
+      for (const line of [...statusLines(s), ...folderWarning(data)]) io.out(`${line}\n`);
       return 0;
     }
     if (command === 'open') {

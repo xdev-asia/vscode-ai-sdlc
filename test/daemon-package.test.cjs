@@ -159,7 +159,7 @@ describe('the @xdev-asia/ai-web package', () => {
       const configuration = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).contributes.configuration;
       const expected = (Array.isArray(configuration) ? configuration : [configuration]).flatMap(section => Object.keys(section.properties));
       assert.ok(expected.length > 50);
-      assert.deepEqual(settings.json.settings.map(setting => setting.key).sort(), [...expected].sort(), 'the setting schemas come from the package.json of the package');
+      assert.deepEqual(settings.json.settings.map(setting => setting.key).sort(), [...expected, 'xdevAi.web.terminalPort'].sort(), 'the setting schemas come from the package.json of the package, and the daemon adds its own');
       const status = await run(process.execPath, [cli, 'status', '--data', data], { cwd: folder, timeout: 60_000 });
       assert.match(status.stdout, /runs at http:\/\/127\.0\.0\.1:\d+\//);
     });

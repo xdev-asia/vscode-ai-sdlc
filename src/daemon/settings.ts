@@ -64,6 +64,20 @@ export function readScopes(packageJson = join(__dirname, '..', '..', 'package.js
   return scopes;
 }
 
+/** The setting that fixes the port of the terminal streams (docs/specs/2026-12-22-standalone-server-design.md, part 2). */
+export const terminalPortKey = 'xdevAi.web.terminalPort';
+
+/** Settings of the daemon alone. They are not in package.json, so VS Code does not list settings that mean nothing there. */
+const daemonSettings: [string, SettingInfo][] = [
+  [terminalPortKey, {
+    scope: 'machine', default: 0,
+    schema: {
+      type: 'integer', minimum: 0, maximum: 65_535,
+      description: 'The port of the terminal streams on 127.0.0.1. 0 takes a free one at each start of the terminal host. Set it to reach this daemon through an SSH tunnel. Used after `xdev-ai stop --terminals` and `xdev-ai start`.'
+    }
+  }]
+];
+
 const keyPattern = /^xdevAi\.[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/;
 
 export function validSettingKey(key: unknown): key is string {
@@ -108,7 +122,7 @@ export class DaemonSettings {
 
   constructor(options: DaemonSettingsOptions) {
     this.file = join(options.dataFolder, userSettingsFile);
-    this.scopes = readScopes(options.packageJson);
+    this.scopes = new Map([...readScopes(options.packageJson), ...daemonSettings]);
   }
 
   /** The workspace value if the setting may have one, else the user value, else the default; `undefined` when none is set. */
@@ -126,6 +140,12 @@ export class DaemonSettings {
   memoryFolder(project?: string): unknown {
     const { workspace } = this.inspect(memoryFolderKey, project);
     return workspace === undefined ? '' : workspace;
+  }
+
+  /** `xdevAi.web.terminalPort`; 0 (a free port) for a value in a settings file edited by hand that is no port. */
+  terminalPort(): number {
+    const value = this.get(terminalPortKey);
+    return typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= 65_535 ? value : 0;
   }
 
   /** Each level's own value. `project` is a folder, or a `.code-workspace` file. */
