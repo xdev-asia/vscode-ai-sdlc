@@ -31,8 +31,8 @@ export interface LaunchInput {
   cli: string;
   /** Running on a remote host or the web: Codex signs in with a device code. */
   remote: boolean;
-  /** The quota capture decision of `reserveCapture` (a slot was reserved), with the hook and the settings file it uses. */
-  capture?: { slot: string; hook: string; settingsFile: string };
+  /** The quota capture decision of `reserveCapture` (a slot was reserved), with the hook, the program that can run it as Node, and the settings file it uses. */
+  capture?: { slot: string; hook: string; node: string; settingsFile: string };
   extra?: ExtraLaunch;
   /** The file the caller wrote for `extra.settings`; used for `--settings` in place of the quota settings file. */
   launchSettings?: string;
@@ -72,7 +72,7 @@ export function terminalLaunch(input: LaunchInput): TerminalLaunchOptions {
   Object.assign(env, input.mcpEnv);
   if (input.capture) {
     Object.assign(env, captureEnvironment({
-      slot: input.capture.slot, hook: input.capture.hook, settingsFile: input.capture.settingsFile, signIn, platform
+      ...input.capture, signIn, platform
     }));
   }
   const settingsFile = input.launchSettings ?? input.capture?.settingsFile;

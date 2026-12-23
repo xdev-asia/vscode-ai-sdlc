@@ -157,7 +157,7 @@ export class DaemonAccounts {
     // The slot goes back at once when the rest throws; otherwise the terminal adopts it when it opens, and gives it back when it closes.
     const opened = await holdSlot(slot, held => { void terminals.releaseSlot(held).catch(() => undefined); }, () => false, async () => {
       const capture = slot ? {
-        slot, hook: join(this.options.mediaFolder, 'claude-quota.cjs'),
+        slot, hook: join(this.options.mediaFolder, 'claude-quota.cjs'), node: process.execPath,
         // quotaSettingsFile names a path under media/.
         settingsFile: join(this.options.mediaFolder, ...quotaSettingsFile(process.platform, workerBash(process.env)).split('/').slice(1))
       } : undefined;

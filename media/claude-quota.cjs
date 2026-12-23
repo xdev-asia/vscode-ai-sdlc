@@ -9,6 +9,7 @@ if (!directory || !isAbsolute(directory)) process.exit(0);
 // status line run when a new one starts, and a run cancelled before it wrote anything would leave the stamp stale and start node again at
 // every following run. With the stamp first, a cancelled run still keeps the next 30 s quiet. The cost: for those 30 s the status line
 // command prints the text of the run before (or starts the hook when there is none), and this run replaces it with the json and the text.
+// A run that finds no quota gives the stamp back.
 // See docs/specs/2026-12-12-ai-terminal-hang-design.md.
 const temporaries = [];
 const write = (name, content) => {
@@ -55,7 +56,11 @@ process.stdin.on('end', () => {
       windows[id] = { used_percentage: used };
       if (typeof reset === 'number' && reset > 0 && reset < 253402300800) windows[id].resets_at = reset;
     }
-    if (!Object.keys(windows).length) return;
+    if (!Object.keys(windows).length) {
+      // A session has no quota before its first reply. With the stamp left, that reply would fall into the quiet 30 s and not be read.
+      unlinkSync(join(directory, '.xdev-quota.stamp'));
+      return;
+    }
     const observedAt = Date.now();
     const text = Object.entries(windows).map(([id, window]) => {
       const label = { five_hour: '5h', seven_day: '7d', spend_limit: 'Spend' }[id];

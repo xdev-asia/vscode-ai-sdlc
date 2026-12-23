@@ -225,11 +225,11 @@ test('holdSlot releases the slot at once when the request was cancelled after th
   assert.equal(slots.size(account), 0);
 });
 
-test('captureEnvironment: the hook and the slot, and the sign-in settings variable only off Windows', () => {
-  const base = { slot: 's1', hook: '/ext/media/claude-quota.cjs', settingsFile: '/ext/media/q.json' };
-  assert.deepEqual(captureEnvironment({ ...base, signIn: false, platform: 'win32' }), { XDEV_AI_QUOTA_HOOK: base.hook, [quotaSlotVariable]: 's1' });
+test('captureEnvironment: the hook, its Node and the slot, and the sign-in settings variable only off Windows', () => {
+  const base = { slot: 's1', hook: '/ext/media/claude-quota.cjs', node: '/usr/share/code/code', settingsFile: '/ext/media/q.json' };
+  assert.deepEqual(captureEnvironment({ ...base, signIn: false, platform: 'win32' }), { XDEV_AI_QUOTA_HOOK: base.hook, XDEV_AI_QUOTA_NODE: base.node, [quotaSlotVariable]: 's1' });
   assert.deepEqual(captureEnvironment({ ...base, signIn: true, platform: 'linux' }),
-    { XDEV_AI_QUOTA_HOOK: base.hook, [quotaSlotVariable]: 's1', XDEV_AI_CLAUDE_QUOTA_SETTINGS: base.settingsFile });
+    { XDEV_AI_QUOTA_HOOK: base.hook, XDEV_AI_QUOTA_NODE: base.node, [quotaSlotVariable]: 's1', XDEV_AI_CLAUDE_QUOTA_SETTINGS: base.settingsFile });
   assert.equal('XDEV_AI_CLAUDE_QUOTA_SETTINGS' in captureEnvironment({ ...base, signIn: true, platform: 'win32' }), false);
   assert.equal('XDEV_AI_CLAUDE_QUOTA_SETTINGS' in captureEnvironment({ ...base, signIn: false, platform: 'linux' }), false);
 });

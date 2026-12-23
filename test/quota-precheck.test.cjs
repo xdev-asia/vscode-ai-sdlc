@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
-const { delimiter, join } = require('node:path');
+const { delimiter, dirname, join } = require('node:path');
 const { test } = require('node:test');
 
 const media = join(__dirname, '..', 'media');
@@ -19,6 +19,9 @@ function findBash() {
 const bash = findBash();
 // `printf -v n '%(%s)T'` needs bash 4.2; an older bash fails that step and the command starts the hook, which is safe but never skips.
 const bashSkips = bash && spawnSync(bash, ['-c', 'printf -v n "%(%s)T" -1 && echo ok'], { encoding: 'utf8' }).stdout.trim() === 'ok';
+
+// Claude Code runs the status line with Git Bash on Windows and with /bin/sh elsewhere, which is dash on Debian and Ubuntu.
+const shells = windows ? [bash].filter(Boolean) : [...new Set(['/bin/sh', bash].filter(Boolean))];
 
 /** A folder for CLAUDE_CONFIG_DIR and a `node` that records its start and prints HOOK, first on the PATH. */
 function sandbox(t) {
@@ -140,6 +143,56 @@ for (const [shell, run] of [
   });
 }
 
+/** Runs the status line command with the real hook and `quota` percent of the 5h window used, or nothing when it is undefined, as before the first reply of a session. */
+function statusLine(shell, config, quota, env) {
+  const input = quota === undefined ? { session_id: 's' } : { rate_limits: { five_hour: { used_percentage: quota, resets_at: Math.floor(Date.now() / 1000) + 900 } } };
+  return spawnSync(shell, ['-c', gitBashCommand], {
+    input: JSON.stringify(input), encoding: 'utf8', timeout: 20_000,
+    env: { ...process.env, CLAUDE_CONFIG_DIR: config, XDEV_AI_QUOTA_HOOK: join(media, 'claude-quota.cjs'), ...env }
+  });
+}
+
+for (const shell of shells) {
+  test(`${shell}: with no node on the PATH, the quota is read with the Node of the program that opened the terminal`, t => {
+    const box = sandbox(t);
+    const empty = join(box.dir, 'empty');
+    mkdirSync(empty);
+    const result = statusLine(shell, box.config, 62, { PATH: empty, XDEV_AI_QUOTA_NODE: process.execPath });
+    assert.equal(result.stdout, '5h 62%', result.stderr);
+    assert.equal(JSON.parse(readFileSync(join(box.config, '.xdev-quota.json'), 'utf8')).rate_limits.five_hour.used_percentage, 62);
+  });
+
+  test(`${shell}: that program is started as Node, and only when there is no node on the PATH`, t => {
+    const box = sandbox(t);
+    const empty = join(box.dir, 'empty');
+    mkdirSync(empty);
+    // VS Code's extension host on macOS runs in a program with such a name.
+    const editor = join(box.dir, 'Code Helper (Plugin)');
+    writeFileSync(editor, '#!/bin/sh\nprintf "EDITOR %s %s %s" "$ELECTRON_RUN_AS_NODE" "$1" "$2"\n', { mode: 0o755 });
+    const without = statusLine(shell, box.config, 62, { PATH: empty, XDEV_AI_QUOTA_NODE: editor });
+    assert.equal(without.stdout, 'EDITOR 1 -e require(process.env.XDEV_AI_QUOTA_HOOK)', without.stderr);
+    const withNode = statusLine(shell, box.config, 62, { PATH: box.env.PATH, XDEV_AI_QUOTA_NODE: editor });
+    assert.equal(withNode.stdout, 'HOOK', withNode.stderr);
+    assert.equal(box.started(), 1);
+  });
+
+  test(`${shell}: the first reply of a session is read, although the run at its start had no quota yet`, t => {
+    const { config } = sandbox(t);
+    const env = { PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH}` };
+    // The reading of an earlier session, whose window has reset since.
+    writeFileSync(join(config, '.xdev-quota.json'), JSON.stringify({ observedAt: Date.now() - 20_000_000, rate_limits: { five_hour: { used_percentage: 90, resets_at: 1 } } }));
+    writeFileSync(join(config, '.xdev-quota.txt'), '5h 90%\n');
+    writeFileSync(join(config, '.xdev-quota.stamp'), `${Math.floor(Date.now() / 1000) - 20_000}\n`);
+    assert.equal(statusLine(shell, config, undefined, env).stdout, '');
+    assert.equal(statusLine(shell, config, 62, env).stdout, '5h 62%');
+    assert.equal(readFileSync(join(config, '.xdev-quota.txt'), 'utf8'), '5h 62%\n');
+    // A run that had quota still keeps the next 30 s quiet, where the shell can tell (the clock is the stamp's, whatever the speed of the machine).
+    const skips = spawnSync(shell, ['-c', 'printf -v n "%(%s)T" -1 && [[ 1 =~ 1 ]] && echo ok'], { encoding: 'utf8' }).stdout.trim() === 'ok';
+    const now = readFileSync(join(config, '.xdev-quota.stamp'), 'utf8').trim();
+    assert.equal(statusLine(shell, config, 63, { ...env, XDEV_AI_QUOTA_NOW: now }).stdout, skips ? '5h 62%' : '5h 63%');
+  });
+}
+
 test('both settings files parse, and the Git Bash command as parsed is the one the tests above run', () => {
   const gitBash = JSON.parse(readFileSync(join(media, 'claude-quota-settings.json'), 'utf8'));
   const power = JSON.parse(readFileSync(join(media, 'claude-quota-settings-powershell.json'), 'utf8'));
@@ -187,15 +240,19 @@ test('the hook renames the stamp first, then .xdev-quota.json, then the text fil
   assert.deepEqual(require('node:fs').readdirSync(config).sort(), ['.xdev-quota.json', '.xdev-quota.stamp', '.xdev-quota.txt'], 'no temporary file is left');
 });
 
-test('the hook claims the stamp, and writes no reading, when no window has a usable reading', t => {
+test('a run that finds no quota writes no reading, keeps the one of before, and gives the stamp back', t => {
   const dir = mkdtempSync(join(tmpdir(), 'xdev-hook-'));
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
-  const result = spawnSync(process.execPath, [join(media, 'claude-quota.cjs')], {
-    env: { ...process.env, CLAUDE_CONFIG_DIR: dir }, input: JSON.stringify({ rate_limits: { five_hour: { used_percentage: 'private' } } }), encoding: 'utf8', timeout: 10_000
-  });
-  assert.equal(result.status, 0);
-  assert.equal(result.stdout, '');
-  assert.deepEqual(require('node:fs').readdirSync(dir), ['.xdev-quota.stamp'], 'only the stamp: the old text, if any, is kept');
+  for (const input of [{ session_id: 's' }, { rate_limits: { five_hour: { used_percentage: 'private' } } }]) {
+    writeFileSync(join(dir, '.xdev-quota.txt'), '5h 3%\n');
+    const result = spawnSync(process.execPath, [join(media, 'claude-quota.cjs')], {
+      env: { ...process.env, CLAUDE_CONFIG_DIR: dir }, input: JSON.stringify(input), encoding: 'utf8', timeout: 10_000
+    });
+    assert.equal(result.status, 0);
+    assert.equal(result.stdout, '');
+    assert.deepEqual(require('node:fs').readdirSync(dir), ['.xdev-quota.txt'], 'no stamp, so the next run starts the hook; no temporary file is left');
+    assert.equal(readFileSync(join(dir, '.xdev-quota.txt'), 'utf8'), '5h 3%\n');
+  }
 });
 
 // On Windows a rename onto a file that another process has open (the status line command reads the stamp and the text) fails with EPERM.

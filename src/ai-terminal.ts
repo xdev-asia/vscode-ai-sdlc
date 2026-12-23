@@ -380,7 +380,8 @@ ${record.cwd ?? ''}`;
     // The slot goes back at once when the request was cancelled meanwhile or the rest throws; otherwise the terminal adopts it when it opens.
     return holdSlot(capture.slot, slot => quotaSlots.release(slot), () => Boolean(token?.isCancellationRequested), async () => {
       const quota = capture.capture && capture.slot ? {
-        slot: capture.slot, hook: host.paths.mediaFile('claude-quota.cjs'),
+        // This process runs as Node: VS Code's own program with ELECTRON_RUN_AS_NODE, which the status line command sets, or a Node of its own.
+        slot: capture.slot, hook: host.paths.mediaFile('claude-quota.cjs'), node: process.execPath,
         // quotaSettingsFile names a path under media/.
         settingsFile: host.paths.mediaFile(...quotaSettingsFile(process.platform, workerBash(process.env)).split('/').slice(1))
       } : undefined;

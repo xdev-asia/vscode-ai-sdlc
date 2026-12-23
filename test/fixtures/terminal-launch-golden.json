@@ -24,6 +24,7 @@
       "CLAUDE_CODE_USE_VERTEX": null,
       "CLAUDE_CODE_USE_FOUNDRY": null,
       "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_NODE": "<NODE>",
       "XDEV_AI_QUOTA_SLOT": "<UUID>",
       "XDEV_AI_TERMINAL_ID": "<UUID>"
     },
@@ -82,6 +83,7 @@
       "CLAUDE_CODE_USE_VERTEX": null,
       "CLAUDE_CODE_USE_FOUNDRY": null,
       "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_NODE": "<NODE>",
       "XDEV_AI_QUOTA_SLOT": "<UUID>",
       "XDEV_AI_TERMINAL_ID": "<UUID>"
     },
@@ -113,6 +115,7 @@
       "CLAUDE_CODE_USE_VERTEX": null,
       "CLAUDE_CODE_USE_FOUNDRY": null,
       "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_NODE": "<NODE>",
       "XDEV_AI_QUOTA_SLOT": "<UUID>",
       "XDEV_AI_TERMINAL_ID": "<UUID>"
     },
@@ -199,6 +202,7 @@
       "CLAUDE_CODE_USE_VERTEX": null,
       "CLAUDE_CODE_USE_FOUNDRY": null,
       "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_NODE": "<NODE>",
       "XDEV_AI_QUOTA_SLOT": "<UUID>",
       "XDEV_AI_TERMINAL_ID": "<UUID>"
     },
@@ -228,6 +232,7 @@
       "CLAUDE_CODE_USE_VERTEX": null,
       "CLAUDE_CODE_USE_FOUNDRY": null,
       "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_NODE": "<NODE>",
       "XDEV_AI_QUOTA_SLOT": "<UUID>",
       "XDEV_AI_CLAUDE_QUOTA_SETTINGS": "<ROOT>/media/claude-quota-settings.json",
       "XDEV_AI_CLI_PATH": "<TMP>/bin/claude"
@@ -258,6 +263,7 @@
       "CLAUDE_CODE_USE_VERTEX": null,
       "CLAUDE_CODE_USE_FOUNDRY": null,
       "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_NODE": "<NODE>",
       "XDEV_AI_QUOTA_SLOT": "<UUID>",
       "XDEV_AI_CLAUDE_QUOTA_SETTINGS": "<ROOT>/media/claude-quota-settings.json",
       "XDEV_AI_CLI_PATH": "<TMP>/bin/claude"
@@ -315,6 +321,7 @@
       "CLAUDE_CODE_USE_VERTEX": null,
       "CLAUDE_CODE_USE_FOUNDRY": null,
       "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_NODE": "<NODE>",
       "XDEV_AI_QUOTA_SLOT": "<UUID>",
       "XDEV_AI_CLAUDE_QUOTA_SETTINGS": "<ROOT>/media/claude-quota-settings.json",
       "XDEV_AI_CLI_PATH": "<TMP>/bin/claude"
@@ -345,6 +352,7 @@
       "CLAUDE_CODE_USE_VERTEX": null,
       "CLAUDE_CODE_USE_FOUNDRY": null,
       "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_NODE": "<NODE>",
       "XDEV_AI_QUOTA_SLOT": "<UUID>"
     },
     "isTransient": true,
@@ -374,6 +382,7 @@
       "CLAUDE_CODE_USE_VERTEX": null,
       "CLAUDE_CODE_USE_FOUNDRY": null,
       "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_NODE": "<NODE>",
       "XDEV_AI_QUOTA_SLOT": "<UUID>",
       "XDEV_AI_TERMINAL_ID": "<UUID>"
     },
@@ -407,6 +416,7 @@
       "XDEV_AI_MCP_URL": "http://127.0.0.1:1/mcp",
       "XDEV_AI_MCP_TOKEN": "token",
       "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_NODE": "<NODE>",
       "XDEV_AI_QUOTA_SLOT": "<UUID>",
       "XDEV_AI_TERMINAL_ID": "<UUID>"
     },
@@ -438,6 +448,7 @@
       "CLAUDE_CODE_USE_VERTEX": null,
       "CLAUDE_CODE_USE_FOUNDRY": null,
       "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_NODE": "<NODE>",
       "XDEV_AI_QUOTA_SLOT": "<UUID>",
       "XDEV_AI_TERMINAL_ID": "<UUID>"
     },
@@ -469,6 +480,7 @@
       "CLAUDE_CODE_USE_VERTEX": null,
       "CLAUDE_CODE_USE_FOUNDRY": null,
       "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_NODE": "<NODE>",
       "XDEV_AI_QUOTA_SLOT": "<UUID>",
       "XDEV_AI_TERMINAL_ID": "<UUID>"
     },
@@ -500,6 +512,7 @@
       "CLAUDE_CODE_USE_VERTEX": null,
       "CLAUDE_CODE_USE_FOUNDRY": null,
       "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_NODE": "<NODE>",
       "XDEV_AI_QUOTA_SLOT": "<UUID>",
       "XDEV_AI_TERMINAL_ID": "<UUID>",
       "XDEV_AI_CLI_PATH": "<TMP>/bin/claude.cmd"
@@ -532,6 +545,7 @@
       "CLAUDE_CODE_USE_VERTEX": null,
       "CLAUDE_CODE_USE_FOUNDRY": null,
       "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_NODE": "<NODE>",
       "XDEV_AI_QUOTA_SLOT": "<UUID>",
       "XDEV_AI_TERMINAL_ID": "<UUID>",
       "XDEV_AI_CLI_PATH": "<TMP>/bin/claude.cmd"
@@ -594,6 +608,7 @@
       "CLAUDE_CODE_USE_VERTEX": null,
       "CLAUDE_CODE_USE_FOUNDRY": null,
       "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_NODE": "<NODE>",
       "XDEV_AI_QUOTA_SLOT": "<UUID>",
       "XDEV_AI_TERMINAL_ID": "<UUID>",
       "XDEV_AI_CLI_PATH": "<TMP>/bin/claude.cmd"
@@ -655,6 +670,7 @@
       "CLAUDE_CODE_USE_VERTEX": null,
       "CLAUDE_CODE_USE_FOUNDRY": null,
       "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_NODE": "<NODE>",
       "XDEV_AI_QUOTA_SLOT": "<UUID>",
       "XDEV_AI_TERMINAL_ID": "<UUID>"
     },
@@ -686,6 +702,7 @@
       "CLAUDE_CODE_USE_VERTEX": null,
       "CLAUDE_CODE_USE_FOUNDRY": null,
       "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_NODE": "<NODE>",
       "XDEV_AI_QUOTA_SLOT": "<UUID>",
       "XDEV_AI_TERMINAL_ID": "<UUID>"
     },
@@ -717,6 +734,7 @@
       "CLAUDE_CODE_USE_VERTEX": null,
       "CLAUDE_CODE_USE_FOUNDRY": null,
       "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_NODE": "<NODE>",
       "XDEV_AI_QUOTA_SLOT": "<UUID>"
     },
     "isTransient": true,
@@ -746,6 +764,7 @@
       "CLAUDE_CODE_USE_VERTEX": null,
       "CLAUDE_CODE_USE_FOUNDRY": null,
       "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_NODE": "<NODE>",
       "XDEV_AI_QUOTA_SLOT": "<UUID>"
     },
     "isTransient": true,
@@ -755,7 +774,7 @@
         "content": {
           "statusLine": {
             "type": "command",
-            "command": "d=\"$CLAUDE_CONFIG_DIR\"; if read -r t 2>/dev/null < \"$d/.xdev-quota.stamp\" && read -r x 2>/dev/null < \"$d/.xdev-quota.txt\" && [ -n \"$x\" ] && { n=$XDEV_AI_QUOTA_NOW; [[ $n =~ ^[0-9]{1,10}$ ]] || printf -v n '%(%s)T' -1; } && [[ $t =~ ^[0-9]{1,10}$ ]] && [ \"$t\" -gt \"$((n - 30))\" ] && [ \"$t\" -le \"$n\" ]; then printf %s \"$x\"; else node -e \"require(process.env.XDEV_AI_QUOTA_HOOK)\"; fi"
+            "command": "d=\"$CLAUDE_CONFIG_DIR\"; if read -r t 2>/dev/null < \"$d/.xdev-quota.stamp\" && read -r x 2>/dev/null < \"$d/.xdev-quota.txt\" && [ -n \"$x\" ] && { n=$XDEV_AI_QUOTA_NOW; [[ $n =~ ^[0-9]{1,10}$ ]] || printf -v n '%(%s)T' -1; } && [[ $t =~ ^[0-9]{1,10}$ ]] && [ \"$t\" -gt \"$((n - 30))\" ] && [ \"$t\" -le \"$n\" ]; then printf %s \"$x\"; else command -v node >/dev/null 2>&1 || node() { ELECTRON_RUN_AS_NODE=1 \"$XDEV_AI_QUOTA_NODE\" \"$@\"; }; node -e \"require(process.env.XDEV_AI_QUOTA_HOOK)\"; fi"
           },
           "permissions": {
             "ask": [
@@ -824,6 +843,7 @@
       "CLAUDE_CODE_USE_VERTEX": null,
       "CLAUDE_CODE_USE_FOUNDRY": null,
       "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_NODE": "<NODE>",
       "XDEV_AI_QUOTA_SLOT": "<UUID>",
       "XDEV_AI_CLI_PATH": "<TMP>/bin/claude.cmd"
     },
@@ -834,7 +854,7 @@
         "content": {
           "statusLine": {
             "type": "command",
-            "command": "d=\"$CLAUDE_CONFIG_DIR\"; if read -r t 2>/dev/null < \"$d/.xdev-quota.stamp\" && read -r x 2>/dev/null < \"$d/.xdev-quota.txt\" && [ -n \"$x\" ] && { n=$XDEV_AI_QUOTA_NOW; [[ $n =~ ^[0-9]{1,10}$ ]] || printf -v n '%(%s)T' -1; } && [[ $t =~ ^[0-9]{1,10}$ ]] && [ \"$t\" -gt \"$((n - 30))\" ] && [ \"$t\" -le \"$n\" ]; then printf %s \"$x\"; else node -e \"require(process.env.XDEV_AI_QUOTA_HOOK)\"; fi"
+            "command": "d=\"$CLAUDE_CONFIG_DIR\"; if read -r t 2>/dev/null < \"$d/.xdev-quota.stamp\" && read -r x 2>/dev/null < \"$d/.xdev-quota.txt\" && [ -n \"$x\" ] && { n=$XDEV_AI_QUOTA_NOW; [[ $n =~ ^[0-9]{1,10}$ ]] || printf -v n '%(%s)T' -1; } && [[ $t =~ ^[0-9]{1,10}$ ]] && [ \"$t\" -gt \"$((n - 30))\" ] && [ \"$t\" -le \"$n\" ]; then printf %s \"$x\"; else command -v node >/dev/null 2>&1 || node() { ELECTRON_RUN_AS_NODE=1 \"$XDEV_AI_QUOTA_NODE\" \"$@\"; }; node -e \"require(process.env.XDEV_AI_QUOTA_HOOK)\"; fi"
           },
           "a": 1
         }
@@ -866,6 +886,7 @@
       "CLAUDE_CODE_USE_VERTEX": null,
       "CLAUDE_CODE_USE_FOUNDRY": null,
       "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_NODE": "<NODE>",
       "XDEV_AI_QUOTA_SLOT": "<UUID>",
       "XDEV_AI_TERMINAL_ID": "<TERMINAL>"
     },
@@ -897,6 +918,7 @@
       "CLAUDE_CODE_USE_VERTEX": null,
       "CLAUDE_CODE_USE_FOUNDRY": null,
       "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_NODE": "<NODE>",
       "XDEV_AI_QUOTA_SLOT": "<UUID>",
       "XDEV_AI_TERMINAL_ID": "<TERMINAL>"
     },
@@ -929,6 +951,7 @@
       "CLAUDE_CODE_USE_VERTEX": null,
       "CLAUDE_CODE_USE_FOUNDRY": null,
       "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_NODE": "<NODE>",
       "XDEV_AI_QUOTA_SLOT": "<UUID>",
       "XDEV_AI_TERMINAL_ID": "<TERMINAL>"
     },
@@ -960,6 +983,7 @@
       "CLAUDE_CODE_USE_VERTEX": null,
       "CLAUDE_CODE_USE_FOUNDRY": null,
       "XDEV_AI_QUOTA_HOOK": "<ROOT>/media/claude-quota.cjs",
+      "XDEV_AI_QUOTA_NODE": "<NODE>",
       "XDEV_AI_QUOTA_SLOT": "<UUID>",
       "XDEV_AI_TERMINAL_ID": "<TERMINAL>",
       "XDEV_AI_CLI_PATH": "<TMP>/bin/claude.cmd"
