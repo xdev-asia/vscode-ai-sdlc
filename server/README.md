@@ -307,6 +307,7 @@ Everything is in the data folder. **Back up and restore** above says how to keep
 | Data | Kept |
 | --- | --- |
 | Runs, steps, workflows, cost per day | 24 months |
+| Runs that work and workflows that are open | They end after 30 days without a picture of them; the next one brings them back |
 | Audit entries | 36 months |
 | Decisions on the site | 36 months, with the person, the address, and the computer's answer |
 | Offers | Until the computer sends its next picture |

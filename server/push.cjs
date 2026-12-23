@@ -188,11 +188,16 @@ class Push {
     const older = `${machine}/${p}`, key = payload.source ? `src:${m}/${payload.source}/${p}` : older, items = waiting(payload);
     // The first picture with a source goes on from what its machine sent before.
     const from = this.last.has(key) ? key : older, before = this.last.get(from);
+    const known = new Set(before), here = new Set([...payload.runs.map(run => run.id), payload.workflow?.id]);
+    // What this window may not tell of was told by the other host of its computer, and still waits: a run or a workflow, or the plan of one that is here.
+    const elsewhere = new Set(payload.elsewhere), still = [...known].filter(id => {
+      const [kind, of] = id.split(':');
+      return !items.has(id) && elsewhere.has(of) && (kind === 'plan' || !here.has(of));
+    });
     this.last.delete(from);
-    this.last.set(key, [...items.keys()]);
+    this.last.set(key, [...items.keys(), ...still]);
     // The ones that sent last are kept: a workspace that is gone never says so.
     while (this.last.size > limits.last) this.last.delete(this.last.keys().next().value);
-    const known = new Set(before), here = new Set([...payload.runs.map(run => run.id), payload.workflow?.id]);
     for (const other of others) {
       const told = this.last.get(`${other}/${p}`);
       if (!told) continue;

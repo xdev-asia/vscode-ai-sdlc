@@ -23,6 +23,7 @@
 
 - **A note or an artifact that two people changed is kept twice.** The text that syncs later keeps its place and the other one is added as a copy on every machine; before, it was gone. Update the server and the machines: an older one keeps no copy.
 - **The folders of your computer are not sent to the operations web.** The home folder reads `~`, xDev AI's data folder `<data>` and a project's folder its name, in titles, questions, errors, log lines and documents. The usual shapes of a secret are now hidden in stage documents too, and at the end of a text that was cut.
+- **A run or a workflow that no computer reported for 30 days ends on the operations web**, as after a workspace was deleted. The next picture of it brings it back.
 - **Stop counts sooner.** With `xdevAi.squad.planApproval` set to `auto`, a **Stop** pressed right after you send a request, before Lead begins, now keeps the plan from starting. It was lost before.
 - **Squad asks before more of what changes your repositories, settings or accounts**, in VS Code and on the page: approving a plan (the button and the board), combining runs, finishing a run, syncing the team board, changing an MCP setting, saving a project setting, and saving skills while they are written to the account folders.
 - **A question about commands writes out characters that hide or turn text**, such as a right-to-left mark, so that a command reads as what runs.
@@ -34,6 +35,7 @@
 ### Fixed
 
 - **Two windows of one computer with the same repository no longer take each other's runs for removed** on the operations web, nor each other's approvals.
+- **A run shows once on the operations web when its folder gets a git remote, or another one.** It stayed under the old project too, and its cost counted twice.
 - **A change with runs in two projects does not save its baseline twice** on the page **Giá trị**: it shows its time and cost in each, and no saving.
 - **A teammate's change to a note or an artifact is no longer lost when it arrives while your machine syncs**, nor when your memory folder's filter refuses it. The next sync wrote the old text over it. One that a teammate deletes at that moment stays deleted, and does not come back from your machine.
 - **Only what was done in the connected project is sent from the audit log.** VS Code sent the log of the whole computer, so a failed action of another project could show on the site.

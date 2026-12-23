@@ -29,6 +29,8 @@ const CHECK_ACTIONS = ['merge', 'push'];
 const checkActions = raw => Array.isArray(raw) && raw.length >= 1 && raw.length <= CHECK_ACTIONS.length && raw.every(item => CHECK_ACTIONS.includes(item)) && new Set(raw).size === raw.length
   ? CHECK_ACTIONS.filter(action => raw.includes(action)) : undefined;
 const staleMs = 15 * 60_000;
+/** A run or a workflow that no machine reported for this long is over: a workspace that is gone never says so. The next picture with it brings it back. */
+const silentMs = 30 * dayMs;
 /** What a machine can offer a person to say yes to on the web: 'all' is one yes for a list, read by `readAllOffer`. */
 const OFFER_KINDS = ['plan', 'step', 'stage', 'merge', 'push', 'deploy', 'all'];
 /** What a Lead or an Admin may say yes to on another person's machine: a merge, a push, and a deploy use the owner's git sign-in. */
@@ -47,7 +49,7 @@ const usernamePattern = /^[a-z0-9][a-z0-9._-]{1,31}$/;
 /** A string of exactly `size` lower-case hex digits: the id of an offer or a decision (16), a seal (64). */
 const isHex = (value, size) => typeof value === 'string' && value.length === size && /^[0-9a-f]+$/.test(value);
 const limits = {
-  runs: 50, steps: 40, deploys: 20, accounts: 40, audit: 300, documents: 12, documentChars: 200_000, live: 8, liveItems: 300,
+  runs: 50, elsewhere: 100, steps: 40, deploys: 20, accounts: 40, audit: 300, documents: 12, documentChars: 200_000, live: 8, liveItems: 300,
   /** Lines of one run's log: kept in its file, sent to a browser at once, and shown on the monitoring wall. */
   logFile: 4000, logServed: 1000, logTail: 14,
   served: { runs: 500, audit: 1000, days: 90, decisions: 1000 },
@@ -192,6 +194,8 @@ function readPayload(body, now = Date.now()) {
     // Which workspace of the computer this is from; it says nothing else. Older versions of xDev AI send none.
     source: isHex(body.source, 16) ? body.source : undefined,
     planTasks: count(body.planTasks, 99),
+    // Runs and workflows of this project that are still there, and that this window may not tell more of. Older versions of xDev AI send none.
+    elsewhere: (Array.isArray(body.elsewhere) ? body.elsewhere : []).filter(isId).slice(0, limits.elsewhere),
     runs: list(body.runs, limits.runs).filter(run => isId(run.id)).map(run => {
       const steps = list(run.steps, limits.steps).map(step => ({
         // Lead plans and does not run steps; a role this server does not know is counted with Implement.
@@ -277,6 +281,9 @@ function accountTotals(steps) {
   }
   return accounts;
 }
+
+/** Whether a workflow still goes on. */
+const openFlow = workflow => !workflow.closed && workflow.stage < workflow.stages.length;
 
 /** Under what the newest offers of a window are kept: its own id when it sends one, else its machine. */
 const offersKey = entry => entry.src ? `${entry.m}/${entry.src}/${entry.p}` : `${entry.machine}/${entry.p}`;
@@ -424,9 +431,9 @@ class Store {
     this.touchProject(p, payload.project.name, m, machine.w);
     this.machines.set(machine.id, { ...this.machines.get(machine.id), last: now, version: payload.extension, project: p });
 
-    const seen = new Set();
+    const seen = new Set(), elsewhere = new Set(payload.elsewhere);
     for (const run of payload.runs) {
-      const key = `${p}/${m}/${run.id}`, old = this.runs.get(key);
+      const key = `${p}/${m}/${run.id}`, old = this.runs.get(key) ?? (src ? this.takeRun(key, run.id, p, m) : undefined);
       seen.add(key);
       const totals = groupTotals(run.steps), before = new Map(old?.groups ?? []);
       // What a run used since it was last seen belongs to today; a run seen for the first time belongs to the day it ended or began.
@@ -461,9 +468,11 @@ class Store {
       }
       this.runs.set(key, record);
     }
-    // A run that its window no longer reports was removed there.
+    // A run that its window no longer reports was removed there. One that the window may not tell of stays as it was.
     for (const [key, run] of this.runs) {
-      if (own(run) && run.status === 'active' && !seen.has(key)) Object.assign(run, { status: 'stopped', state: 'stopped', gone: true, updated: now });
+      if (!own(run) || run.status !== 'active' || seen.has(key)) continue;
+      if (elsewhere.has(run.id)) run.seen = now;
+      else Object.assign(run, { status: 'stopped', state: 'stopped', gone: true, updated: now });
     }
 
     let logged = 0;
@@ -479,13 +488,15 @@ class Store {
       this.workflows.set(current, {
         // The start the machine sent, apart from `time`, which falls back to when the server first saw the workflow.
         ...(next.time ?? old?.started ? { started: next.time ?? old.started } : {}),
-        ...next, p, m, machine: machine.id, src, time: next.time ?? old?.time ?? now, updated: moved ? now : old.updated, docs: old?.docs ?? [],
+        ...next, p, m, machine: machine.id, src, time: next.time ?? old?.time ?? now, updated: moved ? now : old.updated, seen: now, docs: old?.docs ?? [],
         planTasks: next.planWaiting ? payload.planTasks : 0
       });
     }
     // The window works on one workflow: an unfinished one it no longer reports was replaced.
     for (const [key, workflow] of this.workflows) {
-      if (own(workflow) && key !== current && !workflow.closed && workflow.stage < workflow.stages.length) workflow.closed = true;
+      if (!own(workflow) || key === current || !openFlow(workflow)) continue;
+      if (elsewhere.has(workflow.id)) workflow.seen = now;
+      else workflow.closed = true;
     }
 
     let documents = 0;
@@ -519,6 +530,24 @@ class Store {
     this.answer(machine, payload.decided ?? [], now, src);
     this.save();
     return { runs: payload.runs.length, workflow: Boolean(payload.workflow), documents, audit: entries, log: logged };
+  }
+
+  /**
+   * A run is in one project. One that a project has for the first time may be in another one of the same workspace: from before its folder was a
+   * project, or before that folder had its git remote. It comes along with its log, so it shows once and what it used is counted once.
+   * Only for a machine that says which workspace it is: with an older xDev AI everything stays as it was.
+   */
+  takeRun(key, id, p, m) {
+    const { w } = this.projects.get(p);
+    for (const project of this.projects.values()) {
+      const from = `${project.id}/${m}/${id}`, run = project.id !== p && project.w === w ? this.runs.get(from) : undefined;
+      if (!run) continue;
+      this.runs.delete(from);
+      this.tails.delete(from);
+      if (existsSync(this.logFile(from))) renameSync(this.logFile(from), this.logFile(key));
+      return run;
+    }
+    return undefined;
   }
 
   /**
@@ -673,11 +702,17 @@ class Store {
     return total;
   }
 
-  /** Drops what is older than the time each kind is kept. Documents and the workflows that hold them stay. */
+  /** Ends what is silent for long, and drops what is older than the time each kind is kept. Documents and the workflows that hold them stay. */
   prune() {
     const now = this.now(), events = now - this.keep.eventsDays * dayMs, audit = now - this.keep.auditDays * dayMs, firstDay = dayOf(events);
-    const logs = now - this.keep.logDays * dayMs;
+    const logs = now - this.keep.logDays * dayMs, silent = item => Math.max(item.updated, item.seen ?? 0) < now - silentMs;
     let changed = false;
+    for (const run of this.runs.values()) {
+      if (run.status !== 'active' || !silent(run)) continue;
+      Object.assign(run, { status: 'stopped', state: 'stopped', gone: true, updated: now });
+      changed = true;
+    }
+    for (const workflow of this.workflows.values()) if (openFlow(workflow) && silent(workflow)) changed = workflow.closed = true;
     for (const [key, run] of this.runs) {
       const old = run.status !== 'active' && run.updated < events;
       if (run.log && (old || (run.status !== 'active' && run.updated < logs))) {
@@ -786,7 +821,7 @@ class Store {
         id: owner, name: names.get(owner) ?? owner, projects: projects.filter(project => project.members.includes(owner)).map(project => project.id), last: lastOf(owner)
       })).sort((a, b) => a.name.localeCompare(b.name)),
       runs: [...this.runs.values()].filter(run => scope.project(run.p)).sort((a, b) => b.time - a.time).slice(0, limits.served.runs)
-        .map(({ groups, acct, counted, machine, src, gone, log, live, ...run }) => {
+        .map(({ groups, acct, counted, machine, src, gone, seen: _seen, log, live, ...run }) => {
           const key = `${run.p}/${run.m}/${run.id}`, working = run.state === 'working' && live && details;
           return {
             ...run, key, machine: label(machine), stale: run.status === 'active' && now - (src ? run.updated : seen(machine)) > staleMs, lines: details ? log?.seq ?? 0 : 0,
@@ -797,7 +832,7 @@ class Store {
           };
         }),
       workflows: [...this.workflows.values()].filter(workflow => scope.project(workflow.p)).sort((a, b) => b.updated - a.updated)
-        .map(({ machine, src, docs, ...workflow }) => ({ ...workflow, key: `${workflow.p}/${workflow.m}/${workflow.id}`, docs: docs.map(({ name, size, time }) => ({ name, size, time })) })),
+        .map(({ machine, src, seen: _seen, docs, ...workflow }) => ({ ...workflow, key: `${workflow.p}/${workflow.m}/${workflow.id}`, docs: docs.map(({ name, size, time }) => ({ name, size, time })) })),
       accounts: [...this.accounts].filter(([, value]) => value.w === user.w && scope.machineOf(value.m)).flatMap(([id, value]) => value.list.map(account => ({ ...account, m: value.m, machine: label(id), at: value.at }))),
       audit: this.audit.filter(entry => entry.w === user.w && scope.machineOf(entry.m)).slice(-limits.served.audit).reverse().map(({ machine, ...entry }) => ({ ...entry, machine: label(machine) })),
       daily: [...this.daily.values()].filter(row => row.day >= firstDay && scope.project(row.p)).map(({ groups, acct, ...row }) => ({

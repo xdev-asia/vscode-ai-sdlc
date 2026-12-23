@@ -1,4 +1,4 @@
-// Pictures of several windows of one computer: docs/specs/2026-12-23-folder-projects-design.md, part 6 and its checks 9 and 10.
+// Pictures of several windows of one computer: docs/specs/2026-12-23-folder-projects-design.md, part 6 and its checks 9 and 10, and choices 22, 23 and 31 of its plan.
 const assert = require('node:assert/strict');
 const { mkdtempSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
@@ -153,4 +153,62 @@ test('8: a change in two projects has the time and cost of each part and no savi
   assert.equal(there.totals.savedMoney, 0);
   const [line] = valueCsv(there.rows.map(row => ({ ...row, project: 'web', member: 'linh' })), baseline).split('\r\n').slice(1);
   assert.match(line, /,yes,spans,8,,6,10,USD,1,,$/);
+});
+
+test('what a picture names in `elsewhere` is still there: it is not gone, not closed, and no phone is told of it again', t => {
+  const s = site(t), others = extra => picture(one, ['mine'], undefined, extra);
+  s.send(code, picture(one, []));
+  assert.deepEqual(s.send(code, picture(one, ['mine', 'theirs', 'removed'], 'wf-1')), ['stage:wf-1', 'step:mine', 'step:theirs', 'step:removed']);
+  assert.deepEqual(s.send(daemon, others({ elsewhere: ['theirs', 'wf-1', 'unknown', 5, null] })), []);
+  assert.deepEqual([s.runs(), s.flows()], [{ mine: 'active', theirs: 'active', removed: 'gone' }, { 'wf-1': 'open' }]);
+  assert.deepEqual(s.send(code, picture(one, ['mine', 'theirs'], 'wf-1')), [], 'told before');
+  s.send(daemon, others({}));
+  assert.deepEqual([s.runs(), s.flows()], [{ mine: 'active', theirs: 'gone', removed: 'gone' }, { 'wf-1': 'closed' }]);
+  assert.deepEqual(readPayload(picture(one, [])).elsewhere, []);
+});
+
+test('a run is in one project: sent under another one, it moves there with its log, and what it used counts once', t => {
+  const s = site(t), other = 'b'.repeat(16), used = (cost, extra) => run('run-1', { state: 'working', steps: [{ role: 'Implement', status: 'running', attempts: 1, costUsd: cost, tokens: 10, ms: 60_000, account: 'Max' }], ...extra });
+  const send = (machine, project, runs, extra) => { const payload = readPayload({ ...picture(one, runs, undefined, extra), project: { id: project, name: project } }, s.clock.now); return s.store.ingest(machine, payload); };
+  const live = { live: [{ run: 'run-1', step: 0, role: 'Implement', since: s.clock.now, counts: {}, items: [{ n: 1, kind: 'read', text: 'src/a.ts', time: s.clock.now }] }] };
+  send(code, p, [used(2)], live);
+  // The same id of another person, and one in another workspace of the site, say nothing of this run.
+  send({ id: 'x', owner: 'minh', w: 'w1' }, other, [used(1)]);
+  send({ id: 'y', owner: 'linh', w: 'w2' }, 'c'.repeat(16), [used(1)]);
+  assert.equal([...s.store.runs.keys()].filter(key => key.startsWith(`${p}/linh/`)).length, 1);
+  send(daemon, other, [used(3)]);
+  const key = `${other}/linh/run-1`, mine = [...s.store.runs.values()].filter(item => item.m === 'linh' && item.p !== 'c'.repeat(16));
+  assert.deepEqual([mine.map(item => [item.p, item.cost]), s.store.logLines(key).map(item => item.x)], [[[other, 3]], ['Implement · bước 1', 'src/a.ts']]);
+  const spent = () => [...s.store.daily.values()].filter(row => row.m === 'linh' && row.p !== 'c'.repeat(16)).flatMap(row => [...row.groups.values(), ...row.acct.values()]).map(sum => sum.cost);
+  assert.equal(spent().reduce((sum, cost) => sum + cost, 0), 6, 'three by role and three by account');
+  s.reopen();
+  assert.deepEqual(s.store.logLines(key).map(item => item.x), ['Implement · bước 1', 'src/a.ts']);
+  // An older xDev AI sends no source, and takes no run out of a project.
+  s.store.ingest(code, readPayload({ ...picture(undefined, [used(3)]), project: { id: 'd'.repeat(16), name: 'old' } }, s.clock.now));
+  assert.equal(s.store.runs.has(key), true);
+  s.store.runs.delete(`${'d'.repeat(16)}/linh/run-1`);
+  for (const [day, row] of s.store.daily) if (row.p === 'd'.repeat(16)) s.store.daily.delete(day);
+  // It goes on there, and ends once.
+  send(daemon, other, [used(3, { status: 'done', state: 'done', finishedAt: new Date(s.clock.now).toISOString() })]);
+  send(code, p, [used(3, { status: 'done', state: 'done', finishedAt: new Date(s.clock.now).toISOString() })]);
+  assert.equal([...s.store.daily.values()].filter(row => row.m === 'linh' && row.p !== 'c'.repeat(16)).reduce((sum, row) => sum + row.runs, 0), 1);
+});
+
+test('what no window reports for thirty days is over: a workspace that is gone never says so', t => {
+  const s = site(t), days = count => { s.clock.now += count * 86_400_000; };
+  s.send(code, picture(one, ['lost'], 'wf-lost'));
+  for (let day = 0; day < 29; day += 7) {
+    s.send(code, picture(two, ['here'], 'wf-here'));
+    days(7);
+    s.store.prune();
+  }
+  assert.deepEqual([s.runs(), s.flows()], [{ lost: 'gone', here: 'active' }, { 'wf-lost': 'closed', 'wf-here': 'open' }]);
+  // A computer that comes back goes on.
+  s.send(code, picture(one, ['lost'], 'wf-lost'));
+  assert.deepEqual([s.runs(), s.flows()], [{ lost: 'active', here: 'active' }, { 'wf-lost': 'open', 'wf-here': 'open' }]);
+  // Without the time of a picture, as an older server kept it, the last move of a workflow counts.
+  delete s.store.workflows.get(`${p}/linh/wf-lost`).seen;
+  days(29);
+  s.store.prune();
+  assert.equal(s.flows()['wf-lost'], 'closed');
 });
