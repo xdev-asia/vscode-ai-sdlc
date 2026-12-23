@@ -859,6 +859,15 @@ export function keptRuns(runs: readonly RunRecord[]): RunRecord[] {
   return runs.filter((record, index) => index < runLimit || !disposableRun(record) || (record.services ?? []).some(item => item.started && !item.stopped));
 }
 
+/** Replaces the list of runs. One that leaves it tells its workflow when it began and where it worked: nothing else knows it from then on. */
+export function setRuns(state: Pick<Thread, 'runs' | 'workflow'>, runs: RunRecord[]): void {
+  const { workflow } = state;
+  for (const run of state.runs ?? []) {
+    if (workflow?.runs?.includes(run.id) && !runs.some(kept => kept.id === run.id)) workflow.left = { ...workflow.left, [run.id]: { time: run.time, trees: (run.trees ?? []).map(({ repo }) => ({ repo })) } };
+  }
+  state.runs = runs;
+}
+
 /** When a disposable run last changed: its last merge or push, else when it finished or started. */
 export function settledAt(record: RunRecord): number {
   return Math.max(record.finished ?? record.time, ...(record.trees ?? []).map(tree => Math.max(tree.merged ?? 0, tree.pushed?.time ?? 0)));

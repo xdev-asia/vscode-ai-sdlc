@@ -105,6 +105,8 @@ export interface Workflow {
   planId?: string;
   /** The Squad runs that build this workflow. */
   runs?: string[];
+  /** Of the runs of this workflow that were removed, by their ids: when they began, and the repositories they worked in. */
+  left?: Record<string, { time: number; trees: { repo: string }[] }>;
   /** The latest results of the Verify stage. */
   checks?: VerifyCheck[];
   /** One entry per approved stage, in order. */
@@ -298,6 +300,15 @@ export function workflowTitle(workflow: Pick<Workflow, 'brief' | 'issue' | 'spec
   const line = (workflow.issue?.title ?? workflow.spec?.title ?? workflow.brief.trim().split('\n', 1)[0]).replace(/\s+/g, ' ').trim();
   return (line.length > 80 ? `${line.slice(0, 79)}…` : line) || 'Workflow';
 }
+
+/** The name of the artifact that keeps the evidence file of a release: at most 80 characters, with the day of the release. */
+export function evidenceName(workflow: Workflow, released: number): string {
+  const title = workflowTitle(workflow);
+  return `Evidence · ${title.length > 50 ? `${title.slice(0, 49)}…` : title} · ${new Date(released).toISOString().slice(0, 10)}`;
+}
+
+/** Whether an artifact has the name of an evidence file. One that an older version kept does not say which repositories it tells of. */
+export const isEvidenceName = (name: string): boolean => /^Evidence · .+ · \d{4}-\d{2}-\d{2}$/.test(name);
 
 /** One row of the Gates part of the evidence file: a stage approval, or a gate of a run. */
 export interface EvidenceGate {

@@ -14,8 +14,8 @@ import { parseWorkerOutput, withTrailers } from './squad-worker';
 import { closingReference, issueBrief, requirementsDraft, type IssueRef } from './sdlc-issues';
 import { parseSpec, specBrief, specPathOf, specRequirementsDraft, type SpecSource } from './spec-kit';
 import {
-  evidenceFile, parseRequirements, releaseComment, stagesOf, verifyReport, workflowBriefLimit, workflowOutputLimit, workflowReport, workflowStage, workflowText,
-  workflowTitle, type EvidenceFile, type GateFrom, type RunGate, type StageKind, type StageRecord, type TraceRun, type VerifyCheck, type Workflow
+  evidenceFile, evidenceName, parseRequirements, releaseComment, stagesOf, verifyReport, workflowBriefLimit, workflowOutputLimit, workflowReport, workflowStage, workflowText,
+  type EvidenceFile, type GateFrom, type RunGate, type StageKind, type StageRecord, type TraceRun, type VerifyCheck, type Workflow
 } from './workflow';
 import type { SquadChat } from './squad-chat';
 import { draftBegins, draftSaved, drivenBy, stageReady, thenReady, whileOn, whyPerson } from './squad-auto';
@@ -532,7 +532,7 @@ export async function keepEvidence(chat: SquadChat, workflowId: string): Promise
     const artifact = await chat.artifacts.save({
       name: evidenceName(workflow, released), kind: 'markdown', content: file.markdown,
       description: `Evidence file of the release: requirements, gates, and checks. SHA-256 of its JSON form: ${file.sha256}`
-    }, 'xDev AI');
+    }, 'xDev AI', undefined, false, undefined, workflowRepos(workflow, chat.read().runs ?? []));
     chat.host?.audit?.('evidence_written', true, { workflowId, artifact: artifact.name, sha256: file.sha256 });
     text = `Evidence file saved as the shared artifact “${artifact.name}”.`;
   } catch (error) {
@@ -662,10 +662,10 @@ function evidenceRun(record: RunRecord): TraceRun {
   };
 }
 
-/** The name of the artifact that keeps the evidence file of a release: at most 80 characters, with the day of the release. */
-function evidenceName(workflow: Workflow, released: number): string {
-  const title = workflowTitle(workflow);
-  return `Evidence · ${title.length > 50 ? `${title.slice(0, 49)}…` : title} · ${new Date(released).toISOString().slice(0, 10)}`;
+/** The repositories that the runs of a workflow worked in; null when one of them is gone and nothing says where it worked, as after an older version. */
+function workflowRepos(workflow: Workflow, runs: readonly RunRecord[]): string[] | null {
+  const known = (workflow.runs ?? []).map(id => runs.find(run => run.id === id) ?? workflow.left?.[id]);
+  return known.includes(undefined) ? null : [...new Set(known.flatMap(run => (run?.trees ?? []).map(tree => tree.repo)))];
 }
 
 /** A changelog entry built from the workflow's results, for a Release stage without an AI to draft it. */

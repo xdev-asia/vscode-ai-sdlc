@@ -45,6 +45,8 @@ export interface SquadArtifact {
   author: string;
   /** The Squad run it came from, if any. */
   run?: string;
+  /** The repositories it tells of, where Squad knows them: it is sent to the operations web only when the folder of each is. */
+  repos?: string[];
   time: number;
   updated: number;
   /** How many times it was saved. */
@@ -151,9 +153,10 @@ export class SquadArtifacts {
    * Adds an artifact, or replaces the one with the same name. `quiet` is for a copy that came from a sync: listeners are not told.
    * With `still`, the text is taken as it is, also without a description, and only when the artifact here is the one that was looked at.
    * The name prefix `Digest: ` is reserved for `saveDigest`: no other caller can create or replace a digest.
+   * `repos` are the repositories the text tells of; null when they are not known. Without it they stay as they were.
    */
-  async save(input: ArtifactInput, author: string, run?: string, quiet = false, still?: StillThere): Promise<SquadArtifact> {
-    return this.put(input, author, run, quiet, undefined, still);
+  async save(input: ArtifactInput, author: string, run?: string, quiet = false, still?: StillThere, repos?: readonly string[] | null): Promise<SquadArtifact> {
+    return this.put(input, author, run, quiet, undefined, still, repos);
   }
 
   /**
@@ -179,7 +182,7 @@ export class SquadArtifacts {
     });
   }
 
-  private async put(input: ArtifactInput, author: string, run: string | undefined, quiet: boolean, finished?: (planId: string) => boolean, still?: StillThere): Promise<SquadArtifact> {
+  private async put(input: ArtifactInput, author: string, run: string | undefined, quiet: boolean, finished?: (planId: string) => boolean, still?: StillThere, repos?: readonly string[] | null): Promise<SquadArtifact> {
     const name = nameOf(input?.name);
     if (!finished && isDigestName(name)) throw new Error(`The name prefix “${digestPrefix}” is reserved for the spec digests Squad makes. Choose another name.`);
     const content = typeof input?.content === 'string' ? input.content : '';
@@ -205,7 +208,7 @@ export class SquadArtifacts {
         }
       }
       if (!existing && artifacts.length >= artifactLimit) throw new Error(`A project keeps ${artifactLimit} artifacts. Remove one first.`);
-      const now = Date.now();
+      const now = Date.now(), about = repos === undefined ? existing?.repos : repos;
       const next: SquadArtifact = {
         id: existing?.id ?? randomUUID(), name, kind: kind ?? existing?.kind ?? 'markdown',
         description: description || (still ? '' : existing?.description) || '', author: by, time: existing?.time ?? now, updated: now,
@@ -213,7 +216,7 @@ export class SquadArtifacts {
         // A save without a link keeps the page only for its own author, who can update that page. When another
         // account replaces the content, the page still shows the old document, so the link is dropped.
         ...(link ?? (existing?.author === by ? existing.link : undefined) ? { link: link ?? existing?.link } : {}),
-        ...(run ?? existing?.run ? { run: run ?? existing?.run } : {})
+        ...(run ?? existing?.run ? { run: run ?? existing?.run } : {}), ...(about ? { repos: [...about] } : {})
       };
       if (existing && existing.kind !== next.kind) await rm(this.file(existing), { force: true });
       await writeFile(this.file(next), content, 'utf8');

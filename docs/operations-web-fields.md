@@ -47,6 +47,7 @@ The picture of a project, sent when it changed and at least every five minutes.
 | `source` | A random id of this workspace, made on this computer. It tells the site which picture is the next one of the same window, and names nothing |
 | `project.id` | A hash of the host and path of the git remote, or of the folder's name when there is none |
 | `project.name` | The name of the repository, or of the folder |
+| `elsewhere[]` | The ids of runs, and of the workflow, that belong to this project and that only the other one of VS Code and the daemon on this computer was allowed to send: the site leaves them as they are. Nothing else is said of them |
 | `planTasks` | How many tasks wait in a plan that is not approved |
 | `runs[].id` | The id of the run |
 | `runs[].title` | The title of the run, or the start of its task: at most 120 characters |

@@ -89,3 +89,16 @@ test('the start of a secret where a text was cut is hidden too', () => {
   assert.equal(redactSecrets('Deploy with xdo_a…'), 'Deploy with ***…');
   assert.equal(redactSecrets('Use sk-learn for this'), 'Use sk-learn for this');
 });
+
+test('a folder that is not sent is hidden under its name too, where a path starts with it', posix, () => {
+  const hide = hideFolders([{ path: '/work/quarry', as: '<folder>', names: { any: ['quarry', 'The Quarry'], start: ['quarry', 'The Quarry'] } }, { path: '/work/tools', as: '<folder>', names: { any: ['tools'], start: [] } }, { path: '/work/shop', as: 'shop' }]);
+  for (const [text, hidden] of Object.entries({
+    '../quarry/a.ts': '<folder>/a.ts', '../../work/quarry/a.ts': '<folder>/a.ts', 'src/../../quarry': 'src/<folder>', 'see (../quarry), then': 'see (<folder>), then', '"..\\\\quarry\\\\a.ts"': '"<folder>\\\\a.ts"',
+    'quarry/src/a.ts': '<folder>/src/a.ts', './quarry/a.ts': '<folder>/a.ts', 'in `quarry/a.ts`': 'in `<folder>/a.ts`', 'a\nquarry/a.ts': 'a\n<folder>/a.ts', 'one\\nquarry/a.ts': 'one\\n<folder>/a.ts', 'The Quarry/a.ts': '<folder>/a.ts',
+    '../tools/a.ts': '<folder>/a.ts', '/work/quarry/a.ts': '<folder>/a.ts'
+  })) assert.equal(hide(text), hidden, text);
+  for (const text of ['tools/a.ts', 'src/quarry/a.ts', 'https://git.example.com/quarry/a', 'quarry', 'my-quarry/a.ts', '../quarry-2/a.ts', 'quarry.md/x', '../shop/a.ts', 'wait... quarry is next', '~quarry/a']) assert.equal(hide(text), text);
+  const long = '../'.repeat(20_000), started = Date.now();
+  for (const text of [long, `${long}a`, 'a/'.repeat(20_000), 'quarry'.repeat(20_000)]) hide(text);
+  assert.ok(Date.now() - started < 2_000);
+});

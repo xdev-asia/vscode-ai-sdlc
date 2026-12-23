@@ -1,123 +1,9 @@
 // Every workspace folder is a project of the operations web: the acceptance checks of docs/specs/2026-12-23-folder-projects-design.md, against a real site.
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
-const { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } = require('node:fs');
-const { tmpdir } = require('node:os');
+const { mkdirSync, readFileSync } = require('node:fs');
 const { join } = require('node:path');
-const { setTimeout: wait } = require('node:timers/promises');
 const { test } = require('node:test');
-const { withAdmin } = require('./ops-site.cjs');
-const { stubHost } = require('./stub-host.cjs');
-const { createObserve } = require('../dist/observe-link.js');
-const { ObserveTurn } = require('../dist/observe-turn.js');
-const { ApproveSnapshots, offerSourceOf } = require('../dist/squad-approve-all.js');
-const { SquadArtifacts } = require('../dist/squad-artifacts.js');
-const { SquadCustomizations } = require('../dist/squad-customizations.js');
-const { SquadMemory } = require('../dist/squad-memory.js');
-const { workspaceKey } = require('../dist/squad-state.js');
-
-/** What went to the site, as { path, body }; `answerFor` may answer a request in its place. */
-let sent = [], answerFor;
-const realFetch = globalThis.fetch;
-globalThis.fetch = async (url, options = {}) => {
-  const path = String(url).replace(/^http:\/\/[^/]+/, ''), machine = Boolean(options.headers?.Authorization ?? options.headers?.authorization);
-  if (machine) sent.push({ path, body: options.body ? JSON.parse(options.body) : undefined, text: `${path} ${options.body ?? ''}` });
-  return (machine && answerFor?.(path, options.body)) || realFetch(url, options);
-};
-const pictures = name => sent.filter(({ path, body }) => path === '/api/ingest' && body && (!name || body.project.name === name)).map(({ body }) => body);
-const lastOf = name => pictures(name).at(-1);
-
-/** The site with linh, and a folder for the clones of linh's computer. */
-async function world(t) {
-  t.mock.timers.enable({ apis: ['setInterval'] });
-  sent = [];
-  answerFor = undefined;
-  const site = await withAdmin(t, undefined, Date.now()), root = realpathSync(mkdtempSync(join(tmpdir(), 'xdev-folders-')));
-  const linh = await site.addUser('linh', 'Member'), machine = await site.addMachine('linh'), links = [];
-  t.after(() => { for (const link of links) link.dispose(); rmSync(root, { recursive: true, force: true, maxRetries: 5 }); });
-  const clone = (name, remote = `https://git.example.com/shop/${name}.git`) => {
-    const path = join(root, name);
-    mkdirSync(path, { recursive: true });
-    execFileSync('git', ['init', '-q'], { cwd: path });
-    if (remote) execFileSync('git', ['remote', 'add', 'origin', remote], { cwd: path });
-    return { name, path };
-  };
-  /**
-   * A host with this workspace open. `like` is an earlier one with the same data folder; with `again` it is that host after a restart, with its agreement and
-   * token. `pick`: the names of the folders a person picks (default: what is picked beforehand).
-   */
-  const open = (folders, { like, again, here = 'window', token = machine.token, name = here === 'page' ? 'The xDev AI page' : 'VS Code', runs = like?.squad.runs ?? [], file = 'shop' } = {}) => {
-    const data = like?.data ?? mkdtempSync(join(root, 'data-'));
-    const self = { data, pick: undefined, asked: [], notices: [], calls: [], audited: [], errors: [] };
-    const host = stubHost({
-      folders, dataFolder: data, workspaceFile: `file://${join(root, `${file}.code-workspace`)}`,
-      answers: {
-        input: ({ title }) => /address/.test(title) ? site.base : token,
-        pick: items => items.find(item => item.way === (again ? 'keep' : 'token')) ?? items.find(item => item.way === 'token'),
-        pickMany(items, { title }) {
-          self.asked.push({ title, items });
-          if (/what else/.test(title)) return items.filter(item => self.share.includes(item.key));
-          if (/say yes/.test(title)) return items;
-          return items.filter(item => self.pick ? self.pick.includes(item.label) : item.picked);
-        },
-        notify(level, text, options = {}) {
-          (options.modal ? self.asked : self.notices).push({ level, text, ...options });
-          return options.modal ? options.buttons[0] : undefined;
-        }
-      }
-    });
-    if (again) {
-      host.store = like.host.store;
-      host.secrets = like.host.secrets;
-      host.settings = like.host.settings;
-    }
-    const squad = {
-      runs, busyRuns: [], approver: 'human', snapshot() { return { runs: this.runs, busyRuns: this.busyRuns, workflow: this.workflow, plan: this.plan, approver: this.approver }; },
-      currentStep: item => item.steps.findIndex(step => step.status !== 'done'), stepActivity: async () => undefined, workflowReport: () => '# Report', evidenceFile: () => ({ markdown: '# Evidence' }), defaultBudget: () => undefined,
-      runStep: async id => { self.calls.push(['runStep', id]); return { finished: new Promise(() => {}) }; },
-      approveSnapshots: new ApproveSnapshots(), pendingSource: () => ({ ...offerSourceOf(squad), maxParallel: 3, working: squad.busyRuns.length }), batchApplied() {},
-      customizations: new SquadCustomizations(host.store.workspaceState), memory: new SquadMemory(host.store.workspaceState), artifacts: new SquadArtifacts(join(root, 'artifacts', file))
-    };
-    if (like) Object.assign(squad, { workflow: like.squad.workflow, plan: like.squad.plan });
-    const link = createObserve(host, squad, { record: async (...entry) => { self.audited.push(entry); }, read: async () => self.audit ?? [] }, {
-      version: '1.0.0', here, turn: new ObserveTurn(join(data, 'squad-state', `${workspaceKey(host.workspace.identity())}.observe.json`), name),
-      overview: async () => ({ accounts: [{ name: 'Max', provider: 'Claude Code', plan: 'max', state: 'ok', windows: [{ label: '5h', usedPercent: 10 }] }], runs: squad.runs.map(item => ({ id: item.id, title: item.prompt, state: item.steps[0].question ? 'blocked' : 'working', question: item.steps[0].question })) })
-    });
-    links.push(link);
-    return Object.assign(self, {
-      host, squad, link, share: ['documents'],
-      connect: options => { Object.assign(self, options); return link.connect(); },
-      folders: pick => { self.pick = pick; return link.folders(); },
-      push: () => squad.observe.push(),
-      status: () => squad.observe.status(),
-      close: () => link.dispose(),
-      /** Looks again, as the host does every second, until `check` holds. */
-      async until(check, what) {
-        for (const end = Date.now() + 20_000; Date.now() < end;) {
-          t.mock.timers.tick(1_000);
-          await wait(10);
-          const value = await check();
-          if (value) return value;
-        }
-        return assert.fail(`Waited in vain for ${what}.`);
-      }
-    });
-  };
-  /** The runs on the site, as their project's name, by id; and what they cost. */
-  const state = async (who = site.admin) => (await who('/api/state')).data;
-  const shown = async () => {
-    const { runs, projects } = await state(), names = new Map(projects.map(item => [item.id, item.name]));
-    return Object.fromEntries(runs.map(item => [item.id, names.get(item.p)]).sort());
-  };
-  return { ...site, root, linh, machine, clone, open, state, shown, cost: async () => (await state()).runs.reduce((sum, item) => sum + item.cost, 0) };
-}
-
-const step = (extra = {}) => ({ role: 'Implement', profile: 'Max', brief: 'private', status: 'running', costUsd: 1, tokens: 10, ms: 60_000, attempts: 1, ...extra });
-const run = (id, folders, extra = {}) => ({
-  id, request: 'r', prompt: `Do ${id}`, time: Date.now() - 60_000, status: 'active', sessions: [], costUsd: 1, steps: [step()],
-  trees: [folders].flat().map(({ name, path }, at) => ({ target: at ? name : '.', repo: path, path: `${path}-wt-${id}`, base: 'b0', branch: `xdev/squad/${id}` })), ...extra
-});
-const waiting = (id, folders, extra = {}) => run(id, folders, { steps: [step({ status: 'pending', costUsd: undefined })], costUsd: 0, ...extra });
+const { lastOf, pictures, recordFile, run, step, traffic, waiting, world } = require('./project-folders.cjs');
 
 test('1, 2, 11: a first connect sends every folder that is picked as its own project, with its older runs; a run in two of them shows once', { timeout: 60_000 }, async t => {
   const w = await world(t), api = w.clone('shop-api'), web = w.clone('shop-web'), docs = w.clone('shop-docs', null);
@@ -144,11 +30,7 @@ test('1, 2, 11: a first connect sends every folder that is picked as its own pro
 test('3, 4: a workspace connected before goes on as it was until a person chooses; then new runs go to their folder, and older ones stay where they are', { timeout: 60_000 }, async t => {
   const w = await world(t), api = w.clone('shop-api'), web = w.clone('shop-web');
   const a = w.open([api, web], { runs: [run('one', api), run('two', web)] });
-  // An agreement of 0.44.0: no word of folders, and no record.
-  const extras = { activity: false, documents: true, library: false, approvals: false };
-  await a.host.store.workspaceState.update('xdevAi.observe.agreed', { base: w.base, ...extras });
-  await a.host.secrets.store('xdevAi.observe.connection', JSON.stringify({ base: w.base, token: w.machine.token }));
-  for (const [key, value] of Object.entries({ url: w.base, enabled: true, ...extras })) await a.host.settings.update(`xdevAi.observe.${key}`, value, 'workspace');
+  await a.connectedBefore();
   await a.push();
   const { source, ...body } = lastOf();
   assert.match(source, /^[0-9a-f]{16}$/);
@@ -198,7 +80,7 @@ test('5: a folder that is not picked, or was added later, is not sent: no reques
   again.audit = a.audit;
   a.close();
   await again.push();
-  for (const { text } of sent) assert.doesNotMatch(text, /quarry|latecomer|hidden|mixed|"later"/i);
+  for (const { text } of traffic.sent) assert.doesNotMatch(text, /quarry|latecomer|hidden|mixed|"later"/i);
   assert.deepEqual(await w.shown(), { one: 'shop-api' });
   const home = lastOf('shop-api');
   assert.match(home.runs[0].note, /^See <folder>\/a\.ts and shop-web\/b\.ts$/);
@@ -219,11 +101,7 @@ test('6: a daemon with an agreement from before sends only what goes to home, an
   const code = w.open([api, web], { runs: [run('one', api), run('old', web)] });
   const daemon = w.open([api, web], { like: code, here: 'page', token: pc.token });
   // Both were connected before the folders were chosen.
-  for (const [host, token] of [[code, w.machine.token], [daemon, pc.token]]) {
-    await host.host.store.workspaceState.update('xdevAi.observe.agreed', { base: w.base, activity: false, documents: false, library: false });
-    await host.host.secrets.store('xdevAi.observe.connection', JSON.stringify({ base: w.base, token }));
-    for (const [key, value] of Object.entries({ url: w.base, enabled: true })) await host.host.settings.update(`xdevAi.observe.${key}`, value, 'workspace');
-  }
+  for (const host of [code, daemon]) await host.connectedBefore();
   await code.push();
   await code.folders();
   code.squad.runs.push(run('new', web, { time: Date.now() + 1000 }));
@@ -304,7 +182,7 @@ test('9: two windows with one repository and other folders beside it: nothing of
 
 test('11: a second project that the site refuses does not hold up the first, and Team says why; a refused token stops all', { timeout: 60_000 }, async t => {
   const w = await world(t), api = w.clone('shop-api'), web = w.clone('shop-web');
-  answerFor = (path, body) => path === '/api/ingest' && body?.includes('"name":"shop-web"') && new Response(JSON.stringify({ error: 'This project is already sent to another workspace of this operations web.' }), { status: 409 });
+  traffic.answer = (path, body) => path === '/api/ingest' && body?.includes('"name":"shop-web"') && new Response(JSON.stringify({ error: 'This project is already sent to another workspace of this operations web.' }), { status: 409 });
   const a = w.open([api, web], { runs: [run('one', api), run('two', web)] });
   await a.connect();
   assert.deepEqual(await w.shown(), { one: 'shop-api' });
@@ -312,11 +190,11 @@ test('11: a second project that the site refuses does not hold up the first, and
   assert.equal(line.state, 'on');
   assert.match(line.text, /shop-web is not sent: The operations web answered 409: This project is already sent to another workspace/);
   assert.match((await a.status()).projects[1].lastError, /409/);
-  answerFor = () => new Response('{}', { status: 401 });
+  traffic.answer = () => new Response('{}', { status: 401 });
   await assert.rejects(a.push(), /did not accept the token/);
-  const count = sent.length;
+  const count = traffic.sent.length;
   await assert.rejects(a.push(), /did not accept the token/);
-  assert.equal(sent.length, count);
+  assert.equal(traffic.sent.length, count);
 });
 
 test('one folder is asked about nothing, and the record keeps a folder that is added later out', { timeout: 60_000 }, async t => {
@@ -335,7 +213,6 @@ test('one folder is asked about nothing, and the record keeps a folder that is a
   b.squad.runs.push(run('three', web, { time: Date.now() + 1000 }));
   await b.push();
   assert.equal((await w.shown()).three, 'shop-web');
-  const file = join(a.data, 'squad-state', `${workspaceKey(a.host.workspace.identity())}.folders.json`);
-  const [record] = Object.values(JSON.parse(readFileSync(file, 'utf8')));
+  const [record] = Object.values(JSON.parse(readFileSync(recordFile(a), 'utf8')));
   assert.deepEqual([record.folders.map(item => [item.name, item.sent]), /^[0-9a-f]{16}$/.test(record.source)], [[['shop-api', true], ['shop-web', true]], true]);
 });

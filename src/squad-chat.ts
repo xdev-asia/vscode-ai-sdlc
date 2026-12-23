@@ -27,7 +27,7 @@ import type { SpecSource } from './spec-kit';
 import { stagesOf, type EvidenceFile, type GateFrom, type RunGate, type StageRecord, type TraceRun, type VerifyCheck, type Workflow, type WorkflowStage } from './workflow';
 import {
   approvers, archiveChat, canContinue, chatPromptLimit, claudeAgent, continueLimit, defaultSquadOptions, disposableRun, fixRoundLimit, formatCost, formatTokens, heartbeatMs, liveItems, normalizeRun, parallelLimit,
-  handoffModes, memorySelectionModes, poolModes, responseLimit, runName, runTitle, settledAt, shorten, sinceLead, squadMetrics, stablePromptModes, staleMs, stepCheckModes, stepLogLimit, storageKey, templateModes, tokensUsed, workerCli, workerProviders,
+  handoffModes, memorySelectionModes, poolModes, responseLimit, runName, runTitle, setRuns, settledAt, shorten, sinceLead, squadMetrics, stablePromptModes, staleMs, stepCheckModes, stepLogLimit, storageKey, templateModes, tokensUsed, workerCli, workerProviders,
   type StepChecks, type StepFix, type StepRaise,
   workerRoles, type ActiveRun, type Agent, type AgentKind, type CliAgent, type GateOrigin, type GateVerdict, type InFlight, type Job, type LeadSession, type LegacyRun,
   type Plan, type ResumedSession, type RunRecord, type RunService, type RunSession, type RunStep, type RunTree, type SquadChatEntry, type SquadDelivery, type SquadNotion,
@@ -507,7 +507,7 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
     const branch = record.trees?.[0]?.branch;
     // A step still in a terminal with the knowledge repository is compared as at Finish run; the chat says what was seen.
     await removeChecked(this, record.id, (state, lines) => {
-      state.runs = (state.runs ?? []).filter(candidate => candidate.id !== id);
+      setRuns(state, (state.runs ?? []).filter(candidate => candidate.id !== id));
       state.entries.push({ author: 'Squad', text: branch ? `Removed the worktree${(record.trees?.length ?? 0) > 1 ? 's' : ''} and branch ${branch}.` : 'Removed the run.' });
       for (const line of lines) state.entries.push({ author: 'Squad', text: line });
       if (left.length) {
@@ -539,7 +539,7 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
     if (record.trees?.length) await this.host?.forgetSessions?.(record.trees.map(tree => tree.path), record.sessions).catch(() => undefined);
     await this.write(state => {
       if (!state.runs?.some(candidate => candidate.id === record.id)) return;
-      state.runs = state.runs.filter(candidate => candidate.id !== record.id);
+      setRuns(state, state.runs.filter(candidate => candidate.id !== record.id));
       const branch = record.trees?.[0]?.branch;
       state.entries.push({ author: 'Squad', text: `Cleaned up the run “${runName(record)}”${branch ? ` (${branch})` : ''} ${reason}; its work is merged or pushed.` });
     });

@@ -96,8 +96,8 @@ function fullProject(t, site) {
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   const folder = join(root, 'shop');
   mkdirSync(folder);
-  // The folders were chosen: one more is not sent, and one task of the plan works there.
-  const infra = join(root, 'infra'), record = { source: '5'.repeat(16), folders: [{ path: folder, name: 'shop', project: { id: 'c'.repeat(16), name: 'shop' }, sent: true, since: 0 }, { path: infra, name: 'infra', project: { id: 'd'.repeat(16), name: 'infra' }, sent: false }] };
+  // The folders were chosen: one more is not sent, and one task of the plan works there. Another one was chosen in the other host of the computer.
+  const infra = join(root, 'infra'), web = join(root, 'web'), record = { source: '5'.repeat(16), folders: [{ path: folder, name: 'shop', project: { id: 'c'.repeat(16), name: 'shop' }, sent: true, since: 0 }, { path: infra, name: 'infra', project: { id: 'd'.repeat(16), name: 'infra' }, sent: false }, { path: web, name: 'web', project: { id: 'e'.repeat(16), name: 'web' }, sent: true, since: 0 }] };
   mkdirSync(join(root, 'data', 'squad-state'), { recursive: true });
   writeFileSync(join(root, 'data', 'squad-state', `${workspaceKey(`file://${folder}`)}.folders.json`), JSON.stringify({ [`xdevAi.observe.folders ${site.base}`]: record }));
   const consent = { base: site.base, activity: true, documents: true, library: true, approvals: true, approvalKinds: ['plan', 'step', 'stage', 'merge', 'push', 'deploy'], folders: [] };
@@ -123,7 +123,8 @@ function fullProject(t, site) {
         run('blocked', { status: 'active', finished: undefined, steps: [{ ...step, status: 'blocked', question: 'Which port?' }] }),
         run('merged', { batch: 'batch-1', combinedInto: 'other', trees: [tree({ merged: now, pushed: { time: now - 1000, url }, deploy })], verify: { started: at, time: now, checks: [{ repo: '.', command: 'npm test', ok: true, code: 0, ms: 5, output: '' }] } }),
         run('forced', { trees: [tree({ merged: now })], override: { time: now, action: 'merge', actions: ['merge'], state: 'unchecked', reasons: ['No verify command ran on this run.'] } }),
-        run('ready', { trees: [tree()] }), run('pushed', { trees: [tree({ pushed: { time: now, url } })] }), run('elsewhere', { batch: 'batch-1', trees: [tree({ repo: infra })] })
+        run('ready', { trees: [tree()] }), run('pushed', { trees: [tree({ pushed: { time: now, url } })] }), run('elsewhere', { batch: 'batch-1', trees: [tree({ repo: infra })] }),
+        run('there', { trees: [tree(), tree({ target: 'web', repo: web })] })
       ],
       workflow: { id: 'w1', version: 2, brief: 'A shop', issue: { number: 7, title: 'A shop', url: 'https://git.example.com/i/7' }, approved: ['The requirements'], draft: 'The design', time: at, runs: ['merged'], planId: 'p0' },
       plan: {

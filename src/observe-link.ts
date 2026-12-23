@@ -4,8 +4,9 @@
  * in observe-command.ts; the daemon has one link for each project it has open.
  */
 import { randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, relative, sep } from 'node:path';
 import type { AuditEntry, AuditLog } from './audit';
 import { agreementRoots } from './command-agreement-read';
 import type { Host, HostDisposable, NotifyLevel } from './host';
@@ -21,21 +22,23 @@ import { hideFolders, mapTexts } from './observe-folders';
 import {
   artifactHash, emptyLibraryBase, libraryBase, libraryItem, libraryMark, noteHash, planCounts, planLibrarySync, type LibraryArtifact, type LibraryBase, type LibraryIndex, type LibraryLocal, type LibrarySkill
 } from './observe-library';
-import { folderOf, placesOf, projectOfRun, sentProjects, type AskedFolder, type FolderRecord, type ProjectName, type RunPlaces } from './observe-projects';
+import {
+  folderOf, mergeFolders, placeOfRun, placesOf, placesOfFolder, projectOfRun, readRecord, repositoryOf, sentProjects, type AskedFolder, type FolderRecord, type PlacedRun, type ProjectName
+} from './observe-projects';
 import { turnRenewMs, type ObserveTurn } from './observe-turn';
 import type { Overview } from './overview';
 import { artifactKinds, artifactLimit, isDigest, type StillThere } from './squad-artifacts';
 import { isDigestName } from './spec-digest';
 import { approveAllKinds, approveBatch, executeOffer, implementCommandsOf, offerSourceOf, pendingApprovals, type BatchKind, type PendingList, type PendingSource } from './squad-approve-all';
 import { skillHash } from './skill-sync';
-import { webBy, type RunRecord, type SquadChat } from './squad-chat';
+import { runName, webBy, type RunRecord, type SquadChat } from './squad-chat';
 import { resolveRepository, workspaceRepositories } from './squad-codegraph';
 import { skillDescriptionLimit, skillInstructionsLimit, skillLimit, skillNameLimit } from './squad-customizations';
 import { noteLimit, refusalStart, refusedSummary, type MemoryNote } from './squad-memory';
 import { FileMemento, workspaceKey } from './squad-state';
 import { pathKey } from './squad-worktree';
 import { gitIn } from './team-git';
-import { stagesOf, type Workflow } from './workflow';
+import { isEvidenceName, stagesOf, type Workflow } from './workflow';
 
 /** The token with the address it was issued for: it is never sent anywhere else. */
 const secretKey = 'xdevAi.observe.connection';
@@ -57,6 +60,8 @@ interface Consent {
   workspace?: string;
   /** The folders beside the home one that this host may send, by `pathKey`. Absent in an agreement from before folders were chosen. */
   folders?: string[];
+  /** The record of the folders as this host knew it last. Without it a record that is lost would read as folders that nobody chose, which are all sent. */
+  record?: FolderRecord;
 }
 /** The record of the folders (observe-projects.ts), per address of the site. */
 const foldersKey = (base: string) => `xdevAi.observe.folders ${base}`;
@@ -337,6 +342,8 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
   let lastLibrary = 0;
   let library: { time: number; summary: string; error?: string } | undefined;
   let syncing: Promise<Record<string, unknown>> | undefined;
+  /** What was chosen of the folders when that sync began. */
+  let syncingWith = '';
   const named = new Map<string, { time: number; project: ProjectName }>();
   const repositories = new Map<string, { time: number; found: boolean }>();
   const hashes = new Map<string, string>();
@@ -376,25 +383,51 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
   interface Routes {
     home: ProjectName;
     projects: ProjectName[];
+    /** Those that were asked about, home first, and then those of the workspace that nobody chose yet, which are not sent. */
     folders?: AskedFolder[];
-    /** The project of a run; undefined when it is not sent. */
-    run(run: RunRecord): ProjectName | undefined;
-    /** Whether every folder a plan works in is sent. */
-    plan(plan: Snapshot['plan']): boolean;
+    /** Whether this host sends every folder that can have a run. */
+    everything: boolean;
+    /** The project this host sends a run to; undefined when it does not send it. */
+    run(run: PlacedRun): ProjectName | undefined;
+    /** The project a run belongs to, also when only the other host of the computer may send it; undefined when it is not sent. */
+    place(run: PlacedRun): ProjectName | undefined;
+    /** Whether this host sends every folder a plan works in; with `other`, whether one of the two hosts of the computer does. */
+    plan(plan: Snapshot['plan'], other?: boolean): boolean;
+    /** Whether this host sends each of these repositories. Without them, as when nobody knows them, only when it sends everything. */
+    repositories(paths: readonly string[] | undefined): boolean;
     /** How many stages of the workflow may be sent with their texts: from the plan on they name repositories and runs, also of a folder that is not sent. */
     stages(workflow: Workflow, from: Pick<Snapshot, 'plan'> & { runs: readonly RunRecord[] }): number;
   }
 
-  const record = (base = agreed()?.base): FolderRecord | undefined => base === undefined ? undefined : folderStore.get<FolderRecord>(foldersKey(base));
+  /** What the file says that both hosts share, and what this host knew of it last. */
+  const sharedRecord = (base: string) => readRecord(folderStore.get(foldersKey(base)));
+  const ownRecord = (base: string) => agreed()?.base === base ? readRecord(agreed()?.record) : undefined;
+
+  /** The record of the folders. One that is lost and had the home folder alone says the same again; with more folders, a person has to choose. */
+  function record(base = agreed()?.base): FolderRecord | undefined {
+    if (base === undefined) return undefined;
+    const kept = sharedRecord(base), own = ownRecord(base);
+    return kept?.folders ? kept : own?.folders?.length === 1 ? own : kept ?? (own && { source: own.source });
+  }
+
+  /** Whether folders were chosen and nothing says any more which: the file is gone or damaged, or the workspace has another name. */
+  const isLost = (base: string) => !record(base)?.folders && Boolean(agreed()?.folders ?? ownRecord(base)?.folders);
 
   /** The id that tells this workspace from the other windows of the computer. A data folder that cannot be written keeps nobody from sending: it is then left out. */
   async function sourceOf(base: string): Promise<string | undefined> {
-    if (!record(base)) {
+    const now = record(base), kept = sharedRecord(base);
+    if (!now || !kept || (now.folders && !kept.folders)) {
       try {
-        await folderStore.update(foldersKey(base), { source: randomBytes(8).toString('hex') } satisfies FolderRecord);
+        await folderStore.update(foldersKey(base), now ?? { source: randomBytes(8).toString('hex') } satisfies FolderRecord);
       } catch { /* sent without one, as an older xDev AI does */ }
     }
     return record(base)?.source;
+  }
+
+  /** Keeps in the agreement what the record says now, for the day it is lost. */
+  function keepRecord(base: string): void {
+    const now = record(base), mine = agreed();
+    if (now && mine?.base === base && JSON.stringify(mine.record) !== JSON.stringify(now)) void workspaceState.update(consentKey, { ...mine, record: now } satisfies Consent);
   }
 
   /** The project of a folder, from its remote. `known` stands when git gives none, as for a folder that is gone. */
@@ -421,25 +454,76 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     return folders;
   }
 
+  /**
+   * The folders as they stand now: those that were asked about (`kept`), and then those of the workspace that nobody chose yet, which are not
+   * sent. A folder of the workspace goes with the one of the same git repository, since a run keeps only its repository; and with one that is
+   * gone from the disk and has the same git remote, since that one was moved here.
+   */
+  async function placed(kept: readonly AskedFolder[]): Promise<AskedFolder[]> {
+    const folders = kept.map(folder => ({ ...folder })), known = new Set(kept.map(folder => folder.path)), repositories = kept.map(folder => repositoryOf(folder.path));
+    for (const { name, path, key } of localFolders()) {
+      if (known.has(key)) continue;
+      known.add(key);
+      const repository = repositoryOf(path), project = await projectAt(path), same = repository === undefined ? -1 : repositories.indexOf(repository);
+      const moved = project.id === observeProject(undefined, basename(path)).id ? [] : folders.filter(folder => folder.project.id === project.id && !existsSync(folder.path));
+      const into = same >= 0 ? folders[same] : moved.every(folder => folder.sent === moved[0].sent) ? moved[0] : undefined;
+      if (into) into.also = [...into.also ?? [], key];
+      else {
+        folders.push({ path: key, name, project, sent: false });
+        repositories.push(repository);
+      }
+    }
+    return folders;
+  }
+
+  /** What a folder is called here: the names of the folders of the workspace that it stands for, else the one it had. */
+  function namesOf(folder: AskedFolder): string[] {
+    const here = localFolders().filter(({ key }) => placesOfFolder(folder).includes(key)).sort((a, b) => Number(b.key === folder.path) - Number(a.key === folder.path));
+    return here.length ? [...new Set(here.map(({ name }) => name))] : [folder.name];
+  }
+
+  /** The folders with what a person can choose of them. */
+  async function standing(base = agreed()?.base) {
+    const chosen = await chosenFolders(base), [first] = localFolders(), kept = chosen ?? (base === undefined ? undefined : ownRecord(base)?.folders)
+      ?? (first ? [{ path: first.key, name: first.name, project: await projectAt(first.path), sent: true }] : []);
+    const folders = await placed(kept), asked = new Set(kept.map(folder => folder.path)), here = new Set(localFolders().map(folder => folder.key));
+    const beside = folders.slice(1).filter(folder => placesOfFolder(folder).some(place => here.has(place)));
+    // A folder of documents only has no runs to ask about.
+    const found = await Promise.all(beside.map(folder => asked.has(folder.path) || hasRepository(folder.path))), choices = beside.filter((_, at) => found[at]);
+    // Those that were asked about come first: one that is added later does not take the place of another.
+    return { folders, asked, chosen: Boolean(chosen), choices: choices.slice(0, foldersMost - 1), over: choices.slice(foldersMost - 1) };
+  }
+
   /** Whether this host sends a folder. One whose agreement is from before the folders were chosen sends the home one. */
   const sendsFolder = (folder: AskedFolder | undefined, folders: readonly AskedFolder[], mine = agreed()?.folders) =>
     folder !== undefined && (folder === folders[0] || (folder.sent && mine?.includes(folder.path) === true));
 
   async function routes(): Promise<Routes> {
-    const folders = await chosenFolders(), mine = agreed()?.folders;
-    if (!folders) {
-      const home = await projectAt(workspaceFolder() ?? '');
-      return { home, projects: [home], run: () => home, plan: () => true, stages: () => Number.POSITIVE_INFINITY };
+    const kept = await chosenFolders(), mine = agreed()?.folders;
+    if (!kept) {
+      const home = await projectAt(workspaceFolder() ?? ''), all = () => home;
+      return { home, projects: [home], everything: true, run: all, place: all, plan: () => true, repositories: () => true, stages: () => Number.POSITIVE_INFINITY };
     }
-    const run = (item: RunRecord) => projectOfRun(item, folders, mine);
-    const plan = (item: Snapshot['plan']) => (item?.jobs ?? []).every(job => {
+    const folders = await placed(kept), sends = (path: string) => sendsFolder(folderOf(path, folders), folders, mine);
+    const everything = (await Promise.all(folders.map(async (folder, at) => sendsFolder(folder, folders, mine) || (at >= kept.length && !await hasRepository(folder.path))))).every(Boolean);
+    // Asked many times for the same runs while a picture is made, and each time the disk says where a folder really is.
+    const once = (find: (run: PlacedRun) => ProjectName | undefined) => {
+      const known = new Map<PlacedRun, ProjectName | undefined>();
+      return (item: PlacedRun) => known.has(item) ? known.get(item) : (known.set(item, find(item)), known.get(item));
+    };
+    const run = once(item => projectOfRun(item, folders, mine)), place = once(item => placeOfRun(item, folders));
+    const plan = (item: Snapshot['plan'], other = false) => (item?.jobs ?? []).every(job => {
       const path = job.kind === 'claude' ? resolveRepository(agreementRoots(host), job.repo ?? '.') : undefined;
-      return job.kind !== 'claude' || (path !== undefined && sendsFolder(folderOf(path, folders), folders, mine));
+      return job.kind !== 'claude' || (path !== undefined && (other ? folderOf(path, folders)?.sent === true : sends(path)));
     });
     return {
-      home: folders[0].project, projects: sentProjects(folders, mine), folders, run, plan,
+      home: folders[0].project, projects: sentProjects(folders, mine), folders, everything, run, place, plan,
+      repositories: paths => paths ? paths.every(sends) : everything,
       stages(workflow, from) {
-        const whole = from.runs.every(item => !workflow.runs?.includes(item.id) || run(item)) && (!workflow.planId || workflow.planId !== from.plan?.id || plan(from.plan));
+        const whole = (workflow.runs ?? []).every(id => {
+          const item = from.runs.find(known => known.id === id) ?? workflow.left?.[id];
+          return item ? run(item) !== undefined : everything;
+        }) && (!workflow.planId || workflow.planId !== from.plan?.id || plan(from.plan));
         const first = stagesOf(workflow).findIndex(stage => stage.kind !== 'text');
         return whole || first < 0 ? Number.POSITIVE_INFINITY : first;
       }
@@ -542,8 +626,8 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     return offers;
   }
 
-  /** The server to send to, or why nothing is sent. */
-  async function connection(): Promise<Link | { reason: string }> {
+  /** The server to send to, or why nothing is sent. `lost`: it could be sent to, if a person chose the folders again. */
+  async function connection(): Promise<Link | { reason: string; lost?: Link }> {
     if (ended) return { reason: 'This project is closed.' };
     // Before the setting: the daemon does not read the settings of a project that is not trusted.
     if (!host.workspace.trusted()) return { reason: `Trust this ${workspace} to send it to the operations web.` };
@@ -558,13 +642,18 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     const link = savedLink(await host.secrets.get(secretKey));
     if (!link || link.base !== base) return { reason: `No token is saved for this address. ${connectNow} and ${page ? 'sign in' : 'type the token'} there.` };
     if (agreed()?.base !== base) return { reason: `Sending this project to that address was not agreed to yet. ${connectNow}.` };
+    if (isLost(base)) return { reason: `Which folders are sent is not known any more: the record of them on this computer is gone or damaged. ${page ? 'Press' : 'Run'} ${foldersPlace} to choose them again.`, lost: link };
     return link;
   }
 
-  /** Ends a sync under way when what it started with holds no longer: the person disconnected, took the trust back, or shares no library. */
-  function mayGoOn(link: Link): void {
+  /** What a person chose of the folders, as it counts now. */
+  const choice = () => JSON.stringify([record()?.folders?.map(({ path, sent, since }) => [path, sent, since]), agreed()?.folders]);
+
+  /** Ends a sync under way when what it started with holds no longer: the person disconnected, took the trust back, shares no library, or chose other folders. */
+  function mayGoOn(link: Link, chosen: string): void {
     const reason = ended ? 'This project is closed.' : !host.workspace.trusted() ? `This ${workspace} is not trusted any more.`
-      : !flag('enabled') || agreed()?.base !== link.base ? 'This project is not sent to the operations web any more.' : !flag('library') ? 'The library is not shared any more.' : undefined;
+      : !flag('enabled') || agreed()?.base !== link.base ? 'This project is not sent to the operations web any more.' : !flag('library') ? 'The library is not shared any more.'
+        : choice() !== chosen ? 'Other folders were chosen meanwhile.' : undefined;
     if (reason) throw new Error(`The sync stopped. ${reason}`);
   }
 
@@ -591,35 +680,62 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     return steps;
   }
 
-  /** The folders of this computer do not leave it: a title, a question or an error can name one. The library is sent as it is, since it comes back. */
-  let hiding: { key: string; hide(text: string): string } | undefined;
-  function hide(): (text: string) => string {
-    // The name of a folder that is not sent stays here too.
-    const chosen = record()?.folders, mine = agreed()?.folders;
-    const as = (name: string, folder: AskedFolder | undefined) => !chosen || (folder && (folder === chosen[0] || (folder.sent && (!mine || mine.includes(folder.path))))) ? name : '<folder>';
-    const own = [
-      ...localFolders().map(({ name, path, key }) => ({ path, as: as(name, chosen?.find(folder => folder.path === key)) })),
-      ...(chosen ?? []).map(folder => ({ path: folder.path, as: as(folder.name, folder) }))
+  /** Every folder that a text of this workspace can name, and whether its name may be sent: the other host of the computer may have sent it too. */
+  function nameable(folders: readonly AskedFolder[]): { name: string; path: string; open: boolean }[] {
+    const mine = agreed()?.folders, open = (folder: AskedFolder | undefined) => folder !== undefined && (folder === folders[0] || (folder.sent && (!mine || mine.includes(folder.path))));
+    return [
+      ...localFolders().map(({ name, path, key }) => ({ name, path, open: open(folders.find(folder => placesOfFolder(folder).includes(key))) })),
+      ...folders.map(folder => ({ name: folder.name, path: folder.path, open: open(folder) }))
     ];
-    const key = JSON.stringify(own);
-    if (hiding?.key !== key) hiding = { key, hide: hideFolders([...own, { path: host.paths.dataFolder(), as: '<data>' }, { path: homedir(), as: '~' }]) };
+  }
+
+  /**
+   * The folders of this computer do not leave it: a title, a question or an error can name one. The library is sent as it is, since it comes back.
+   * With `near`, a path from one folder to another that is not sent loses its name too, as people and agents write it: `../quarry/a.ts`.
+   */
+  let hiding: { key: string; hide(text: string): string } | undefined;
+  function hide(folders: readonly AskedFolder[] | undefined = record()?.folders, near = true): (text: string) => string {
+    const all = folders ? nameable(folders) : localFolders().map(({ name, path }) => ({ name, path, open: true }));
+    const key = JSON.stringify([all, near, Math.floor(Date.now() / folderMs)]);
+    if (hiding?.key === key) return hiding.hide;
+    const open = all.filter(folder => folder.open), called = ({ name, path }: { name: string; path: string }) => [name, basename(path)];
+    const known = new Set(open.flatMap(called).map(name => name.toLowerCase()));
+    const names = (folder: typeof all[number]) => {
+      const any = [...new Set(called(folder))].filter(name => !known.has(name.toLowerCase())), at = pathKey(folder.path);
+      // A folder that is sent can have one of the same name in it, which a path from there means.
+      const own = (name: string) => open.some(({ path }) => existsSync(join(path, name)) && pathKey(join(path, name)) !== at);
+      return { any, start: [...any, ...open.map(({ path }) => relative(pathKey(path), at)).filter(path => path.includes(sep) && !path.startsWith('..'))].filter(name => !own(name)) };
+    };
+    // The name of a folder that is not sent stays here too.
+    const own = all.map(folder => folder.open ? { path: folder.path, as: folder.name } : { path: folder.path, as: '<folder>', ...(near ? { names: names(folder) } : {}) });
+    hiding = { key, hide: hideFolders([...own, { path: host.paths.dataFolder(), as: '<data>' }, { path: homedir(), as: '~' }]) };
     return hiding.hide;
   }
 
-  /** An error in the audit log can name a folder that is not sent without its path. */
-  function withoutNames(entries: AuditEntry[], folders: readonly AskedFolder[]): AuditEntry[] {
-    const sent = folders.filter(folder => sendsFolder(folder, folders)), kept = new Set(sent.map(folder => folder.path)), known = new Set(sent.map(folder => folder.name.toLowerCase()));
-    const names = [...folders, ...localFolders().map(({ name, key }) => ({ name, path: key }))].filter(folder => !kept.has(folder.path) && !known.has(folder.name.toLowerCase())).map(folder => folder.name);
-    if (!names.length) return entries;
-    const named = new RegExp(`(?<![\\p{L}\\p{N}_-])(?:${names.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?![\\p{L}\\p{N}_-])`, 'iu');
-    return entries.map(entry => entry.error && named.test(entry.error) ? { ...entry, error: 'It names a folder that is not sent.' } : entry);
+  /** An error in the audit log can name a folder that is not sent without its path, and a run in one by its title, its branch or its id. */
+  function withoutNames(entries: AuditEntry[], to: Routes, runs: readonly RunRecord[]): AuditEntry[] {
+    if (!to.folders || to.everything) return entries;
+    const all = nameable(to.folders), known = new Set(all.filter(folder => folder.open).map(folder => folder.name.toLowerCase()));
+    const names = all.filter(folder => !folder.open && !known.has(folder.name.toLowerCase())).map(folder => folder.name);
+    const named = names.length ? new RegExp(`(?<![\\p{L}\\p{N}_-])(?:${names.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?![\\p{L}\\p{N}_-])`, 'iu') : undefined;
+    const sent = new Set(runs.filter(run => to.run(run)).map(run => run.id));
+    // An error quotes a title, which may be cut there.
+    const marks = runs.filter(run => !sent.has(run.id)).flatMap(run => [`“${runName(run).slice(0, 24)}`, run.id, ...(run.trees ?? []).map(tree => tree.branch)]);
+    const about = ({ details }: AuditEntry) => [details?.runId, ...(Array.isArray(details?.runIds) ? details.runIds as unknown[] : [])].filter(id => typeof id === 'string');
+    return entries.map(entry => !entry.error ? entry : named?.test(entry.error) ? { ...entry, error: 'It names a folder that is not sent.' }
+      : about(entry).some(id => !sent.has(id as string)) || marks.some(mark => entry.error!.includes(mark)) ? { ...entry, error: 'It is about work that is not sent.' } : entry);
   }
 
-  /** What each project is sent, home first. */
-  async function pictures(base: string): Promise<{ project: ProjectName; body: ObservePayload }[]> {
-    const snapshot = squad.snapshot(), { workflow } = snapshot;
+  /** What the site was told last of each project: its runs and its workflow, by their ids. `toldAt` is the address of that site. */
+  const toldOf = new Map<string, { project: ProjectName; ids: string[] }>();
+  let toldAt: string | undefined;
+
+  /** What each project is sent, home first. `last`: it is sent no more, but the site still waits for the answer to a yes there. */
+  async function pictures(base: string): Promise<{ project: ProjectName; body: ObservePayload; last?: true }[]> {
+    const snapshot = squad.snapshot(), { workflow, plan } = snapshot;
     const [view, all, to, source] = await Promise.all([parts.overview(), audit.read(100), routes(), sourceOf(base)]);
-    const entries = to.folders ? withoutNames(all, to.folders) : all, places = to.folders ? placesOf(snapshot.runs, workflow, to.run) : undefined;
+    // Where each run belongs is the same for both hosts of this computer, so that nothing comes and goes with the turn. What this one sends of it is less.
+    const entries = withoutNames(all, to, snapshot.runs), places = to.folders ? placesOf(snapshot.runs, workflow, to.place) : undefined;
     const stages = workflow ? to.stages(workflow, snapshot) : 0, whole = stages === Number.POSITIVE_INFINITY;
     let report: string | undefined;
     let evidence: string | undefined;
@@ -635,26 +751,34 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
         // No evidence file yet: the other documents are sent without it.
       }
     }
-    const steps = flag('activity') ? await live(snapshot.busyRuns) : [], offers = await offersToSend(to), hidden = hide();
-    const gone = new Set(places ? snapshot.runs.filter(run => !places.of.has(run.id)).map(run => run.id) : []);
-    return to.projects.map(project => {
-      const home = project.id === to.home.id, runs = places ? snapshot.runs.filter(run => places.of.get(run.id)?.id === project.id) : snapshot.runs, own = new Set(runs.map(run => run.id));
-      const linked = workflow?.runs?.filter(id => home ? !gone.has(id) : own.has(id));
-      const decided = answers.filter(item => item.project === project.id).map(item => item.answer);
+    const steps = flag('activity') ? await live(snapshot.busyRuns) : [], offers = await offersToSend(to), hidden = hide(to.folders);
+    const planned = to.plan(plan), kept = new Map<string, PlacedRun>([...Object.entries(workflow?.left ?? {}), ...snapshot.runs.map(run => [run.id, run] as const)]);
+    const common = { extension: parts.version, source, overview: view, currentStep: (run: RunRecord) => squad.currentStep(run) };
+    const answersOf = (project: string) => answers.filter(item => item.project === project).map(item => item.answer);
+    const sending = to.projects.map(project => {
+      const home = project.id === to.home.id, here = snapshot.runs.filter(run => to.place(run)?.id === project.id), runs = here.filter(run => to.run(run)), own = new Set(runs.map(run => run.id));
+      // A run that is gone and that nobody knows the place of is of the home project, as the workflow is.
+      const linked = workflow?.runs?.filter(id => { const run = kept.get(id), where = run ? to.place(run) : to.home; return where && (home || where.id === project.id); });
+      const elsewhere = [...here.filter(run => !own.has(run.id)).map(run => run.id), ...(home && workflow && !planned && to.plan(plan, true) ? [workflow.id] : [])];
       return {
         project,
         body: mapTexts(observePayload({
-          extension: parts.version, source, project, homeName: to.home.name, places, overview: view, runs, currentStep: run => squad.currentStep(run),
+          ...common, project, places, nameOf: path => to.folders && folderOf(path, to.folders)?.project.name, elsewhere, runs,
           // Another project that has a run of the workflow gets its name and stage only: its draft and its plan wait in one place.
-          workflow: !workflow ? undefined : home ? { ...workflow, ...(linked ? { runs: linked } : {}) } : linked?.length ? { ...workflow, runs: linked, draft: undefined, planId: undefined } : undefined,
-          planTasks: home ? snapshot.plan?.jobs.length ?? 0 : 0,
+          workflow: !workflow ? undefined : home ? { ...workflow, ...(linked ? { runs: linked } : {}), ...(planned ? {} : { planId: undefined }) }
+            : linked?.length ? { ...workflow, runs: linked, draft: undefined, planId: undefined } : undefined,
+          planTasks: home && planned ? plan?.jobs.length ?? 0 : 0,
           roleModels: roleSetting('workerModels'), roleEfforts: roleSetting('workerEfforts'), audit: home ? entries : [],
-          live: steps.filter(step => !places || own.has(step.run)),
+          live: steps.filter(step => own.has(step.run)),
           documents: home && workflow && flag('documents') ? observeDocuments({ ...workflow, approved: workflow.approved.slice(0, stages) }, report, evidence) : undefined,
-          offers: offers.get(project.id), decided: decided.length ? decided : undefined
+          offers: offers.get(project.id), decided: answersOf(project.id)
         }), hidden)
       };
     });
+    const over = [...toldOf].filter(([id]) => !to.projects.some(project => project.id === id) && answersOf(id).length).map(([id, { project, ids }]) => ({
+      project, last: true as const, body: mapTexts(observePayload({ ...common, project, runs: [], elsewhere: ids, planTasks: 0, audit: [], decided: answersOf(id) }), hidden)
+    }));
+    return [...sending, ...over];
   }
 
   const linkKey = (link: Link) => `${link.base}\n${link.token}`;
@@ -677,8 +801,8 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     return sender;
   }
 
-  async function localLibrary(): Promise<LibraryLocal> {
-    const artifacts: { name: string; hash: string }[] = [];
+  async function localLibrary(): Promise<Omit<LibraryLocal, 'artifacts'> & { artifacts: { name: string; hash: string; repos?: string[] }[] }> {
+    const artifacts: { name: string; hash: string; repos?: string[] }[] = [];
     for (const artifact of await squad.artifacts?.list() ?? []) {
       // Spec digests stay on this machine: not sent, and so never removed on the server when one is removed here.
       if (isDigest(artifact)) continue;
@@ -690,7 +814,7 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
         hash = artifactHash(artifact.kind, artifact.description ?? '', read.content);
         hashes.set(key, hash);
       }
-      artifacts.push({ name: artifact.name, hash });
+      artifacts.push({ name: artifact.name, hash, repos: artifact.repos });
     }
     return { skills: squad.customizations.read().skills, memory: squad.memory.read(), artifacts };
   }
@@ -720,9 +844,9 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     if (saved?.server === link.base && saved.hash === hash && Date.now() - saved.at < knowledgeAgainMs) return;
     const report = { at: Date.now(), head: found.index.head, documents: found.index.total };
     try {
-      const where = await project(), index = { ...found.index, entries: found.index.entries.map(entry => ({ ...entry, title: redactSecrets(entry.title) })) };
-      mayGoOn(link);
-      const answer = await request(link, '/api/machine/knowledge', { v: 1, project: where, knowledge: mapTexts(index, hide()) });
+      const chosen = choice(), to = await routes(), where = to.home, index = { ...found.index, entries: found.index.entries.map(entry => ({ ...entry, title: redactSecrets(entry.title) })) };
+      mayGoOn(link, chosen);
+      const answer = await request(link, '/api/machine/knowledge', { v: 1, project: where, knowledge: mapTexts(index, hide(to.folders, false)) });
       if (answer.status !== 200) {
         knowledgeSent = { ...report, error: answer.status === 404 || answer.status === 403 ? 'This operations web does not take a knowledge list yet. Update the server.' : serverError(answer).message };
         return;
@@ -754,8 +878,8 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
    * text here get the team's.
    */
   async function syncPass(link: Link, take = false): Promise<Pass> {
-    const where = await project();
-    mayGoOn(link);
+    const chosen = choice(), to = await routes(), where = to.home;
+    mayGoOn(link, chosen);
     // Read before the site is asked: another window of this data folder may sync meanwhile, and its record would be newer than the answer.
     const saved = shared.get<Agreed>(libraryKey);
     const read = await request(link, `/api/machine/library?project=${where.id}`);
@@ -765,7 +889,7 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     await squad.memory.reload();
     const documentsLost = !(await squad.artifacts?.readable() ?? true), local = await localLibrary();
     // Nothing waits from here until the skills are written: one that a person saves meanwhile would be lost.
-    mayGoOn(link);
+    mayGoOn(link, chosen);
     // A server that lost its library, or came back from a backup, must not look like teammates who deleted everything: then nothing is
     // removed here. The number of changes alone does not tell: the others may have made more since the backup than this machine knew.
     // The library of another project, as when the repository moved to another address, is another library.
@@ -811,7 +935,11 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
       }
     }
     const planned = (notes: readonly MemoryNote[]) => notes.filter(note => !aside.has(note.id) && !Object.hasOwn(away, note.id));
-    const plan = planLibrarySync({ ...local, memory: planned(local.memory) }, { ...remote, memory: planned(remote.memory) }, before);
+    // An artifact that tells of a repository that is not sent stays here, and what the site has under its name is left alone. An evidence file of an
+    // older version does not say which ones it tells of: only a text that the site has already goes on.
+    const held = new Set(local.artifacts.filter(({ name, hash, repos }) => !to.repositories(repos ?? (isEvidenceName(name) && hash !== before.artifacts[name.toLowerCase()] ? undefined : []))).map(({ name }) => name.toLowerCase()));
+    const open = <T extends { name: string }>(items: readonly T[]) => items.filter(({ name }) => !held.has(name.toLowerCase()));
+    const plan = planLibrarySync({ ...local, memory: planned(local.memory), artifacts: open(local.artifacts) }, { ...remote, memory: planned(remote.memory), artifacts: open(remote.artifacts) }, before);
     // What the plan wants; an item that could not be saved here, or that the server did not take, is taken off below.
     const counts = planCounts(plan);
     counts.received = plan.skills.pulled + plan.skills.conflicts;
@@ -919,10 +1047,10 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
       }
       // Half a character, in a name that a site of before cut: no address can hold it, and the other items go on.
       if (/\p{Surrogate}/u.test(item.name)) continue;
-      mayGoOn(link);
+      mayGoOn(link, chosen);
       const got = await request(link, `/api/machine/artifact?project=${where.id}&name=${encodeURIComponent(item.name)}`);
       const content = (got.data.artifact as { content?: unknown } | undefined)?.content;
-      mayGoOn(link);
+      mayGoOn(link, chosen);
       if (got.status !== 200 || typeof content !== 'string') continue;
       counts.received += await squad.artifacts?.save({ name: item.name, kind: item.kind, description: item.description, content }, item.by ?? 'Teammate', undefined, true, sameArtifact(item.name))
         .then(() => {
@@ -968,7 +1096,7 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     counts.sent = plan.skills.upsert.length + plan.memory.upsert.length + batches.flat().length;
     if (sending) await rememberTaken();
     for (const [at, batch] of (sending ? batches : []).entries()) {
-      mayGoOn(link);
+      mayGoOn(link, chosen);
       const answer = await request(link, '/api/machine/library', {
         v: 1, project: where, ...(at === 0 ? first : {}), artifacts: { upsert: batch, ...removal('artifact', at === 0 ? plan.artifacts.remove : []) }
       });
@@ -1042,10 +1170,12 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
   }
 
   async function syncLibrary(link: Link, take = false): Promise<Record<string, unknown>> {
-    // One that is under way was not asked to take the team's texts.
-    while (take && syncing) await syncing.catch(() => undefined);
+    // One that is under way was not asked to take the team's texts, or it began with other folders.
+    while (syncing && (take || syncingWith !== choice())) await syncing.catch(() => undefined);
     lastLibrary = Date.now();
+    syncingWith = choice();
     syncing ??= syncLibraryWith(link, take).catch((error: unknown) => {
+      if (syncingWith !== choice()) lastLibrary = 0;
       library = { time: Date.now(), summary: library?.summary ?? '', error: error instanceof Error ? error.message : String(error) };
       throw error;
     }).finally(() => { syncing = undefined; });
@@ -1072,24 +1202,39 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     const link = await connection();
     if ('reason' in link) {
       parts.turn?.release();
+      if (link.lost) tellLost(link.reason);
       if (force) throw new Error(link.reason);
       return { result: 'waiting' };
     }
+    keepRecord(link.base);
     if (await elsewhere(link)) {
       if (force) throw new Error(sentElsewhere());
       return { result: 'waiting' };
     }
-    const sending = await pictures(link.base);
+    if (toldAt !== link.base) {
+      // What was told, and an answer that did not arrive, is between this computer and that site.
+      toldOf.clear();
+      answers = [];
+      toldAt = link.base;
+    }
+    const chosen = choice(), sending = await pictures(link.base);
     // The project may have been closed or disconnected, or its trust taken back, while its picture was put together.
     const now = await connection();
     if ('reason' in now || linkKey(now) !== linkKey(link)) return { result: 'waiting' };
-    sentTo = sending.map(item => item.project);
-    for (const id of senders.keys()) if (!sentTo.some(project => project.id === id)) senders.delete(id);
+    // Or a person chose other folders: a picture of the ones of before is not sent.
+    if (choice() !== chosen) return round(force);
+    sentTo = sending.filter(item => !item.last).map(item => item.project);
+    for (const id of senders.keys()) if (!sending.some(({ project }) => project.id === id)) senders.delete(id);
+    // An answer about a project of which the site was told nothing has nowhere to go.
+    answers = answers.filter(item => sending.some(({ project }) => project.id === item.project));
     // Side by side: each has its own retry, and a site that does not answer holds each up for as long.
     const results = await Promise.all(sending.map(({ project, body }) => senderFor(link, project.id).send(body, force)));
     // Of this round: another one may end while this one waits for the library. What went wrong with another project than home is said beside it.
     const result = results.includes('rejected') ? 'rejected' : results[0] === 'unchanged' && results.includes('sent') ? 'sent' : results[0];
     lastResult = result;
+    for (const [at, { project, body, last }] of sending.entries()) {
+      if (!last && (results[at] === 'sent' || results[at] === 'unchanged')) toldOf.set(project.id, { project, ids: [...body.runs.map(run => run.id), ...(body.workflow ? [body.workflow.id] : []), ...(body.elsewhere ?? [])] });
+    }
     if (result === 'rejected') parts.turn?.release();
     // The answers to decisions that this picture carried are with the server now.
     const told = new Set(sending.flatMap(({ body }, at) => results[at] === 'sent' ? (body.decided ?? []).map(item => item.id) : []));
@@ -1179,107 +1324,149 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     return found;
   }
 
-  /** The folders of the workspace beside the home one that a person can choose. */
-  async function otherFolders(base = agreed()?.base): Promise<ReturnType<typeof localFolders>> {
-    const local = localFolders(), home = record(base)?.folders?.[0].path ?? local[0]?.key;
-    const others = local.filter((folder, at) => folder.key !== home && local.findIndex(other => other.key === folder.key) === at);
-    const found = await Promise.all(others.map(folder => hasRepository(folder.path)));
-    return others.filter((_, at) => found[at]);
+  /** Whether something of this workspace was sent to that address before. */
+  const sentBefore = (base: string) => agreed()?.base === base || record(base) !== undefined || shared.get<{ server?: string }>(libraryKey)?.server === base;
+
+  const mostText = (names: readonly string[]) => names.length ? `Not sent, as at most ${foldersMost} folders of a workspace are: ${names.join(', ')}.` : '';
+
+  /** The team library takes the list of the knowledge repository along, also when its folder is not sent. Its name, when that is so. */
+  function knowledgeUnsent(folders: readonly AskedFolder[], sends: (folder: AskedFolder) => boolean): string | undefined {
+    const root = chosenKnowledge(host)?.root, folder = root && folders.find(item => placesOfFolder(item).includes(pathKey(root)));
+    return folder && !sends(folder) ? namesOf(folder)[0] : undefined;
+  }
+  const knowledgeText = (name: string | undefined) => name ? `The team library sends the address of ${name}, the knowledge repository, and the paths and titles of its documents.` : '';
+
+  /** What a person agrees to of the folders; empty with only one. */
+  function foldersText(answer: readonly AskedFolder[], over: readonly AskedFolder[], before: boolean, library: boolean): string {
+    const [home, ...others] = answer, called = (folder: AskedFolder) => folder.project.name === folder.name ? folder.name : `${folder.name} (project ${folder.project.name})`;
+    const sent = others.filter(folder => folder.sent), not = others.filter(folder => !folder.sent).flatMap(namesOf), late = before ? sent.filter(folder => folder.since === undefined).map(folder => folder.name) : [];
+    const beside = [home, ...sent].flatMap(folder => namesOf(folder).slice(1).map(name => `${name} is in the git repository of ${namesOf(folder)[0]}, so it is sent with it.`));
+    return !others.length && !beside.length && !over.length ? '' : [
+      sent.length ? `Folders that are sent, each as its own project: ${[home, ...sent].map(called).join(', ')}. The workflow with its documents, the library and the audit log go to ${home.name}.` : `Only the folder ${home.name} is sent.`,
+      late.length ? `Runs in ${late.join(', ')} that started before now go to ${home.name}.` : '',
+      not.length ? `Not sent: ${not.join(', ')}. A run or a plan that works in one of them is not sent either.` : '',
+      mostText(over.flatMap(namesOf)), ...beside, library ? knowledgeText(knowledgeUnsent(answer, folder => folder.sent)) : ''
+    ].filter(Boolean).join(' ');
   }
 
   /**
    * Asks which folders are sent beside the home one, each as its own project; undefined when cancelled. Nothing is asked with one folder,
-   * but it is recorded too: a folder that is added later is then not sent without a yes.
+   * but it is recorded too: a folder that is added later is then not sent without a yes. `library`: whether the team library is shared.
    */
-  async function askFolders(base: string): Promise<{ folders: AskedFolder[]; mine: string[] } | undefined> {
-    const kept = await chosenFolders(base), first = localFolders()[0];
-    const home: AskedFolder = kept?.[0] ?? { path: first.key, name: first.name, project: await projectAt(first.path), sent: true };
-    const items = await Promise.all((await otherFolders(base)).slice(0, foldersMost - 1).map(async folder => {
-      const before = kept?.find(item => item.path === folder.key);
-      return { folder, before, project: await projectAt(folder.path, before?.project), remote: Boolean((await gitIn(folder.path, 10_000)(['remote', 'get-url', 'origin']).catch(() => '')).trim()) };
+  async function askFolders(base: string, library: boolean): Promise<{ answer: AskedFolder[]; text: string } | undefined> {
+    const { folders: [home, ...others], asked, choices, over } = await standing(base), before = sentBefore(base), root = chosenKnowledge(host)?.root;
+    const items = await Promise.all(choices.map(async folder => {
+      const [name, ...beside] = namesOf(folder), same = folder.project.id === home.project.id, documents = root !== undefined && placesOfFolder(folder).includes(pathKey(root));
+      const remote = same || Boolean((await gitIn(folder.path, 10_000)(['remote', 'get-url', 'origin']).catch(() => '')).trim());
+      return {
+        key: folder.path, label: name, description: folder.project.name === name ? undefined : folder.project.name,
+        detail: [
+          // What was sent before folders were chosen is in the home project and stays there.
+          same ? `The same project as ${home.name}.` : before && folder.since === undefined ? `Runs from now on go to a project of their own, earlier ones to ${home.name}.` : 'Its runs go to a project of their own.',
+          beside.length ? `So do those of what else is open in the same git repository: ${beside.join(', ')}.` : '',
+          remote ? '' : `It has no git remote, so a teammate’s folder that is also named ${name} is the same project.`,
+          documents && library ? 'It is the knowledge repository: the team library sends its address, and the paths and titles of its documents, also when it is not picked.' : ''
+        ].filter(Boolean).join(' '),
+        picked: asked.has(folder.path) ? folder.sent : !documents
+      };
     }));
-    const documents = chosenKnowledge(host)?.root;
-    const picked = !items.length ? [] : await ui.pickMany(items.map(({ folder, before, project, remote }) => ({
-      key: folder.key, label: folder.name, description: project.name === folder.name ? undefined : project.name,
-      detail: project.id === home.project.id ? `The same project as ${home.name}.` : remote ? 'Its runs go to a project of their own.'
-        : `Its runs go to a project of their own. It has no git remote, so a teammate’s folder that is also named ${folder.name} is the same project.`,
-      picked: before ? before.sent : !documents || pathKey(documents) !== folder.key
-    })), { title: `${home.name} is sent. Which other folders are sent too?`, keepOpen: true });
+    const picked = !items.length ? [] : await ui.pickMany(items, { title: `${namesOf(home)[0]} is sent. Which other folders are sent too?`, keepOpen: true });
     if (!picked) return undefined;
-    // What was sent before folders were chosen is in the home project and stays there: moved, it would be counted twice.
-    const before = agreed()?.base === base || record(base) !== undefined || shared.get<{ server?: string }>(libraryKey)?.server === base, since = before ? Date.now() : 0;
-    const asked = items.map(({ folder, before, project }): AskedFolder => {
-      const sent = picked.some(item => item.key === folder.key), from = before?.since ?? (sent ? since : undefined);
-      return { path: folder.key, name: folder.name, project, sent, ...(from === undefined ? {} : { since: from }) };
-    });
     // A folder that left the workspace stays as it was, with its runs.
-    const folders = [home, ...asked, ...(kept ?? []).slice(1).filter(folder => !asked.some(item => item.path === folder.path))];
-    return { folders, mine: folders.slice(1).filter(folder => folder.sent).map(folder => folder.path) };
+    const answer = [home, ...choices.map(folder => ({ ...folder, name: namesOf(folder)[0], sent: picked.some(item => item.key === folder.path) })), ...others.filter(folder => asked.has(folder.path) && !choices.includes(folder))];
+    return { answer, text: foldersText(answer, over, before, library) };
   }
 
-  /** What a person agrees to of the folders; empty with only one. */
-  function foldersText(folders: readonly AskedFolder[]): string {
-    const [home, ...others] = folders, not = others.filter(folder => !folder.sent).map(folder => folder.name);
-    const sent = others.filter(folder => folder.sent).map(folder => folder.project.name === folder.name ? folder.name : `${folder.name} (project ${folder.project.name})`);
-    return !others.length ? '' : [
-      sent.length ? `Folders that are sent, each as its own project: ${[home.name, ...sent].join(', ')}. The workflow with its documents, the library and the audit log go to ${home.name}.` : `Only the folder ${home.name} is sent.`,
-      not.length ? `Not sent: ${not.join(', ')}. A run or a plan that works in one of them is not sent either.` : ''
-    ].filter(Boolean).join(' ');
-  }
-
-  const saveFolders = async (base: string, folders: AskedFolder[]): Promise<void> => {
-    await folderStore.update(foldersKey(base), { source: record(base)?.source ?? randomBytes(8).toString('hex'), folders } satisfies FolderRecord);
-  };
-
-  /** The button **Folders…**: the same question as in Connect, for a project that is connected. */
-  async function chooseFolders(): Promise<void> {
-    const link = await connection();
-    if ('reason' in link) throw new Error(link.reason);
-    const asked = await askFolders(link.base);
-    if (!asked || ended) return;
-    if (asked.folders.length < 2) {
-      void say('info', `This ${workspace} has no other folder with a git repository.`);
-      return;
-    }
-    const send = 'Send These Folders';
-    const choice = await ui.notify('warning', `Send these folders to ${link.base}?`, {
-      modal: true, detail: `${foldersText(asked.folders)}
-
-What was agreed to when connecting goes for each of them. What was sent before stays where it is.`, buttons: [send]
-    });
-    const mine = agreed();
-    if (choice !== send || ended || mine?.base !== link.base) return;
-    await saveFolders(link.base, asked.folders);
-    await workspaceState.update(consentKey, { ...mine, folders: asked.mine } satisfies Consent);
-    void audit.record('user', 'observe_folders', true, { url: link.base, sent: asked.folders.filter(folder => folder.sent).length, notSent: asked.folders.filter(folder => !folder.sent).length });
-    lastRound = Date.now();
-    const other = await elsewhere(link);
-    if (!other) await round(true).finally(tell);
-    parts.changed?.();
-    void say('info', `${listed(asked.folders.filter(folder => folder.sent).map(folder => folder.name))} ${other ? `will be sent to ${link.base}. ${sentElsewhere()}` : `sent to ${link.base}.`}`);
+  /** Writes the answer into the record as it is by now. Returns what this host may send of it beside the home folder, and the folders that nobody had said yes to before. */
+  async function saveFolders(base: string, answer: readonly AskedFolder[]): Promise<{ folders: AskedFolder[]; mine: string[]; fresh: AskedFolder[] }> {
+    const now = record(base), kept = now?.folders ?? ownRecord(base)?.folders, home = kept?.[0], said = new Map(answer.map(folder => [folder.path, folder.sent]));
+    // Both hosts may ask at once: what the other one made the home project goes without saying there, and was said no to here.
+    if (home && said.get(home.path) === false) throw new Error(`${home.name} became the first project meanwhile, on the other side of this computer, and that one is always sent. Choose the folders again.`);
+    const folders = mergeFolders(kept, answer, sentBefore(base) ? Date.now() : 0);
+    await folderStore.update(foldersKey(base), { source: now?.source ?? randomBytes(8).toString('hex'), folders } satisfies FolderRecord);
+    return {
+      folders, mine: folders.slice(1).filter(folder => folder.sent && said.get(folder.path)).map(folder => folder.path),
+      fresh: folders.slice(1).filter(folder => folder.sent && !kept?.find(item => item.path === folder.path)?.sent)
+    };
   }
 
   const listed = (names: readonly string[]) => names.length < 2 ? `${names.join('')} is` : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]} are`;
 
+  /** Of the folders that this host sends: those of which the last picture arrived, and why the others are not sent. */
+  function outcome(folders: readonly AskedFolder[]): { arrived: string[]; problems: string } {
+    const all = folders.filter(folder => sendsFolder(folder, folders)).map(folder => ({ name: folder.name, error: senders.get(folder.project.id)?.lastError }));
+    return { arrived: all.filter(({ error }) => !error).map(({ name }) => name), problems: all.flatMap(({ name, error }) => error ? [` ${name} is not sent: ${error}`] : []).join('') };
+  }
+
+  /** The button **Folders…**: the same question as in Connect, for a project that is connected. Also when what was chosen is not known any more. */
+  async function chooseFolders(): Promise<void> {
+    const found = await connection(), link = 'reason' in found ? found.lost : found;
+    if (!link) throw new Error((found as { reason: string }).reason);
+    const asked = await askFolders(link.base, flag('library'));
+    if (!asked || ended) return;
+    if (!asked.text && link === found) {
+      void say('info', `This ${workspace} has no other folder with a git repository.`);
+      return;
+    }
+    const send = 'Send These Folders';
+    const picked = await ui.notify('warning', `Send these folders to ${link.base}?`, {
+      modal: true, detail: `${asked.text || `Only the folder ${asked.answer[0].name} is sent.`}
+
+What was agreed to when connecting goes for each of them. What was sent before stays where it is.`, buttons: [send]
+    });
+    if (picked !== send || ended || agreed()?.base !== link.base) return;
+    const { folders, mine, fresh } = await saveFolders(link.base, asked.answer), before = agreed();
+    if (before?.base !== link.base) return;
+    await workspaceState.update(consentKey, { ...before, folders: mine, record: record(link.base) } satisfies Consent);
+    lostTold = false;
+    void audit.record('user', 'observe_folders', true, { url: link.base, sent: folders.filter(folder => folder.sent).length, notSent: folders.filter(folder => !folder.sent).length });
+    lastRound = Date.now();
+    if (await elsewhere(link)) {
+      parts.changed?.();
+      void say('info', `Your choice is saved. ${sentElsewhere()}${fresh.length ? ` That one sends ${fresh.map(folder => folder.name).join(', ')} only after a yes in Folders… there too.` : ''}`);
+      return;
+    }
+    await round(true).finally(tell);
+    parts.changed?.();
+    const { arrived, problems } = outcome(folders);
+    void say('info', `${listed(arrived)} sent to ${link.base}.${problems}`);
+  }
+
+  /** A notice with the button **Folders…**. */
+  function offerFolders(level: NotifyLevel, text: string): void {
+    const button = 'Folders…';
+    void Promise.resolve(say(level, text, button)).then(choice => choice === button ? host.commands.observe('folders') : undefined).then(undefined, () => undefined);
+  }
+
+  /** Says once that nothing is sent, since nothing says any more which folders are. */
+  let lostTold = false;
+  function tellLost(reason: string): void {
+    if (lostTold) return;
+    lostTold = true;
+    offerFolders('warning', `Nothing is sent to the operations web. ${reason}`);
+  }
+
   /** Says once of each folder that nobody chose whether it is sent. */
   async function tellFolders(): Promise<void> {
-    if (localFolders().length < 2) return;
     const link = await connection();
     if ('reason' in link) return;
-    const chosen = record(link.base)?.folders, before = workspaceState.get<string[]>(foldersToldKey) ?? [];
-    const open = (await otherFolders(link.base)).filter(folder => !before.includes(folder.key) && !chosen?.some(item => item.path === folder.key));
-    if (!open.length || ended) return;
-    await workspaceState.update(foldersToldKey, [...before, ...open.map(folder => folder.key)].slice(-200));
-    const names = open.map(folder => folder.name), button = 'Folders…';
-    const text = chosen ? `${listed(names)} not sent to the operations web: nobody chose ${names.length > 1 ? 'them' : 'it'} yet.`
-      : `Runs in ${names.join(', ')} go to the operations web under the project ${(await project()).name}. Each folder can be its own project there, or not be sent.`;
-    void Promise.resolve(say('info', text, button)).then(choice => choice === button ? host.commands.observe('folders') : undefined).then(undefined, () => undefined);
+    const { asked, chosen, choices, over } = await standing(link.base), before = workspaceState.get<string[]>(foldersToldKey) ?? [];
+    const fresh = (folders: readonly AskedFolder[]) => folders.filter(folder => !asked.has(folder.path) && !before.includes(folder.path));
+    const open = fresh(chosen ? choices : [...choices, ...over]), late = chosen ? fresh(over) : [];
+    if (!(open.length || late.length) || ended) return;
+    await workspaceState.update(foldersToldKey, [...before, ...[...open, ...late].map(folder => folder.path)].slice(-200));
+    const names = open.flatMap(namesOf);
+    if (names.length) {
+      offerFolders('info', chosen ? `${listed(names)} not sent to the operations web: nobody chose ${names.length > 1 ? 'them' : 'it'} yet.`
+        : `Runs in ${names.join(', ')} go to the operations web under the project ${(await project()).name}. Each folder can be its own project there, or not be sent.`);
+    }
+    if (late.length) void say('info', `${listed(late.flatMap(namesOf))} not sent to the operations web: at most ${foldersMost} folders of a workspace are.`);
   }
 
   /** Has the view drawn again when what it shows changed; the time of the last picture alone does not count. */
   let told = '';
   function tell(): void {
-    const now = JSON.stringify([lastResult, sentBy, [...senders.values()].map(sender => sender.lastError), library?.summary, library?.error]);
+    const now = JSON.stringify([lastResult, sentBy, lostTold, [...senders.values()].map(sender => sender.lastError), library?.summary, library?.error]);
     if (now === told || ended) return;
     told = now;
     parts.changed?.();
@@ -1463,15 +1650,16 @@ What was agreed to when connecting goes for each of them. What was sent before s
 
   /** Where the folders go, for the assistant and the section Team: what is sent, by project, and which folders are not. */
   async function foldersNow() {
-    const chosen = record()?.folders, others = await otherFolders(), mine = agreed()?.folders;
-    const sent = chosen ? sentProjects(chosen, mine) : [];
-    const here = [...(chosen ?? []).slice(1).filter(folder => folder.sent || others.some(other => other.key === folder.path)), ...(chosen ? others.filter(other => !chosen.some(folder => folder.path === other.key)) : [])];
-    const elsewhereOnly = chosen?.slice(1).filter(folder => folder.sent && !mine?.includes(folder.path)).map(folder => folder.name) ?? [];
-    return { chosen: Boolean(chosen), sent, notSent: here.filter(folder => !('sent' in folder && folder.sent)).map(folder => folder.name), notHere: elsewhereOnly, others: others.map(folder => folder.name), choose: others.length > 0 || (chosen?.length ?? 0) > 1 };
+    const { folders, asked, chosen, choices, over } = await standing(), mine = agreed()?.folders, choose = choices.length > 0 || asked.size > 1;
+    if (!chosen) return { chosen, sent: [], notSent: [], most: [], notHere: [], others: [...choices, ...over].flatMap(namesOf), choose };
+    return {
+      chosen, sent: sentProjects(folders, mine), notSent: choices.filter(folder => !folder.sent).flatMap(namesOf), most: over.flatMap(namesOf), others: [], choose,
+      notHere: folders.slice(1).filter(folder => folder.sent && !mine?.includes(folder.path)).flatMap(namesOf), knowledge: flag('library') ? knowledgeUnsent(folders, folder => sendsFolder(folder, folders, mine)) : undefined
+    };
   }
 
   async function foldersStatus(): Promise<Record<string, unknown>> {
-    const { chosen, sent, notSent, notHere, others, choose } = await foldersNow();
+    const { chosen, sent, notSent, most, notHere, others, choose } = await foldersNow();
     if (!choose) return {};
     const how = `The user ${page ? 'presses' : 'runs'} ${foldersPlace} to choose.`;
     return {
@@ -1484,6 +1672,7 @@ What was agreed to when connecting goes for each of them. What was sent before s
       folders: {
         ...(chosen ? {} : { note: `Runs in ${others.join(', ')} go to the project of the first folder: nobody chose the folders yet. ${how}` }),
         ...(notSent.length ? { notSent, runs: `A run or a plan that works in one of these is not sent. ${how}` } : {}),
+        ...(most.length ? { overTheLimit: most, most: `At most ${foldersMost} folders of a workspace are sent.` } : {}),
         ...(notHere.length ? { needYesHere: notHere, why: `Chosen in the other host of this computer, not agreed to here. ${how}` } : {})
       }
     };
@@ -1617,7 +1806,7 @@ What was agreed to when connecting goes for each of them. What was sent before s
       kinds = approvalKinds.filter(kind => kindsPicked.some(item => item.key === kind));
       if (!kinds.length) chosen.approvals = false;
     }
-    const asked = await askFolders(address.base);
+    const asked = await askFolders(address.base, chosen.library);
     if (!asked) return;
     const send = 'Send This Project';
     // A token sends into one workspace of the operations web: the one the user chose in the browser, or the one whose admin made the token.
@@ -1625,13 +1814,16 @@ What was agreed to when connecting goes for each of them. What was sent before s
     const who = [typeof ping.data.user === 'string' ? `as ${ping.data.user.slice(0, 60)}` : '', typeof ping.data.machine === 'string' ? `machine “${ping.data.machine.slice(0, 40)}”` : '',
       space ? `into workspace “${space}”` : ''].filter(Boolean).join(', ');
     const agreed = await ui.notify('warning', `Send this project to ${address.base}?`, {
-      modal: true, detail: `${who ? `The token signs this machine in ${who}.\n\n` : ''}${observeConsent({ ...chosen, approvalKinds: kinds, folders: foldersText(asked.folders) })}`, buttons: [send]
+      modal: true, detail: `${who ? `The token signs this machine in ${who}.\n\n` : ''}${observeConsent({ ...chosen, approvalKinds: kinds, folders: asked.text })}`, buttons: [send]
     });
     if (agreed !== send || ended) return;
 
+    const { folders, mine, fresh } = await saveFolders(address.base, asked.answer);
     await host.secrets.store(secretKey, JSON.stringify(link));
-    await saveFolders(address.base, asked.folders);
-    await workspaceState.update(consentKey, { base: address.base, ...chosen, ...(chosen.approvals ? { approvalKinds: kinds } : {}), ...(space ? { workspace: space } : {}), folders: asked.mine } satisfies Consent);
+    await workspaceState.update(consentKey, {
+      base: address.base, ...chosen, ...(chosen.approvals ? { approvalKinds: kinds } : {}), ...(space ? { workspace: space } : {}), folders: mine, record: record(address.base)
+    } satisfies Consent);
+    lostTold = false;
     const set = (key: string, value: unknown) => host.settings.update(`xdevAi.observe.${key}`, value, 'workspace');
     await set('url', address.base);
     for (const item of extras) await set(item.key, chosen[item.key]);
@@ -1647,7 +1839,8 @@ What was agreed to when connecting goes for each of them. What was sent before s
     tell();
     const open = 'Open Operations Web';
     // The notice may stay for long, and Connect can be asked for again meanwhile.
-    void Promise.resolve(say('info', `This project is ${result === 'sent' ? 'now sent' : 'connected'} to ${address.base}.${other ? ` ${sentElsewhere()}` : ''}`, open))
+    const more = !other ? outcome(folders).problems : ` ${sentElsewhere()}${fresh.length ? ` That one sends ${fresh.map(folder => folder.name).join(', ')} only after a yes in Folders… there too.` : ''}`;
+    void Promise.resolve(say('info', `This project is ${result === 'sent' ? 'now sent' : 'connected'} to ${address.base}.${more}`, open))
       .then(choice => choice === open ? ui.openExternal(address.base) : undefined).then(undefined, () => undefined);
   }
 
@@ -1673,14 +1866,15 @@ What was agreed to when connecting goes for each of them. What was sent before s
   async function line(): Promise<ObserveLine> {
     if (host.workspace.trusted() && !turnedOn('enabled')) return { state: 'off', text: 'Not connected: runs, the workflow, cost and quotas of this project stay on this computer.' };
     const link = await connection();
-    if ('reason' in link) return { state: 'problem', text: `Nothing is sent. ${link.reason}` };
+    if ('reason' in link) return { state: 'problem', text: `Nothing is sent. ${link.reason}`, ...(link.lost ? { folders: true as const } : {}) };
     const space = agreed()?.workspace;
     const names: Record<Extra, string> = { activity: 'live log', documents: 'stage documents', library: 'team library', approvals: 'approvals from the web' };
     const extras = (Object.keys(names) as Extra[]).filter(key => flag(key)).map(key => names[key]);
-    const { sent, notSent, notHere, choose, chosen, others } = await foldersNow(), home = homeSender();
+    const { sent, notSent, most, notHere, knowledge, choose, chosen, others } = await foldersNow(), home = homeSender();
     const folders = [
       ...(!chosen && others.length ? [`Runs in ${others.join(', ')} are sent under the project of the first folder: Folders… makes each its own project.`] : []),
-      ...(notSent.length ? [`Not sent: ${notSent.join(', ')}.`] : []),
+      ...(knowledge ? [knowledgeText(knowledge)] : []),
+      ...(notSent.length ? [`Not sent: ${notSent.join(', ')}.`] : []), ...(most.length ? [mostText(most)] : []),
       ...(notHere.length ? [`${notHere.join(', ')}: chosen in the other host of this computer, and not sent from here until you say yes in Folders… here too.`] : []),
       ...(sentBy || lastResult === 'rejected' ? [] : sentTo.slice(1).flatMap(project => senders.get(project.id)?.lastError ? [`${project.name} is not sent: ${senders.get(project.id)!.lastError}`] : []))
     ];
