@@ -597,36 +597,49 @@ test('files of the memory folder that a branch switch took away are not deleted 
   assert.deepEqual([notes(a), notes(b)], [['Deploys on Monday.', 'Use pnpm 8.'], ['Deploys on Monday.', 'Use pnpm 8.']]);
 });
 
-test('older texts that git puts back into the memory folder are not sent, and undo nothing of the team', { timeout: 60_000 }, async t => {
-  const { a, b, sync, notes } = await shared(t);
-  const store = memoryFolder(t, a), stash = `${store.files}-stash`, byText = (one, start) => one.squad.memory.read().find(({ text }) => text.startsWith(start)).id;
+/** A machine whose memory folder is on and in step with the team, and what git does to its files. */
+async function inFolder(t, texts) {
+  const world = await shared(t), { a, b, sync } = world, store = memoryFolder(t, a);
   store.turn(true);
   await sync(a);
-  await a.squad.memory.add(['Rule 1', 'Rule 2', 'Rule 3', 'Rule 4'], 'You');
+  await a.squad.memory.add(texts, 'You');
   await sync(a);
   await sync(b);
-  cpSync(store.files, stash, { recursive: true });
-  const back = () => { rmSync(store.files, { recursive: true }); cpSync(stash, store.files, { recursive: true }); };
+  let count = 0;
+  /** Takes a copy of the files as they are, and returns what puts them back; `untracked` leaves the files that came since, as git does. */
+  const commit = () => {
+    const kept = `${store.files}-${++count}`;
+    cpSync(store.files, kept, { recursive: true });
+    return untracked => { if (!untracked) rmSync(store.files, { recursive: true }); cpSync(kept, store.files, { recursive: true }); };
+  };
+  const idOf = (one, start) => one.squad.memory.read().find(({ text }) => text.startsWith(start)).id;
+  const change = (one, start, text) => one.squad.memory.edit(idOf(one, start), typeof text === 'string' ? { text } : text);
+  const drop = (one, start) => one.squad.memory.remove(idOf(one, start));
+  return { ...world, store, commit, idOf, change, drop };
+}
+const earlierText = /(\d+) notes? (?:has|have) an earlier text here/;
+
+test('older texts that git puts back into the memory folder are not sent, and undo nothing of the team', { timeout: 60_000 }, async t => {
+  const { a, b, sync, notes, commit, change, drop } = await inFolder(t, ['Rule 1', 'Rule 2', 'Rule 3', 'Rule 4']);
+  const back = commit();
   // The team changes one and deletes one; here a person changes one, and deletes one that no sync has sent yet.
-  await b.squad.memory.edit(byText(b, 'Rule 1'), { text: 'Rule 1 of Khoa' });
-  await b.squad.memory.remove(byText(b, 'Rule 2'));
+  await change(b, 'Rule 1', 'Rule 1 of Khoa');
+  await drop(b, 'Rule 2');
   await sync(b);
   await sync(a);
-  await a.squad.memory.edit(byText(a, 'Rule 3'), { text: 'Rule 3 of Linh' });
+  await change(a, 'Rule 3', 'Rule 3 of Linh');
   await sync(a);
-  await a.squad.memory.remove(byText(a, 'Rule 4'));
+  await drop(a, 'Rule 4');
   back();
-  const team = ['Rule 1 of Khoa', 'Rule 3 of Linh', 'Use pnpm 8.'];
-  const left = await sync(a);
-  assert.match(left.summary, /4 notes have an earlier text here, as after a branch switch or a stash, and are left as they are/);
+  assert.match((await sync(a)).summary, /3 notes have an earlier text here, as after a branch switch or a stash, and are left as they are/);
   for (const one of [b, a, b]) await sync(one);
-  assert.deepEqual(notes(b), team);
+  assert.deepEqual(notes(b), ['Rule 1 of Khoa', 'Rule 3 of Linh', 'Rule 4', 'Use pnpm 8.'], 'a deletion that git undid before it was sent is none');
   assert.ok(notes(a).includes('Rule 1') && notes(a).includes('Rule 2'), 'the files of the branch stay as they are');
-  // A person who goes back to an old text in Squad means it.
-  await a.squad.memory.edit(byText(a, 'Rule 3'), { text: 'Rule 3' });
+  // A person who saves the old text in Squad means it. The newer one is kept beside it: nobody saw it here.
+  await change(a, 'Rule 3', 'Rule 3');
   await sync(a);
   await sync(b);
-  assert.deepEqual(notes(b), ['Rule 1 of Khoa', 'Rule 3', 'Use pnpm 8.']);
+  assert.deepEqual(notes(b), ['Rule 1 of Khoa', 'Rule 3', 'Rule 3 of Linh', 'Rule 4', 'Use pnpm 8.']);
   // The command asks whether the others get the team's text.
   a.answers.information = undefined;
   const command = () => a.as(() => vscode.commands.executeCommand('xdevAi.observe.syncLibrary'));
@@ -635,8 +648,162 @@ test('older texts that git puts back into the memory folder are not sent, and un
   a.answers.information = (_options, buttons) => buttons.find(button => button === 'Take the Team’s Notes');
   await command();
   for (const end = Date.now() + 10_000; !notes(a).includes('Rule 1 of Khoa') && Date.now() < end;) await new Promise(resolve => setTimeout(resolve, 10));
-  assert.deepEqual(notes(a), ['Rule 1 of Khoa', 'Rule 3', 'Use pnpm 8.']);
-  assert.doesNotMatch((await sync(a)).summary, /earlier text/);
+  assert.deepEqual(notes(a), notes(b));
+  assert.doesNotMatch((await sync(a)).summary, earlierText);
+});
+
+test('a person who goes on from an older text that git put back replaces and deletes nothing newer', { timeout: 60_000 }, async t => {
+  const { a, b, sync, notes, store, commit, change, drop } = await inFolder(t, ['Pin me', 'Drop me', 'Type me', 'Mine']);
+  const back = commit();
+  for (const start of ['Pin me', 'Drop me', 'Type me']) await change(b, start, `${start}, better`);
+  await sync(b);
+  await sync(a);
+  back();
+  await sync(a);
+  await change(a, 'Pin me', { pinned: true });
+  await drop(a, 'Drop me');
+  const file = readdirSync(store.files).map(name => join(store.files, name)).find(path => readFileSync(path, 'utf8').includes('Type me'));
+  writeFileSync(file, readFileSync(file, 'utf8').replace('Type me', 'Type me by hand'));
+  for (const one of [a, b, a, b]) await sync(one);
+  const all = ['Drop me, better', 'Mine', 'Pin me', 'Pin me, better', 'Type me by hand', 'Type me, better', 'Use pnpm 8.'];
+  for (const one of [a, b]) assert.deepEqual(notes(one), all, one.name);
+  // One that was seen as it is goes for everyone, and a change of the present text makes no copy.
+  await drop(a, 'Mine');
+  await change(a, 'Type me by hand', 'Typed');
+  for (const one of [a, b]) await sync(one);
+  assert.deepEqual(notes(b), ['Drop me, better', 'Pin me', 'Pin me, better', 'Type me, better', 'Typed', 'Use pnpm 8.']);
+});
+
+test('a note that a person changed on two branches is kept twice, whichever is sent first', { timeout: 60_000 }, async t => {
+  const { a, b, sync, notes, commit, change } = await inFolder(t, ['Rule 1']);
+  const old = commit();
+  await change(a, 'Rule 1', 'Rule 1 on main');
+  const main = commit();
+  old();
+  await a.squad.memory.reload();
+  await change(a, 'Rule 1', 'Rule 1 on old');
+  await change(a, 'Rule 1 on old', 'Rule 1 on old, again');
+  await sync(a);
+  main();
+  for (const one of [a, b, a, b]) await sync(one);
+  for (const one of [a, b]) assert.deepEqual(notes(one), ['Rule 1 on main', 'Rule 1 on old, again', 'Use pnpm 8.'], one.name);
+});
+
+test('a text that only the team had earlier, as in a new clone or a commit of someone else, is not sent from the memory folder', { timeout: 60_000 }, async t => {
+  const { machine, a, b, sync, notes, store, commit, change, drop } = await inFolder(t, ['Rule 1', 'Rule 2', 'Rule 3']);
+  const first = commit();
+  await change(b, 'Rule 1', 'Rule 1, second');
+  await sync(b);
+  await sync(a);
+  const second = commit();
+  await change(b, 'Rule 1', 'Rule 1, third');
+  await drop(b, 'Rule 2');
+  await sync(b);
+  // A new computer whose clone has the first files.
+  first();
+  const c = await machine('chi'), clone = memoryFolder(t, c), team = ['Rule 1, third', 'Rule 3', 'Use pnpm 8.'];
+  cpSync(store.files, clone.files, { recursive: true });
+  clone.turn(true);
+  await c.connect();
+  assert.equal((await sync(c)).summary.match(earlierText)?.[1], '2');
+  for (const one of [b, c, b]) await sync(one);
+  assert.deepEqual(notes(b), team);
+  // Here the files of the second commit come, which this computer never agreed on after the third text.
+  second();
+  for (const one of [a, b]) await sync(one);
+  assert.deepEqual(notes(b), team);
+  // A new note of the clone is sent, and what a person writes there too.
+  await c.squad.memory.add(['Rule 5 of Chi'], 'You');
+  await change(c, 'Rule 3', 'Rule 3 of Chi');
+  await sync(c);
+  await sync(b);
+  assert.deepEqual(notes(b), ['Rule 1, third', 'Rule 3 of Chi', 'Rule 5 of Chi', 'Use pnpm 8.']);
+});
+
+test('older texts of the memory folder are left alone also after the site was restored', { timeout: 60_000 }, async t => {
+  const { a, b, sync, notes, backup, restore, commit, change, drop } = await inFolder(t, ['Rule 1', 'Rule 2']);
+  const back = commit();
+  await change(b, 'Rule 1', 'Rule 1 of Khoa');
+  await drop(b, 'Rule 2');
+  await sync(b);
+  await sync(a);
+  await backup();
+  await b.squad.memory.add(['Later'], 'You');
+  await sync(b);
+  await sync(a);
+  await restore();
+  back();
+  for (const one of [a, b, a, b]) await sync(one);
+  assert.deepEqual(notes(b), ['Later', 'Rule 1 of Khoa', 'Use pnpm 8.']);
+});
+
+test('the same words noted again stay with the team when git puts the old file of them back', { timeout: 60_000 }, async t => {
+  const { a, b, sync, notes, commit, drop } = await inFolder(t, ['Rule 2']);
+  // Of two files with the same words the older note stays, and the other file is deleted with the next write.
+  await a.squad.memory.merge([{ id: 'c0ffee00-0000-4000-8000-000000000001', text: 'Rule 1', source: 'You', pinned: false, time: Date.now() - 3_600_000 }]);
+  await sync(a);
+  await sync(b);
+  const back = commit();
+  await drop(b, 'Rule 1');
+  await sync(b);
+  await sync(a);
+  await b.squad.memory.add(['Rule 1'], 'You');
+  await sync(b);
+  await sync(a);
+  back(true);
+  await sync(a);
+  await a.squad.memory.add(['A new fact'], 'Developer');
+  for (const one of [a, b, a, b]) await sync(one);
+  assert.deepEqual(notes(b), ['A new fact', 'Rule 1', 'Rule 2', 'Use pnpm 8.']);
+});
+
+test('the editor\'s notes that are gone when the memory folder is turned off are not deleted for the team', { timeout: 60_000 }, async t => {
+  for (const how of ['the state file was lost', 'the person deleted the local copies']) await t.test(how, async t => {
+    const { a, b, sync, notes } = await shared(t), store = memoryFolder(t, a);
+    await a.squad.memory.add(['Rule 1', 'Rule 2'], 'You');
+    await sync(a);
+    await sync(b);
+    const all = notes(b);
+    store.turn(true);
+    await a.squad.memory.move();
+    await sync(a);
+    if (how.startsWith('the state')) a.storage.values.clear();
+    else {
+      renameSync(store.files, `${store.files}-away`);
+      await a.squad.memory.reload();
+      for (const { id } of a.squad.memory.localOnly()) await a.squad.memory.removeLocal(id);
+    }
+    await sync(a);
+    store.turn(false);
+    for (const one of [a, b, a]) await sync(one);
+    assert.deepEqual([notes(a), notes(b)], [all, all]);
+  });
+});
+
+test('a sync that fails while it sends remembers what it took', { timeout: 60_000 }, async t => {
+  const { a, b, sync, notes, noted, answerWith } = await shared(t);
+  await a.squad.memory.add(['Going.'], 'You');
+  await sync(a);
+  await sync(b);
+  await noted(b, 'Use pnpm 9.');
+  await sync(b);
+  await a.squad.memory.add(['Mine.'], 'You');
+  await a.squad.memory.remove(a.squad.memory.read().find(({ text }) => text === 'Going.').id);
+  let failed = false;
+  answerWith((request, response) => {
+    if (failed || !sends(request)) return false;
+    failed = true;
+    response.writeHead(502).end('{}');
+    return true;
+  });
+  await assert.rejects(sync(a));
+  answerWith(undefined);
+  assert.ok(notes(a).includes('Use pnpm 9.'));
+  await noted(b, 'Use pnpm 10.');
+  await sync(b);
+  assert.equal((await sync(a)).kept, undefined, 'Linh changed nothing: no conflict');
+  await sync(b);
+  for (const one of [a, b]) assert.deepEqual(notes(one), ['Mine.', 'Use pnpm 10.'], one.name);
 });
 
 test('the editor\'s notes from before the memory folder send nothing old when the setting leaves with a branch', { timeout: 60_000 }, async t => {

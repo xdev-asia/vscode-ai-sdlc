@@ -311,11 +311,13 @@ class Library {
    * never did. When the text here is neither that one nor the new one, a teammate changed it meanwhile: the new text takes
    * its place and the teammate's is kept as a copy, named in `kept`. A machine of before that sends no `base` and gets no copy.
    * A removal comes with the version the machine saw: an item that a teammate changed since stays, named in `stayed`.
+   * A note `fromFile` is as git left it in a memory folder, and nobody wrote it: when its text is an earlier one of that note, also of one that
+   * was removed, it is not taken and named in `earlier`.
    * So does a skill, in `seen`, 0 when there was none: one that a teammate changed since is not replaced and named in
    * `overtaken`. A skill has no copy here, so the machine reads again and keeps both texts itself.
    */
   apply(project, by, changes) {
-    const shelf = this.shelf(project), now = this.now(), skipped = [], kept = [], stayed = [], overtaken = [];
+    const shelf = this.shelf(project), now = this.now(), skipped = [], kept = [], stayed = [], overtaken = [], earlier = [];
     let applied = 0;
     const stamp = { by, updated: now };
     const changedTwice = (item, held, next) => typeof item.base === 'string' && held !== item.base && held !== next;
@@ -361,6 +363,10 @@ class Library {
         pinned: note.pinned === true, time: typeof note.time === 'number' && Number.isFinite(note.time) && note.time > 0 ? note.time : now,
         version: this.nextVersion(project, 'note', note.id, old), ...stamp
       };
+      if (note.fromFile === true && !(old && noteHash(old) === noteHash(next)) && this.history(project, 'note', note.id)?.versions.some(version => noteHash(version) === noteHash(next))) {
+        earlier.push({ kind: 'note', key: note.id });
+        continue;
+      }
       if (old && noteHash(old) !== noteHash(next)) this.keepVersion(project, 'note', note.id, old);
       shelf.memory.set(note.id, next);
       this.unlist(shelf, 'note', note.id);
@@ -400,7 +406,7 @@ class Library {
       this.save();
       this.prune();
     }
-    return { applied, skipped, kept, stayed, overtaken, ...this.index(project) };
+    return { applied, skipped, kept, stayed, overtaken, earlier, ...this.index(project) };
   }
 
   /**

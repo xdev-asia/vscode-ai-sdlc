@@ -213,6 +213,25 @@ test('a skill names the version the machine saw: one that a teammate changed sin
   assert.deepEqual([send('LINH', 'Four', 2).overtaken, held()[0]], [[], 'Four']);
 });
 
+test('a note from a file that has an earlier text of it is not taken, and the machine is told', t => {
+  const { library, put } = shelf(t);
+  const send = (text, more = {}) => put('KHOA', { memory: { upsert: [{ id: 'n-1', text, ...more }] } });
+  const held = () => library.index(projectA).memory.map(({ text }) => text);
+  for (const text of ['One', 'Two', 'Three']) send(text);
+  for (const text of ['One', 'Two']) {
+    const late = send(text, { fromFile: true, base: '' });
+    assert.deepEqual([late.applied, late.earlier, late.kept, held()], [0, [{ kind: 'note', key: 'n-1' }], [], ['Three']], text);
+  }
+  // The text that is here, a new one, one that a person means, and one from a machine of before.
+  assert.deepEqual([send('Three', { fromFile: true }).earlier, send('Four', { fromFile: true }).earlier, held()], [[], [], ['Four']]);
+  assert.deepEqual([send('One').earlier, held()], [[], ['One']]);
+  // Also when it was removed; once its versions are erased, nobody knows the text.
+  put('LINH', { memory: { remove: ['n-1'] } });
+  assert.deepEqual([send('Two', { fromFile: true }).earlier.length, held()], [1, []]);
+  library.forgetVersions(projectA, 'note', 'n-1');
+  assert.deepEqual([send('Two', { fromFile: true }).earlier, held()], [[], ['Two']]);
+});
+
 test('a removal names the version the machine saw: a text that came in between stays, of every kind', t => {
   const { library, put } = shelf(t);
   const all = text => ({ skills: { upsert: [{ name: 'API rules', description: '', instructions: text }] }, memory: { upsert: [{ id: 'n-1', text }] }, artifacts: { upsert: [document('Design', text)] } });

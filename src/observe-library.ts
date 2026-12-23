@@ -3,7 +3,7 @@
  * server and brought to every machine that works on the project. This decides what one sync sends, takes and
  * removes. Kept free of the VS Code API so tests can run it.
  */
-import { createHash } from 'node:crypto';
+import { hashOf, noteHash } from './note-hash';
 import { isSyncCopy, mergeSkills, skillHash } from './skill-sync';
 import type { ArtifactKind } from './squad-artifacts';
 import { skillLimit, type Skill } from './squad-customizations';
@@ -39,10 +39,9 @@ export interface LibraryBase {
 
 export const emptyLibraryBase = (): LibraryBase => ({ skills: {}, memory: {}, artifacts: {} });
 
-const hashOf = (...parts: unknown[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16);
 /** The same hash the server gives a document, so both sides can tell whether theirs differ. */
 export const artifactHash = (kind: string, description: string, content: string) => hashOf(kind, description, content);
-export const noteHash = (note: Pick<MemoryNote, 'text' | 'pinned'>) => hashOf(note.text, note.pinned === true);
+export { noteHash };
 const noteText = (text: string) => text.toLowerCase().replace(/\s+/g, ' ').trim();
 
 export type SyncAction = 'same' | 'push' | 'pull' | 'removeLocal' | 'removeRemote';
