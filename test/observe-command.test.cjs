@@ -532,6 +532,47 @@ test('a change that lands while something else is sent comes down at the next sy
   for (const one of [a, b]) assert.deepEqual([await documents(one), notes(one)], [{ Design: '# Design v2' }, ['Node 24 only.', 'Use pnpm 9.']], one.name);
 });
 
+test('two people who change the same skill and sync at the same moment keep both texts', { timeout: 60_000 }, async t => {
+  const { a, b, sync, before, page } = await shared(t);
+  const skill = (one, instructions) => one.squad.customizations.saveSkill({ id: one.squad.customizations.read().skills.find(item => item.name === 'API rules')?.id, name: 'API rules', description: '', instructions, enabled: true });
+  const skills = one => one.squad.customizations.read().skills.map(item => [item.name, item.instructions, item.enabled]);
+  await skill(a, 'As agreed.');
+  await sync(a);
+  await sync(b);
+  await skill(a, 'Linh says.');
+  await skill(b, 'Khoa says.');
+  // Khoa's sync has read the library, and Linh's lands before Khoa's is taken.
+  const landed = before(sends, async () => {
+    await sync(a);
+    current = b;
+  });
+  const done = await sync(b);
+  assert.ok(landed());
+  assert.match(done.summary, /1 skill conflict kept as “\(sync copy\)”/);
+  assert.deepEqual(skills(b), [['API rules', 'Khoa says.', true], ['API rules (sync copy)', 'Linh says.', false]]);
+  assert.deepEqual((await page('/api/library')).projects[0].skills.map(item => [item.name, item.instructions]), [['API rules', 'Khoa says.']]);
+  await sync(a);
+  assert.deepEqual(skills(a), [['API rules', 'Khoa says.', true]]);
+  for (const one of [b, a]) assert.equal((await sync(one)).summary, 'In step with the operations web', one.name);
+});
+
+test('a skill that a teammate deletes at the moment this machine changes it stays, as the changed one', { timeout: 60_000 }, async t => {
+  const { a, b, sync, before } = await shared(t);
+  const save = (one, instructions) => one.squad.customizations.saveSkill({ id: one.squad.customizations.read().skills[0]?.id, name: 'API rules', description: '', instructions, enabled: true });
+  await save(a, 'As agreed.');
+  await sync(a);
+  await sync(b);
+  await save(b, 'Khoa says.');
+  before(sends, async () => {
+    await a.squad.customizations.removeSkill(a.squad.customizations.read().skills[0].id);
+    await sync(a);
+    current = b;
+  });
+  await sync(b);
+  await sync(a);
+  for (const one of [a, b]) assert.deepEqual(one.squad.customizations.read().skills.map(item => [item.name, item.instructions]), [['API rules', 'Khoa says.']], one.name);
+});
+
 test('an item that a teammate removes or changes while this machine takes it and sends something else follows the teammate', { timeout: 60_000 }, async t => {
   for (const [what, then] of [['removed', {}], ['changed', { Design: '# Design v3' }]]) {
     await t.test(what, async t => {

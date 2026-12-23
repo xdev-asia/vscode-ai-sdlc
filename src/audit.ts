@@ -79,6 +79,19 @@ export class AuditLog {
   }
 }
 
+/**
+ * The log as a window of VS Code writes to it, and what of it may be sent for the project of the window. Every window and the daemon
+ * write to one log, so the entries of a window name its project: its workspace file or its first folder. Without one, nothing is sent.
+ */
+export function windowAudit(log: AuditLog, { workspaceFile, workspaceFolders }: {
+  workspaceFile?: { scheme: string; fsPath: string }; workspaceFolders?: readonly { uri: { fsPath: string } }[];
+}): { audit: AuditLog; sent: Pick<AuditLog, 'record' | 'read'> } {
+  const place = workspaceFile?.scheme === 'file' ? workspaceFile.fsPath : workspaceFolders?.[0]?.uri.fsPath;
+  if (place === undefined) return { audit: log, sent: { record: (...entry) => log.record(...entry), read: async () => [] } };
+  const audit = log.forProject(place);
+  return { audit, sent: { record: (...entry) => audit.record(...entry), read: last => audit.own(last) } };
+}
+
 /** The log of this computer for one project. */
 export class ProjectAudit extends AuditLog {
   constructor(private readonly log: AuditLog, private readonly project: string) { super(log.file); }

@@ -573,7 +573,7 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
   }
 
   /** What one pass of a sync moved. `copied` and `versioned`: texts of a teammate that this machine's replaced, by where they are kept. */
-  interface Pass { sent: number; received: number; removed: number; conflicts: number; refused: string[]; skipped: string[]; copied: number; versioned: number; left: { skills: number; notes: number } }
+  interface Pass { sent: number; received: number; removed: number; conflicts: number; refused: string[]; skipped: string[]; copied: number; versioned: number; overtaken: number; left: { skills: number; notes: number } }
 
   /** One pass: takes teammates' changes, sends this machine's, and remembers what both now agree on. */
   async function syncPass(link: Link): Promise<Pass> {
@@ -667,10 +667,12 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
       batches.at(-1)!.push({ name: artifact.name, kind: artifact.kind, description, content: artifact.content, ...base('artifact', key) });
       size += artifact.content.length;
     }
-    let index = remote;
+    let index = remote, overtaken = 0;
     const skipped: string[] = [], kept: { copy?: unknown }[] = [];
+    /** The version this machine saw: a skill that a teammate changes meanwhile is not replaced there, and the next pass keeps both texts. */
+    const seenSkill = (name: string) => remote.skills.some(skill => skill.name.toLowerCase() === name.toLowerCase()) ? remote.stamps?.get(libraryItem('skill', name))?.version ?? 1 : 0;
     const first = {
-      skills: { upsert: plan.skills.upsert, ...removal('skill', plan.skills.remove) },
+      skills: { upsert: plan.skills.upsert.map(skill => ({ ...skill, seen: seenSkill(skill.name) })), ...removal('skill', plan.skills.remove) },
       memory: { upsert: plan.memory.upsert.map(note => ({ ...note, ...base('note', note.id) })), ...removal('note', plan.memory.remove) }
     };
     const sending = counts.sent || plan.skills.remove.length || plan.memory.remove.length || plan.artifacts.remove.length;
@@ -683,6 +685,7 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
       if (answer.status !== 200) throw serverError(answer);
       index = libraryIndex(answer.data);
       if (Array.isArray(answer.data.skipped)) skipped.push(...answer.data.skipped.filter((item): item is string => typeof item === 'string').map(item => item.slice(0, 100)));
+      if (Array.isArray(answer.data.overtaken)) overtaken += answer.data.overtaken.length;
       if (Array.isArray(answer.data.stayed)) counts.removed = Math.max(0, counts.removed - answer.data.stayed.length);
       if (Array.isArray(answer.data.kept)) kept.push(...answer.data.kept.filter(item => item && typeof item === 'object') as { copy?: unknown }[]);
     }
@@ -697,15 +700,15 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     else if (changedHere) await squad.delivery?.refresh?.();
     const copied = kept.filter(item => typeof item.copy === 'string').length;
     return {
-      sent: Math.max(0, counts.sent - skipped.length), received: counts.received, removed: counts.removed, conflicts: plan.skills.conflicts,
+      sent: Math.max(0, counts.sent - skipped.length - overtaken), overtaken, received: counts.received, removed: counts.removed, conflicts: plan.skills.conflicts,
       refused: refusedNotes, skipped, copied, versioned: kept.length - copied + plan.skills.uncopied, left: { skills: plan.skills.left.length, notes: notesLeft }
     };
   }
 
-  /** One sync of the library: a pass, and a second one when it left copies on the server, so that both texts are here at once. */
+  /** One sync of the library: a pass, and a second one when it left copies on the server or came after a teammate's skill, so that both texts are here at once. */
   async function syncLibraryWith(link: Link): Promise<Record<string, unknown>> {
     const done = await syncPass(link);
-    if (done.copied) {
+    if (done.copied || done.overtaken) {
       // The first pass is done whatever happens to this one; what it did not bring comes with the next round.
       const more = await syncPass(link).catch(() => { lastLibrary = 0; return undefined; });
       if (more) {

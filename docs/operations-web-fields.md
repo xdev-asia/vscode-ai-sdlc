@@ -223,6 +223,7 @@ What changed here since the last sync, with the library on. Spec digests stay on
 | `skills.upsert[].name` | The name of a skill |
 | `skills.upsert[].description` | Its description |
 | `skills.upsert[].instructions` | Its whole text |
+| `skills.upsert[].seen` | The version of that skill the site had when the sync began, 0 for none, so that a newer one of a teammate is not replaced |
 | `skills.remove[]` | The name of a skill that was removed here |
 | `skills.removeVersions[]` | The version of that skill the site had when the sync began, so that a newer one stays |
 | `memory.upsert[].id` | The id of a memory note |

@@ -733,11 +733,11 @@ function createOps({
       if (!project || typeof project !== 'object' || typeof project.id !== 'string' || !projectPattern.test(project.id)) throw new HttpError(400, 'The request names no project.');
       ownProject(project.id, machine);
       store.touchProject(project.id, plain(project.name, 80) || project.id, owner.username, machine.w);
-      const { applied, skipped, kept, stayed } = library.apply(project.id, owner.name, input);
+      const { applied, skipped, kept, stayed, overtaken } = library.apply(project.id, owner.name, input);
       announce(project.id, 'library');
       // The answer holds the shelves: a read as the GET is.
       recordMachineRead(req, machine, 'library', project.id, { p: project.id, object: { project: project.id } });
-      return send(res, 200, { ok: true, applied, skipped, kept, stayed, ...shelves(project.id, machine.w) });
+      return send(res, 200, { ok: true, applied, skipped, kept, stayed, overtaken, ...shelves(project.id, machine.w) });
     }
     const project = url.searchParams.get('project') ?? '';
     if (req.method !== 'GET' || !projectPattern.test(project)) throw new HttpError(400, 'Name the project.');

@@ -35,6 +35,7 @@
 - **Only what was done in the connected project is sent from the audit log.** VS Code sent the log of the whole computer, so a failed action of another project could show on the site.
 - **A sync that is under way ends when you disconnect, take the trust back, or stop sharing the library.** It went on to its end and still sent.
 - **Skills beyond the 40 of a project are no longer deleted in the skills folder.** One that did not fit was read as deleted at the next sync, and removed for everyone who uses the folder.
+- **Two people who change the same skill and sync at the same moment keep both texts.** The text that came first was replaced on the site, and was left only among the earlier versions. The site and the machine both need this version.
 - **A second conflict on the same skill is kept as “(sync copy 2)”.** The other text was dropped without a word. A description of a shared artifact that someone clears stays cleared.
 - **Connect can be pressed again while the notice of the last connection is open.**
 - **Sending to the operations web by hand says what it did.** It could answer “nothing new to send” after it had sent, when a sync in the background ended meanwhile.

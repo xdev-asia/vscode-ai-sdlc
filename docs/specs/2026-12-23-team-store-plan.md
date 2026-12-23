@@ -92,6 +92,7 @@ Source of truth: `docs/specs/2026-12-22-standalone-server-design.md` (**the spec
 | 47 | A folder at the root of the disk, such as `/app` or `/data` | Hidden only in a path into it | To hide the name itself: "Serve the UI at /app" lost its meaning, and the name says nothing about the person |
 | 48 | A project that is removed from the page, added again and trusted | It goes on as it was agreed, as a folder does that is closed and opened in VS Code | To ask again: **Disconnect** is there for that |
 | 49 | An artifact that a person saves while a sync writes it | The store compares and writes in one step, and takes the text of the site as it is, also without a description | Two steps: a save in between was lost |
+| 50 | Two syncs that send the same skill at the same moment (changes 4) | A skill is sent with `seen`, the version the site had when the sync began. The site does not replace a newer one and names it in `overtaken`; the machine reads again at once, and keeps both as at any conflict | To replace it: the teammate's text was then only among the earlier versions, and nothing said so. A copy on the site: every agent would get two sets of instructions |
 
 ## The parts
 

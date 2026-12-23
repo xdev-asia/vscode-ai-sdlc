@@ -198,6 +198,21 @@ test('a removed item can be read for 90 days, also when a whole shelf is cleared
   note('LINH', 'n-1', 'Goes on');
 });
 
+test('a skill names the version the machine saw: one that a teammate changed since is not replaced, and the machine is told', t => {
+  const { library, put } = shelf(t);
+  const send = (by, instructions, seen) => put(by, { skills: { upsert: [{ name: 'API rules', description: '', instructions, ...(seen === undefined ? {} : { seen }) }] } });
+  const held = () => { const { instructions, version, by } = library.index(projectA).skills[0]; return [instructions, version, by]; };
+  assert.deepEqual([send('LINH', 'One', 0).overtaken, held()], [[], ['One', 1, 'LINH']]);
+  const late = send('KHOA', 'Two', 0);
+  assert.deepEqual([late.applied, late.skipped, late.overtaken, held()], [0, [], [{ kind: 'skill', key: 'api rules' }], ['One', 1, 'LINH']]);
+  assert.deepEqual([send('KHOA', 'Two', 1).overtaken, held()], [[], ['Two', 2, 'KHOA']]);
+  // The same text from both is no conflict, a skill that was deleted meanwhile comes back, and a machine of before replaces it as it did.
+  assert.deepEqual(send('LINH', 'Two', 1).overtaken, []);
+  assert.deepEqual([send('LINH', 'Three').overtaken, held()[0]], [[], 'Three']);
+  put('KHOA', { skills: { remove: ['API rules'] } });
+  assert.deepEqual([send('LINH', 'Four', 2).overtaken, held()[0]], [[], 'Four']);
+});
+
 test('a removal names the version the machine saw: a text that came in between stays, of every kind', t => {
   const { library, put } = shelf(t);
   const all = text => ({ skills: { upsert: [{ name: 'API rules', description: '', instructions: text }] }, memory: { upsert: [{ id: 'n-1', text }] }, artifacts: { upsert: [document('Design', text)] } });
