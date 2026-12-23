@@ -25,8 +25,12 @@ function named(folders: readonly HiddenFolder[], windows: boolean): HiddenFolder
 
 /** A separator, also doubled as JSON writes it or as an address does. At most a few: a long row of them is not tried at each of its places. */
 const separator = '(?:[\\\\/]|%2F|%2f|%5C|%5c){1,4}';
-/** A name starts here: after nothing of a longer path, but also after an option as `-I`, or a character of an address. */
-const start = '(?:(?<![\\w.~-])|(?<=(?<![\\w-])-[A-Za-z])|(?<=%[0-9A-Fa-f]{2}))';
+/** A name starts here: after nothing of a longer path, but also after an option as `-I`, a character of an address, a line break written as `\n`, or a colour of a terminal. */
+const start = '(?:(?<![\\w.~-])|(?<=(?<![\\w-])-[A-Za-z])|(?<=%[0-9A-Fa-f]{2})|(?<=\\\\[nrt])|(?<=\\x1b\\[[\\d;]{0,20}m))';
+/** Where a text was cut, as this code and other programs say it. */
+const cutHere = '(?=…|\\.\\.\\.|\\s?\\[Truncated\\])';
+/** No letter goes on here, with an accent or not. */
+const nameEnds = '(?![\\w\\u00c0-\\u024f\\u0300-\\u036f\\u1e00-\\u1eff-]|\\.\\w)';
 /** What follows, as far as it goes: `abc` gives the pattern of ``, `a`, `ab` and `abc`. */
 const upTo = (units: readonly string[]) => units.reduceRight((rest, unit) => `(?:${unit}${rest})?`, '');
 
@@ -36,36 +40,49 @@ function disk(name: string): string {
   return `(?:(?:${separator}(?:[?.]${separator})?)?${letter}(?::|%3A)|${separator}(?:(?:mnt|cygdrive)${separator})?${letter})`;
 }
 
-/** A name of a Windows path, or its short name of before: `LINHNG~1`. */
-function long(name: string): string {
-  const short = name.replace(/[^\w-]/g, '').slice(0, 6);
-  return name.length > 8 || /[^\w-]/.test(name) ? `(?:${escaped(name)}|${escaped(short)}~\\d)` : escaped(name);
+/** Text as an address may write it: with `%20` for a space, in capitals or not. */
+const addresses = (text: string) => [encodeURI(text), encodeURIComponent(text)].flatMap(coded => [coded, coded.replace(/%../g, part => part.toLowerCase())]);
+
+/**
+ * A name of a path in the ways programs write it: with its accents in one character or two, as in an address, with `\\ ` for a space as in a
+ * shell, and as Windows shortened it, `LINHNG~1`.
+ */
+function written(name: string, windows: boolean): string {
+  if (/^[\w.-]+$/.test(name) && !(windows && name.length > 8)) return escaped(name);
+  const forms = [name.normalize('NFC'), name.normalize('NFD'), name], ways = new Set(forms.flatMap(form => [form, form.replace(/ /g, '\\ '), ...(/\p{Surrogate}/u.test(form) ? [] : addresses(form))]).map(escaped));
+  if (windows) ways.add(`${escaped(name.replace(/[^\w-]/g, '').slice(0, 6))}~\\d`);
+  return `(?:${[...ways].join('|')})`;
 }
 
 /**
  * Replaces each folder in a text, however programs write it, and only as a whole name: `/home/lin` is not in `/home/linh`, and
- * `/data` not in `src/data`. A path that was cut in the middle of a folder, which `…` says, loses the part that is left. The name that
+ * `/data` not in `src/data`. A path that was cut in the middle of a folder, which `…`, `...` or `[Truncated]` says, loses the part that is left. The name that
  * Claude Code gives the folder of a project, `-home-linh-shop`, is one of its names. A folder at the root of the disk, such as `/app` in a
  * container, is hidden only in a path into it: by itself it reads as an address of the app, and it says nothing about the person.
  */
 export function hideFolders(folders: readonly HiddenFolder[], windows = onWindows): (text: string) => string {
   const flags = windows ? 'gi' : 'g';
   const known = named(folders, windows).map(({ path, as }) => {
-    const names = split(path, windows), drive = windows && /^[A-Za-z]:$/.test(names[0]), first = drive ? disk(names[0]) : separator + escaped(names[0]), rest = names.slice(1);
-    const whole = [first, ...rest.map(windows ? long : escaped)].join(separator);
+    const names = split(path, windows), drive = windows && /^[A-Za-z]:$/.test(names[0]), first = drive ? disk(names[0]) : separator + written(names[0], windows), rest = names.slice(1);
+    const whole = [first, ...rest.map(name => written(name, windows))].join(separator);
     const units = [...(drive ? [] : names[0].slice(1)), ...rest.flatMap(name => ['/', ...name])].map(unit => unit === '/' ? separator : escaped(unit));
-    const coded = escaped(path.replace(/[\\/]+$/, '').replace(/[^A-Za-z0-9]/g, '-'));
+    const plain = path.replace(/[\\/]+$/, '').replace(/[^A-Za-z0-9]/g, '-'), coded = escaped(plain);
+    // The name of Claude Code, cut: only from its second part on, as `-h` alone can be an option.
+    const sure = plain.length - names.slice(1).join('-').length;
     const root = !drive && names.length === 1;
     return {
       as,
-      whole: [new RegExp(`${start}${whole}${root ? `(?=${separator}[\\w.])` : '(?![\\w-]|\\.\\w)'}`, flags), ...(root ? [] : [new RegExp(`(?<![A-Za-z0-9])${coded}(?![A-Za-z0-9])`, flags)])],
-      cut: root ? undefined : new RegExp(`${start}${drive ? first : separator + escaped(names[0][0])}${upTo(units)}…`, flags)
+      whole: [new RegExp(`${start}${whole}${root ? `(?=${separator}[\\w.])` : nameEnds}`, flags), ...(root ? [] : [new RegExp(`(?<![A-Za-z0-9])${coded}(?![A-Za-z0-9])`, flags)])],
+      cut: root ? [] : [
+        new RegExp(`${start}${drive ? first : separator + escaped(names[0][0])}${upTo(units)}${cutHere}`, flags),
+        new RegExp(`(?<![A-Za-z0-9])${escaped(plain.slice(0, sure + 1))}${upTo([...plain.slice(sure + 1)].map(escaped))}${cutHere}`, flags)
+      ]
     };
   });
   return text => {
     let hidden = text;
     for (const { whole, as } of known) for (const pattern of whole) hidden = hidden.replace(pattern, () => as);
-    if (hidden.includes('…')) for (const { cut } of known) if (cut) hidden = hidden.replace(cut, '…');
+    if (/…|\.\.\.|\[Truncated\]/.test(hidden)) for (const { cut } of known) for (const pattern of cut) hidden = hidden.replace(pattern, '');
     return hidden;
   };
 }

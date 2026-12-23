@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
-const { mkdirSync, mkdtempSync, readdirSync, rmSync } = require('node:fs');
+const { execFileSync } = require('node:child_process');
+const { mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } = require('node:fs');
 const http = require('node:http');
 const Module = require('node:module');
 const { tmpdir } = require('node:os');
@@ -530,6 +531,180 @@ test('a change that lands while something else is sent comes down at the next sy
   await sync(b);
   await sync(a);
   for (const one of [a, b]) assert.deepEqual([await documents(one), notes(one)], [{ Design: '# Design v2' }, ['Node 24 only.', 'Use pnpm 9.']], one.name);
+});
+
+/** Squad memory of `one` that a setting can keep in a folder, as `xdevAi.memory.folder` does. */
+function memoryFolder(t, one) {
+  const root = mkdtempSync(join(tmpdir(), 'xdev-observe-memory-')), folder = join(root, 'memory'), files = join(folder, 'squad');
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  mkdirSync(folder);
+  let on = false, seen = [];
+  one.squad.memory = new SquadMemory(one.storage, {
+    folder: () => on ? { status: 'ok', folder, relative: 'docs/memory' } : { status: 'off' }, accountNames: async () => [], seen: { get: () => seen, set: ids => { seen = ids; } }
+  });
+  return { files, turn: value => { on = value; } };
+}
+
+test('turning the memory folder on or off deletes no note of the team', { timeout: 60_000 }, async t => {
+  const { a, b, sync, notes } = await shared(t);
+  const store = memoryFolder(t, a);
+  await a.squad.memory.add(['Node 24 only.', 'Deploys on Monday.'], 'You');
+  await sync(a);
+  await sync(b);
+  const all = ['Deploys on Monday.', 'Node 24 only.', 'Use pnpm 8.'];
+  store.turn(true);
+  assert.equal((await sync(a)).removed, 0);
+  await sync(b);
+  assert.deepEqual([notes(a), notes(b)], [all, all]);
+  // What changed while the folder was on is not turned back by the notes the editor kept from before.
+  await b.squad.memory.remove(b.squad.memory.read().find(({ text }) => text === 'Node 24 only.').id);
+  await b.squad.memory.edit(b.squad.memory.read().find(({ text }) => text.startsWith('Deploys')).id, { text: 'Deploys on Friday.' });
+  await sync(b);
+  await sync(a);
+  store.turn(false);
+  assert.equal(notes(a).length, 3, 'the editor holds what it held');
+  for (const one of [a, b, a]) await sync(one);
+  for (const one of [a, b]) assert.deepEqual(notes(one), ['Deploys on Friday.', 'Use pnpm 8.'], one.name);
+});
+
+test('files of the memory folder that a branch switch took away are not deleted for the team; a note deleted here is', { timeout: 60_000 }, async t => {
+  const { a, b, sync, notes } = await shared(t);
+  const store = memoryFolder(t, a), away = `${store.files}-away`;
+  store.turn(true);
+  await sync(a);
+  await a.squad.memory.add(['Node 24 only.', 'Deploys on Monday.'], 'You');
+  await sync(a);
+  await sync(b);
+  const all = notes(b);
+  assert.equal(all.length, 3);
+  renameSync(store.files, away);
+  mkdirSync(store.files);
+  for (const one of [a, b, a]) assert.equal((await sync(one)).removed, 0, one.name);
+  assert.deepEqual([notes(b), readdirSync(store.files)], [all, []], 'nothing is deleted there, and nothing is written into the other branch');
+  // Back on the branch: in step, and a note that a person deletes goes for everyone.
+  rmSync(store.files, { recursive: true });
+  renameSync(away, store.files);
+  assert.equal((await sync(a)).summary, 'In step with the operations web');
+  await a.squad.memory.remove(a.squad.memory.read().find(({ text }) => text === 'Node 24 only.').id);
+  await sync(a);
+  await sync(b);
+  assert.deepEqual(notes(b), ['Deploys on Monday.', 'Use pnpm 8.']);
+  // Once the person closes the line about them, notes whose files are gone come back from the team.
+  rmSync(store.files, { recursive: true });
+  mkdirSync(store.files);
+  await sync(a);
+  a.squad.memory.dismissGone();
+  await sync(a);
+  await sync(b);
+  assert.deepEqual([notes(a), notes(b)], [['Deploys on Monday.', 'Use pnpm 8.'], ['Deploys on Monday.', 'Use pnpm 8.']]);
+});
+
+test('a project whose repository moved to another address starts anew there: nothing is deleted here', { timeout: 60_000 }, async t => {
+  const { a, b, sync, notes, documents, page } = await shared(t);
+  const git = (one, ...args) => execFileSync('git', args, { cwd: one.folder, stdio: 'pipe' });
+  for (const one of [a, b]) git(one, 'init', '--quiet');
+  git(b, 'remote', 'add', 'origin', 'https://gitlab.example.com/acme/shop-api.git');
+  await sync(a);
+  t.mock.method(Date, 'now', (real => () => real() + 11 * 60_000)(Date.now));
+  // Others work at the new address already, and it has seen more changes than the old one.
+  await b.squad.memory.remove(b.squad.memory.read()[0]?.id);
+  await b.squad.artifacts.remove('Design').catch(() => {});
+  for (let index = 0; index < 5; index++) {
+    await b.squad.memory.add([`Note ${index} at the new address`], 'You');
+    await sync(b);
+  }
+  git(a, 'remote', 'add', 'origin', 'https://gitlab.example.com/acme/shop-api.git');
+  assert.equal((await sync(a)).removed, 0);
+  assert.equal(notes(a).length, 6);
+  assert.deepEqual(await documents(a), { Design: '# Design v1' });
+  assert.equal((await page('/api/library')).projects.length, 2);
+});
+
+test('two hosts of one computer that sync at the same moment undo nothing of each other', { timeout: 60_000 }, async t => {
+  const { a, machine, sync, answerWith, handle } = await shared(t), other = await machine('linh-web', a);
+  await other.connect();
+  const skills = one => one.squad.customizations.read().skills.map(({ name, instructions }) => [name, instructions]);
+  const save = instructions => a.squad.customizations.saveSkill({ id: a.squad.customizations.read().skills.find(({ name }) => name === 'Release')?.id, name: 'Release', description: '', instructions, enabled: true });
+  await save('v1');
+  await a.squad.customizations.saveSkill({ name: 'Old', description: '', instructions: 'x', enabled: true });
+  await sync(a);
+  await sync(other);
+  await save('v2');
+  await a.squad.customizations.removeSkill(a.squad.customizations.read().skills.find(({ name }) => name === 'Old').id);
+  // The answer that one of them waits for was made before the sync of the other one, and arrives after it.
+  let held = false;
+  answerWith((request, response) => {
+    if (held || request.method !== 'GET' || !request.url.startsWith('/api/machine/library')) return false;
+    held = true;
+    const end = response.end.bind(response);
+    response.end = (...args) => { void sync(other).then(() => { current = a; end(...args); }); return response; };
+    handle(request, response);
+    return true;
+  });
+  await sync(a);
+  assert.ok(held);
+  assert.deepEqual(skills(a), [['Release', 'v2']]);
+  for (const one of [a, other]) assert.equal((await sync(one)).summary, 'In step with the operations web', one.name);
+  assert.deepEqual(skills(a), [['Release', 'v2']]);
+});
+
+test('the summary says what a sync could not finish: a skill that was overtaken, and documents with no room here', { timeout: 60_000 }, async t => {
+  const { a, b, sync, answerWith, handle } = await shared(t);
+  const save = (one, instructions) => one.squad.customizations.saveSkill({ id: one.squad.customizations.read().skills[0]?.id, name: 'API rules', description: '', instructions, enabled: true });
+  await save(a, 'v1');
+  await sync(a);
+  await sync(b);
+  await save(a, 'Linh says.');
+  await save(b, 'Khoa says.');
+  let gets = 0, landed = false;
+  answerWith((request, response) => {
+    if (sends(request) && !landed) {
+      landed = true;
+      void sync(a).then(() => { current = b; handle(request, response); });
+      return true;
+    }
+    if (landed && current === b && request.method === 'GET' && request.url.startsWith('/api/machine/library') && ++gets === 1) {
+      response.writeHead(502).end('{}');
+      return true;
+    }
+    return false;
+  });
+  const cut = await sync(b);
+  assert.match(cut.summary, /1 skill a teammate changed at the same moment: the next sync goes on/);
+  answerWith(undefined);
+  assert.equal((await sync(b)).conflicts, 1);
+
+  // A project keeps 100 documents: those with no room are named once, and not fetched at each sync.
+  for (let index = 0; index < 99; index++) await a.squad.artifacts.save({ name: `Doc ${index}`, kind: 'text', content: `t${index}` }, 'Linh');
+  await sync(a);
+  for (let index = 0; index < 12; index++) await b.squad.artifacts.saveDigest({ name: `Digest: spec ${index} (abcdef0${index % 10})`, content: 'd' });
+  let fetched = 0;
+  answerWith(request => { if (request.url.startsWith('/api/machine/artifact')) fetched++; return false; });
+  assert.match((await sync(b)).summary, /12 documents of the team do not fit here/);
+  assert.equal(fetched, 87);
+  assert.match((await sync(b)).summary, /12 documents of the team do not fit here/);
+  assert.equal(fetched, 87);
+});
+
+test('a sync that left a copy asks nothing more after a disconnect', { timeout: 60_000 }, async t => {
+  const { a, b, sync, noted, answerWith, handle } = await shared(t);
+  await sync(b);
+  await noted(a, 'Use pnpm 9.');
+  await noted(b, 'Use pnpm 10.');
+  await sync(b);
+  let off = false;
+  const asked = [];
+  answerWith((request, response) => {
+    if (off) asked.push(`${request.method} ${request.url.split('?')[0]}`);
+    if (!sends(request) || off) return false;
+    const end = response.end.bind(response);
+    response.end = (...args) => { void a.as(() => vscode.commands.executeCommand('xdevAi.observe.disconnect')).then(() => { off = true; end(...args); }); return response; };
+    handle(request, response);
+    return true;
+  });
+  await sync(a).catch(() => {});
+  assert.ok(off);
+  assert.deepEqual(asked, []);
 });
 
 test('two people who change the same skill and sync at the same moment keep both texts', { timeout: 60_000 }, async t => {

@@ -20,7 +20,7 @@ import {
 } from './observe-library';
 import { turnRenewMs, type ObserveTurn } from './observe-turn';
 import type { Overview } from './overview';
-import { artifactKinds, isDigest, type StillThere } from './squad-artifacts';
+import { artifactKinds, artifactLimit, isDigest, type StillThere } from './squad-artifacts';
 import { isDigestName } from './spec-digest';
 import { approveAllKinds, approveBatch, executeOffer, implementCommandsOf, offerSourceOf, pendingApprovals, type BatchKind, type PendingList } from './squad-approve-all';
 import { skillHash } from './skill-sync';
@@ -572,12 +572,18 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     }
   }
 
+  /** What this computer and the site last agreed on. `store`: where the notes of `base` are kept, and `stores` the notes of the places before. */
+  interface Agreed { server: string; project?: string; rev: number; restored?: number; base: LibraryBase; store?: string; stores?: Record<string, Record<string, string>> }
+
   /** What one pass of a sync moved. `copied` and `versioned`: texts of a teammate that this machine's replaced, by where they are kept. */
-  interface Pass { sent: number; received: number; removed: number; conflicts: number; refused: string[]; skipped: string[]; copied: number; versioned: number; overtaken: number; left: { skills: number; notes: number } }
+  interface Pass { sent: number; received: number; removed: number; conflicts: number; refused: string[]; skipped: string[]; copied: number; versioned: number; overtaken: number; left: { skills: number; notes: number; artifacts: number } }
 
   /** One pass: takes teammates' changes, sends this machine's, and remembers what both now agree on. */
   async function syncPass(link: Link): Promise<Pass> {
     const where = await project();
+    mayGoOn(link);
+    // Read before the site is asked: another window of this data folder may sync meanwhile, and its record would be newer than the answer.
+    const saved = shared.get<Agreed>(libraryKey);
     const read = await request(link, `/api/machine/library?project=${where.id}`);
     if (read.status !== 200) throw serverError(read);
     const remote = libraryIndex(read.data);
@@ -586,13 +592,26 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     const local = await localLibrary();
     // Nothing waits from here until the skills are written: one that a person saves meanwhile would be lost.
     mayGoOn(link);
-    const saved = shared.get<{ server: string; rev: number; restored?: number; base: LibraryBase }>(libraryKey);
     // A server that lost its library, or came back from a backup, must not look like teammates who deleted everything: then nothing is
     // removed here. The number of changes alone does not tell: the others may have made more since the backup than this machine knew.
-    const older = saved?.server === link.base && (remote.rev < saved.rev || (remote.restored ?? 0) !== (saved.restored ?? 0));
-    const lost = !saved || saved.server !== link.base || older || remote.skills.length + remote.memory.length + remote.artifacts.length === 0;
-    const before = lost ? emptyLibraryBase() : saved.base;
-    const plan = planLibrarySync(local, remote, before);
+    // The library of another project, as when the repository moved to another address, is another library.
+    const same = saved?.server === link.base && (saved.project ?? where.id) === where.id;
+    const older = same && (remote.rev < saved.rev || (remote.restored ?? 0) !== (saved.restored ?? 0));
+    // An empty library counts as a lost one too: a machine whose own data was damaged may have sent that everything is deleted.
+    const lost = !same || older || remote.skills.length + remote.memory.length + remote.artifacts.length === 0;
+    // What was agreed on about the notes is about the place they are kept in: a memory folder that was just turned on holds none of them yet.
+    const store = squad.memory.store(), stores = lost ? {} : { ...saved.stores, [saved.store ?? store]: saved.base.memory };
+    const before = lost ? emptyLibraryBase() : { ...saved.base, memory: { ...stores[store] } };
+    // Files that left the memory folder by themselves, with a branch switch or a stash, are no deletion: until they are back, or the person
+    // closes the line about them, these notes are left alone on both sides.
+    const here = new Set(local.memory.map(note => note.id)), away: Record<string, string | undefined> = {};
+    for (const id of new Set([...Object.keys(before.memory), ...remote.memory.map(note => note.id)])) {
+      if (here.has(id)) continue;
+      const why = squad.memory.missing(id);
+      if (why === 'gone') away[id] = before.memory[id];
+      if (why !== 'removed') delete before.memory[id];
+    }
+    const plan = planLibrarySync(local, { ...remote, memory: remote.memory.filter(note => !Object.hasOwn(away, note.id)) }, before);
     // What the plan wants; an item that could not be saved here, or that the server did not take, is taken off below.
     const counts = planCounts(plan);
     counts.received = plan.skills.pulled + plan.skills.conflicts;
@@ -618,15 +637,23 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
         return 0;
       });
     }
+    for (const id of plan.memory.removeLocal) if (sameNote(id)) await squad.memory.remove(id);
     // Pinned notes and new ones first, as far as there is room; the others are asked for again by the next sync.
     const news = plan.memory.pull.filter(note => !mine.has(note.id)).sort((x, y) => Number(y.pinned) - Number(x.pinned) || y.time - x.time), room = squad.memory.room();
     const notesLeft = Math.max(0, news.length - room);
     if (news.length > notesLeft) counts.received += await squad.memory.merge(news.slice(0, room), reason => refusedNotes.push(reason));
-    for (const id of plan.memory.removeLocal) if (sameNote(id)) await squad.memory.remove(id);
     const seen = new Map(local.artifacts.map(item => [item.name.toLowerCase(), item.hash]));
     /** Whether an artifact is still as the plan saw it, asked at the moment it is written over. */
     const sameArtifact = (name: string): StillThere => there => (there && artifactHash(there.kind, there.description, there.content)) === seen.get(name.toLowerCase());
-    for (const item of plan.artifacts.pull) {
+    for (const name of plan.artifacts.removeLocal) await squad.artifacts?.remove(name, sameArtifact(name)).catch(() => undefined);
+    // The newest ones first, as far as there is room: one that could not be saved here is not fetched.
+    const age = (name: string) => remote.stamps?.get(libraryItem('artifact', name))?.updated ?? 0;
+    let artifactsLeft = 0, artifactRoom = await squad.artifacts?.room() ?? 0;
+    for (const item of [...plan.artifacts.pull].sort((x, y) => age(y.name) - age(x.name))) {
+      if (!seen.has(item.name.toLowerCase()) && artifactRoom-- <= 0) {
+        artifactsLeft++;
+        continue;
+      }
       // Half a character, in a name that a site of before cut: no address can hold it, and the other items go on.
       if (/\p{Surrogate}/u.test(item.name)) continue;
       mayGoOn(link);
@@ -640,7 +667,6 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
           return 1;
         }, () => 0) ?? 0;
     }
-    for (const name of plan.artifacts.removeLocal) await squad.artifacts?.remove(name, sameArtifact(name)).catch(() => undefined);
 
     // The server compares what it holds with what both sides last agreed on, so a teammate's change that this one replaces is kept as
     // a copy, also one that landed after the read above. A server that went back holds texts nobody changed, which are replaced without
@@ -692,16 +718,26 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
 
     // What was agreed on when the sync began to send comes first: an item that this machine took, and that a teammate removes or changes
     // before the answer, is then the teammate's to decide. A server that went back meanwhile says nothing about what teammates removed.
-    const here = await localLibrary(), back = index.rev < remote.rev || index.restored !== remote.restored;
-    const agreed = back ? libraryBase(here, index) : libraryBase(here, index, libraryBase(here, remote, before, had), had);
-    await shared.update(libraryKey, { server: link.base, rev: index.rev, ...(index.restored ? { restored: index.restored } : {}), base: agreed });
+    const now = await localLibrary(), back = index.rev < remote.rev || index.restored !== remote.restored;
+    const agreed = back ? libraryBase(now, index) : libraryBase(now, index, libraryBase(now, remote, before, had), had);
+    for (const [id, hash] of Object.entries(away)) if (hash !== undefined && !back) agreed.memory[id] = hash;
+    // Another window that ended meanwhile, with a newer answer of the same library, knows more than this one.
+    const last = shared.get<Agreed>(libraryKey);
+    if (last?.server !== link.base || last.project !== where.id || (last.restored ?? 0) !== (index.restored ?? 0) || last.rev <= index.rev || last.rev === saved?.rev) {
+      delete stores[store];
+      await shared.update(libraryKey, {
+        server: link.base, project: where.id, rev: index.rev, ...(index.restored ? { restored: index.restored } : {}), base: agreed, store,
+        // Of the places the notes were kept in before, the last few: the editor's storage goes on from there when the folder is turned off.
+        ...(Object.keys(stores).length && !back ? { stores: Object.fromEntries(Object.entries(stores).slice(-3)) } : {})
+      } satisfies Agreed);
+    }
     const changedHere = plan.skills.changed || counts.received || plan.memory.removeLocal.length || plan.artifacts.removeLocal.length;
     if (plan.skills.changed) await squad.delivery?.skillsChanged?.();
     else if (changedHere) await squad.delivery?.refresh?.();
     const copied = kept.filter(item => typeof item.copy === 'string').length;
     return {
       sent: Math.max(0, counts.sent - skipped.length - overtaken), overtaken, received: counts.received, removed: counts.removed, conflicts: plan.skills.conflicts,
-      refused: refusedNotes, skipped, copied, versioned: kept.length - copied + plan.skills.uncopied, left: { skills: plan.skills.left.length, notes: notesLeft }
+      refused: refusedNotes, skipped, copied, versioned: kept.length - copied + plan.skills.uncopied, left: { skills: plan.skills.left.length, notes: notesLeft, artifacts: artifactsLeft }
     };
   }
 
@@ -716,17 +752,21 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
         done.refused = more.refused;
         done.left = more.left;
         done.skipped = [...new Set([...done.skipped, ...more.skipped])];
+        done.overtaken = more.overtaken;
       }
+      if (done.overtaken) lastLibrary = 0;
     }
-    const { sent, received, removed, conflicts, refused, skipped, copied, versioned, left } = done;
-    const leftOut = [left.skills ? `${left.skills} skill${left.skills === 1 ? '' : 's'}` : '', left.notes ? `${left.notes} note${left.notes === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
+    const { sent, received, removed, conflicts, refused, skipped, copied, versioned, overtaken, left } = done;
+    const some = (count: number, what: string) => count ? [`${count} ${what}${count === 1 ? '' : 's'}`] : [];
+    const leftOut = [...some(left.skills, 'skill'), ...some(left.notes, 'note'), ...some(left.artifacts, 'document')].join(', ').replace(/, ([^,]*)$/, ' and $1');
     const counts = { sent, received, removed, conflicts, ...(copied + versioned ? { kept: copied + versioned } : {}) };
-    const summary = sent + received + removed + versioned === 0 && !refused.length && !skipped.length && !leftOut ? 'In step with the operations web'
+    const summary = sent + received + removed + versioned + overtaken === 0 && !refused.length && !skipped.length && !leftOut ? 'In step with the operations web'
       : [`${sent} sent`, `${received} received`, removed ? `${removed} removed` : '',
         conflicts ? `${conflicts} skill conflict${conflicts === 1 ? '' : 's'} kept as “(sync copy)”` : '',
         copied ? `${copied} changed on both sides: the teammate’s text is kept as a copy` : '',
         versioned ? `${versioned} changed on both sides: the teammate’s text is among the earlier versions on the operations web` : '',
-        leftOut ? `${leftOut} of the team do${left.skills + left.notes === 1 ? 'es' : ''} not fit here: a project keeps at most ${skillLimit} skills and ${noteLimit} notes on a computer` : '',
+        overtaken ? `${overtaken} skill${overtaken === 1 ? '' : 's'} a teammate changed at the same moment: the next sync goes on` : '',
+        leftOut ? `${leftOut} of the team do${left.skills + left.notes + left.artifacts === 1 ? 'es' : ''} not fit here: a project keeps at most ${skillLimit} skills, ${noteLimit} notes and ${artifactLimit} documents on a computer` : '',
         refusedSummary(refused) ?? '',
         skipped.length ? `not taken by the server: ${skipped.slice(0, 5).join(', ')}` : ''].filter(Boolean).join(' · ');
     if (sent + received + removed) void audit.record('team', 'observe_library_sync', true, counts);
@@ -831,6 +871,11 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
   }
 
   async function loop(): Promise<void> {
+    if (busy && parts.turn && Date.now() - turnAt >= turnRenewMs) {
+      // A round that takes long keeps its turn: the other host would sync beside it.
+      turnAt = Date.now();
+      void parts.turn.renew();
+    }
     if (busy || !flag('enabled')) return;
     if (parts.turn && Date.now() - turnAt >= turnRenewMs) await keepTurn();
     // A change is sent at once. While a step works and its log is sent, a round every two seconds; otherwise one per interval.

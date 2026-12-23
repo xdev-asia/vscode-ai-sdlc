@@ -528,7 +528,9 @@ class Store {
       if (other === key || entry.p !== p || entry.m !== machine.owner || entry.w !== machine.w || !entry.list.some(offer => ids.has(offer.id))) continue;
       entry.list = entry.list.filter(offer => !ids.has(offer.id));
       if (!entry.list.length && !entry.gone.length) this.offers.delete(other);
-      for (const decision of this.decisions) if (decision.state === 'waiting' && decision.machine === entry.machine && ids.has(decision.offer)) decision.machine = machine.id;
+    }
+    for (const decision of this.decisions) {
+      if (decision.state === 'waiting' && decision.p === p && decision.m === machine.owner && decision.w === machine.w && ids.has(decision.offer)) decision.machine = machine.id;
     }
     if (!offers.length && !gone.length) this.offers.delete(key);
     else this.offers.set(key, { machine: machine.id, m: machine.owner, w: machine.w, p, at: now, list: offers, gone });

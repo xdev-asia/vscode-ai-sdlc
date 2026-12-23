@@ -93,6 +93,16 @@ Source of truth: `docs/specs/2026-12-22-standalone-server-design.md` (**the spec
 | 48 | A project that is removed from the page, added again and trusted | It goes on as it was agreed, as a folder does that is closed and opened in VS Code | To ask again: **Disconnect** is there for that |
 | 49 | An artifact that a person saves while a sync writes it | The store compares and writes in one step, and takes the text of the site as it is, also without a description | Two steps: a save in between was lost |
 | 50 | Two syncs that send the same skill at the same moment (changes 4) | A skill is sent with `seen`, the version the site had when the sync began. The site does not replace a newer one and names it in `overtaken`; the machine reads again at once, and keeps both as at any conflict | To replace it: the teammate's text was then only among the earlier versions, and nothing said so. A copy on the site: every agent would get two sets of instructions |
+| 51 | A note that is added when 200 are there | The oldest one that is not pinned makes room, as always. A merge pushes nothing out | To refuse it: no worker could note anything any more |
+| 52 | What a sync with the skills folder does not take (changes 40) | It stays in the folder: a skill or a note with no room here, a note the filter refuses, and the other text of a conflict that has no room for a copy | To write the folder from what is here: a teammate's text was gone without git |
+| 53 | The skills folder and the question to push | The skills are merged into the list as it is at that moment, and after the push only the line of the sync is written | To write the list from before the question: what came from the team meanwhile was lost, for everyone |
+| 54 | The memory folder is turned on or off | What was agreed on about notes is kept for each place they are kept in. A place that is new starts with nothing agreed on, so the team's notes come into it | One record: the notes the folder did not have yet were read as deleted |
+| 55 | Files that leave the memory folder by themselves (a branch switch, a stash) | No deletion. The notes are left alone on both sides until the files are back; when the person closes the line about them, they come back from the team. Only a note that is deleted in Squad is deleted for the team | To read them as deleted: a branch switch deleted the notes of everyone |
+| 56 | The repository moved to another address | Another project on the site: nothing is agreed on there yet | To go on with the old record: what the new library did not have was deleted here |
+| 57 | Two windows of one data folder that sync at the same moment | What was agreed on is read before the site is asked, and a newer record is not replaced | A lock: a window that died would hold the others |
+| 58 | A sync that takes more than 90 seconds | It renews its turn, so the other host does not begin beside it | A longer turn: a host that died would be waited for |
+| 59 | A wait that two hosts of one person tell the site of | The phones are told once | Once for each host |
+| 60 | An empty library on the site | Read as one that was lost, as before: it is filled again. So the last item of a library comes back when it is deleted | To read it as deleted: a machine whose own data was damaged would empty the library, and then every machine |
 
 ## The parts
 

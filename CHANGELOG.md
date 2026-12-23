@@ -34,7 +34,12 @@
 - **A teammate's change to a note or an artifact is no longer lost when it arrives while your machine syncs**, nor when your memory folder's filter refuses it. The next sync wrote the old text over it. One that a teammate deletes at that moment stays deleted, and does not come back from your machine.
 - **Only what was done in the connected project is sent from the audit log.** VS Code sent the log of the whole computer, so a failed action of another project could show on the site.
 - **A sync that is under way ends when you disconnect, take the trust back, or stop sharing the library.** It went on to its end and still sent.
-- **Skills beyond the 40 of a project are no longer deleted in the skills folder.** One that did not fit was read as deleted at the next sync, and removed for everyone who uses the folder.
+- **Skills and notes that do not fit stay in the skills folder.** A skill beyond the 40 of a project was read as deleted at the next sync, and removed for everyone who uses the folder; a note beyond the 200, and one that the filter of the memory folder refused, was gone from the folder, and notes from the folder pushed out those of the project.
+- **What the team changes while you are asked to push the skills folder is kept.** After **Push**, the list of skills from before the question was written back, and the next library sync sent it to everyone.
+- **Turning on `xdevAi.memory.folder`, or switching to a branch without its files, no longer deletes the team's notes** from the library of the operations web and from every machine. A note is deleted for the team when you delete it in Squad.
+- **A project whose repository moved to another address no longer loses notes, skills and artifacts** that the library at the new address does not have.
+- **Documents beyond the 100 of a project are named in the summary of a sync.** It said “In step”, and fetched them again each time.
+- **A yes on the web is carried out by the machine that goes on with the project**, also when the token of the first one was withdrawn. A phone is told once of what waits.
 - **Two people who change the same skill and sync at the same moment keep both texts.** The text that came first was replaced on the site, and was left only among the earlier versions. The site and the machine both need this version.
 - **A second conflict on the same skill is kept as “(sync copy 2)”.** The other text was dropped without a word. A description of a shared artifact that someone clears stays cleared.
 - **Connect can be pressed again while the notice of the last connection is open.**

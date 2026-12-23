@@ -93,7 +93,7 @@ export function planLibrarySync(local: LibraryLocal, remote: LibraryIndex, base:
   const remoteSkills = new Map(remote.skills.map(skill => [skill.name.toLowerCase(), skill]));
   const wantedNames = new Set(wanted.map(skill => skill.name.toLowerCase()));
   const skills: LibraryPlan['skills'] = {
-    merged: merge.skills, pulled: merge.pulled, conflicts: merge.conflicts, uncopied: merge.uncopied, left,
+    merged: merge.skills, pulled: merge.pulled, conflicts: merge.conflicts, uncopied: merge.uncopied.length, left,
     changed: JSON.stringify(merge.skills) !== JSON.stringify(local.skills),
     removedLocal: local.skills.filter(skill => !merge.skills.some(kept => kept.id === skill.id)).length,
     upsert: wanted.filter(skill => {

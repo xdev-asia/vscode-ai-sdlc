@@ -181,14 +181,22 @@ class Push {
    * Compares what waits in a machine's picture with what waited in its last one, and makes an event for each item
    * that started to wait. `audience(kind)` names who is told of an item of that kind; `actors` made the decisions on
    * the web that this picture answers, and are not told of what their own yes started. The first picture of a machine
-   * is what already waits: it makes no event. Returns the events made.
+   * is what already waits: it makes no event. `others` are the person's other machines: VS Code and the daemon of one
+   * computer take turns, so what one of them told of is not told again by the one that goes on. Returns the events made.
    */
-  picture({ machine, w, p, m, project, payload, actors = new Set() }, audience) {
+  picture({ machine, others = [], w, p, m, project, payload, actors = new Set() }, audience) {
     const key = `${machine}/${p}`, items = waiting(payload), before = this.last.get(key);
     this.last.set(key, [...items.keys()]);
+    const known = new Set(before);
+    for (const other of others) {
+      const told = this.last.get(`${other}/${p}`);
+      if (!told?.some(id => items.has(id))) continue;
+      for (const id of told) if (items.has(id)) known.add(id);
+      this.last.set(`${other}/${p}`, told.filter(id => !items.has(id)));
+    }
     this.save();
     if (!before) return [];
-    const known = new Set(before), now = this.now(), made = [];
+    const now = this.now(), made = [];
     for (const [id, item] of items) {
       if (known.has(id)) continue;
       const to = audience(item.kind).filter(username => !actors.has(username));

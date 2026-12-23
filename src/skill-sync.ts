@@ -149,7 +149,7 @@ export interface SkillMerge {
   pulled: number;
   conflicts: number;
   /** Conflicts whose other text found no room here. */
-  uncopied: number;
+  uncopied: FolderSnapshot['skills'];
   /** Skills of the other side that found no room. They are not agreed on, so nobody reads them as deleted here. */
   left: FolderSnapshot['skills'];
 }
@@ -172,7 +172,7 @@ export function mergeSkills(local: readonly Skill[], remote: FolderSnapshot['ski
   const left: FolderSnapshot['skills'] = [];
   let pulled = 0;
   let conflicts = 0;
-  let uncopied = 0;
+  const uncopied: FolderSnapshot['skills'] = [];
   const deletedThere = (skill: Skill) => !remoteByName.has(key(skill.name)) && !!base[skill.name] && base[skill.name] === skillHash(skill);
   let room = limit - local.filter(skill => !deletedThere(skill)).length;
 
@@ -200,7 +200,7 @@ export function mergeSkills(local: readonly Skill[], remote: FolderSnapshot['ski
           room--;
           merged.push({ id: randomUUID(), ...theirs, name, enabled: false });
           conflicts++;
-        } else uncopied++;
+        } else uncopied.push(theirs);
         break;
       }
     }
@@ -217,9 +217,11 @@ export function mergeSkills(local: readonly Skill[], remote: FolderSnapshot['ski
     merged.push({ id: randomUUID(), ...theirs, enabled: true });
     pulled++;
   }
+  // A conflict whose other text found no room is still open: nothing new is agreed on.
+  const open = new Set(uncopied.map(skill => key(skill.name)));
   return {
     skills: merged,
-    base: Object.fromEntries(merged.filter(skill => !isSyncCopy(skill.name)).map(skill => [skill.name, skillHash(skill)])),
+    base: Object.fromEntries(merged.filter(skill => !isSyncCopy(skill.name)).flatMap(skill => !open.has(key(skill.name)) ? [[skill.name, skillHash(skill)]] : base[skill.name] ? [[skill.name, base[skill.name]]] : [])),
     pulled, conflicts, uncopied, left
   };
 }

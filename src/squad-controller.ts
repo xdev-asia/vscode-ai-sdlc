@@ -25,7 +25,7 @@ import type { GitBashHolder } from './git-bash-holder';
 import { memberId, type TeamAction } from './team-board';
 import { poolTermsMessage, poolTermsWarning } from './terms';
 import { memoryFolderField, memoryFolderKey, resolveMemoryFolder, type MemoryFolderResolution } from './memory-folder';
-import { debounced, refusedSummary } from './squad-memory';
+import { debounced, noteLimit, refusedSummary, type MemoryNote } from './squad-memory';
 import { detectCommands, gitHost, parseSetupValue, presetChanges, setupField, setupFields, setupPreset, showSetupValue, type DetectedCommands, type GitHost, type PresetChange } from './project-setup';
 import { gitIn, TeamBranch } from './team-git';
 import { TeamSync, type TeammateApprovals } from './team-sync';
@@ -115,6 +115,10 @@ function settingScope(settings: HostSettings, key: string): 'project' | 'user' |
   if (value?.workspaceFolderValue !== undefined || value?.workspaceValue !== undefined) return 'project';
   return value?.userValue !== undefined ? 'user' : 'default';
 }
+
+/** What a sync with the skills folder left there for want of room. */
+const notTaken = (count: number, what: string, limit: number) =>
+  count ? `${count} ${what}${count === 1 ? '' : 's'} not taken: this project keeps at most ${limit}, and the folder keeps ${count === 1 ? 'it' : 'them'}` : '';
 
 function describeServer(grant: McpGrant): string {
   const server = grant.server;
@@ -1163,14 +1167,15 @@ export class SquadController implements MessageView, BoardView, HostView {
     }
     const customizations = this.teamChat.customizations;
     const remote = await readSyncFolder(folder);
-    const state = customizations.read();
-    const merge = mergeSkills(state.skills, remote.skills, state.syncBase ?? {}, skillLimit);
     // With a memory folder, a note the filter refuses is not written; the summary says how many and why.
     await this.teamChat.memory.reload();
     const refusedNotes: string[] = [];
-    const memoryAdded = await this.teamChat.memory.merge(remote.memory, reason => refusedNotes.push(reason));
-    // A skill that found no room here stays in the folder, for the others.
-    await writeSyncFolder(folder, [...merge.skills.filter(skill => !isSyncCopy(skill.name)), ...merge.left], this.teamChat.memory.read());
+    const notesLeft: MemoryNote[] = [];
+    const memoryAdded = await this.teamChat.memory.merge(remote.memory, reason => refusedNotes.push(reason), note => notesLeft.push(note));
+    const merge = await customizations.mergeSync(state => mergeSkills(state.skills, remote.skills, state.syncBase ?? {}, skillLimit));
+    // What was not taken here stays in the folder, for the others: a skill, the other text of a conflict, or a note.
+    const open = new Set(merge.uncopied.map(skill => skill.name.toLowerCase()));
+    await writeSyncFolder(folder, [...merge.skills.filter(skill => !isSyncCopy(skill.name) && !open.has(skill.name.toLowerCase())), ...merge.uncopied, ...merge.left], [...this.teamChat.memory.read(), ...notesLeft]);
     let committed = false;
     if (repository) {
       await git(['add', '--', 'skills', 'memory'], folder);
@@ -1183,11 +1188,13 @@ export class SquadController implements MessageView, BoardView, HostView {
     const summary = [
       `${merge.skills.length} skills`, merge.pulled ? `${merge.pulled} updated from folder` : '',
       merge.conflicts ? `${merge.conflicts} conflict${merge.conflicts === 1 ? '' : 's'} kept as “(sync copy)”` : '',
-      merge.left.length + merge.uncopied ? `${merge.left.length + merge.uncopied} not taken: this project keeps at most ${skillLimit} skills` : '',
-      memoryAdded ? `${memoryAdded} memory notes added` : '', refusedSummary(refusedNotes) ?? '', committed ? 'committed locally' : '', ...notes
+      notTaken(merge.left.length + merge.uncopied.length, 'skill', skillLimit),
+      memoryAdded ? `${memoryAdded} memory notes added` : '', notTaken(notesLeft.length - refusedNotes.length, 'memory note', noteLimit), refusedSummary(refusedNotes) ?? '', committed ? 'committed locally' : '', ...notes
     ].filter(Boolean).join(' · ');
-    const record = (text: string) => customizations.applySync(merge.skills, merge.base, { time: Date.now(), folder, summary: text });
-    await record(summary);
+    const line = (text: string) => ({ time: Date.now(), folder, summary: text });
+    await customizations.recordSync(line(summary), merge.base);
+    // After a push only the line changes: skills may have come in while the question was open.
+    const record = (text: string) => customizations.recordSync(line(text));
     const accounts = await this.syncProfiles();
     return { summary, committed, accounts, record };
   }

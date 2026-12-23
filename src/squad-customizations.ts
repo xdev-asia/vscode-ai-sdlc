@@ -96,11 +96,23 @@ export class SquadCustomizations {
     });
   }
 
-  /** Replaces the skill list after a folder sync and records the merge base. */
-  applySync(skills: Skill[], syncBase: Record<string, string>, lastSync: Customizations['lastSync']): Promise<void> {
+  /**
+   * Merges the skills of a folder into the list as it is at this moment: the sync of the operations web and a person change it too.
+   * What both sides agree on is recorded by `recordSync`, once the folder has the outcome.
+   */
+  async mergeSync<T extends { skills: Skill[] }>(merge: (state: Customizations) => T): Promise<T> {
+    let outcome: T | undefined;
+    await this.update(state => {
+      outcome = merge(state);
+      state.skills = outcome.skills.slice(0, skillLimit);
+    });
+    return outcome!;
+  }
+
+  /** Records a sync with the folder: its line, and the merge base when there is a new one. */
+  recordSync(lastSync: Customizations['lastSync'], syncBase?: Record<string, string>): Promise<void> {
     return this.update(state => {
-      state.skills = skills.slice(0, skillLimit);
-      state.syncBase = syncBase;
+      if (syncBase) state.syncBase = syncBase;
       state.lastSync = lastSync;
     });
   }

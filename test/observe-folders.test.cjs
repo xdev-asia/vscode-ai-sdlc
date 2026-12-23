@@ -37,6 +37,22 @@ test('a folder of this computer is replaced by what it is, the innermost one fir
   }
 });
 
+test('a folder is hidden after an escape, in an address with a space or an accent, and however the text was cut', posix, () => {
+  const hide = hideFolders([{ path: '/home/linh', as: '~' }, { path: '/home/linh/code/shop', as: 'shop' }]);
+  for (const [text, shown] of [
+    ['{"error":"ENOENT\\n/home/linh/code/shop/a.ts"}', '{"error":"ENOENT\\nshop/a.ts"}'], ['a\\t/home/linh/x', 'a\\t~/x'], ['\u001b[32m/home/linh/x\u001b[0m', '\u001b[32m~/x\u001b[0m'], ['\u001b[1;31m/home/linh', '\u001b[1;31m~'],
+    ['ls projects/-home-lin…', 'ls projects/…'], ['ls projects/-home-linh-code-sh…', 'ls projects/~-code-sh…'], ['cat /home/li... next', 'cat ... next'], ['Read /home/lin\n[Truncated]', 'Read \n[Truncated]'],
+    ['Wait ... then', 'Wait ... then'], ['either/or...', 'either/or...'], ['a -h… stays', 'a -h… stays'], ['src/n/home/linh stays', 'src/n/home/linh stays']
+  ]) assert.equal(hide(text), shown);
+  const accent = hideFolders([{ path: '/home/trần', as: '~' }, { path: '/srv/Dự án/My Shop', as: 'shop' }]);
+  for (const [text, shown] of [
+    ['file:///home/tr%E1%BA%A7n/x', 'file:~/x'], ['file:///home/tr%e1%ba%a7n/x', 'file:~/x'], ['/home/trần/x'.normalize('NFD'), '~/x'], ['open /srv/Dự\\ án/My\\ Shop/a', 'open shop/a'],
+    ['file:///srv/D%E1%BB%B1%20%C3%A1n/My%20Shop/a', 'file:shop/a'], ['/home/trần2/x', '/home/trần2/x'], ['/home/trầnă/x', '/home/trầnă/x'], ['“/home/trần”', '“~”'], ['/home/trần…', '~…']
+  ]) assert.equal(accent(text), shown);
+  const windows = hideFolders([{ path: 'C:\\Users\\Linh Nguyen', as: '~' }], true);
+  for (const [text, shown] of [['file:///c%3A/Users/Linh%20Nguyen/x', 'file:~/x'], ['error\\nC:\\Users\\Linh Nguyen\\x', 'error\\n~\\x'], ['C:\\Users\\Linh N...', '...']]) assert.equal(windows(text), shown);
+});
+
 test('a long row of separators takes no time', () => {
   const hide = hideFolders([{ path: '/home/linh/code/shop', as: 'shop' }, { path: '/home/linh', as: '~' }]), started = performance.now();
   for (const text of ['/'.repeat(200_000), '/home'.repeat(40_000), '-home'.repeat(40_000), `${'/'.repeat(100_000)}…`]) hide(text);

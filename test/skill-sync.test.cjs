@@ -70,11 +70,11 @@ test('a merge that passes the limit keeps every skill that is here, and names th
   const theirs = name => ({ name, description: '', instructions: `${name} of the team` });
   const merged = mergeSkills(local, [theirs('Alpha'), { name: 'Beta', description: '', instructions: 'v1' }, theirs('One'), theirs('Two')], {}, 3);
   assert.deepEqual(merged.skills.map(({ name }) => name), ['Alpha', 'Alpha (sync copy)', 'Beta']);
-  assert.deepEqual([merged.left.map(({ name }) => name), merged.pulled, merged.conflicts, merged.uncopied], [['One', 'Two'], 0, 1, 0]);
+  assert.deepEqual([merged.left.map(({ name }) => name), merged.pulled, merged.conflicts, merged.uncopied.length], [['One', 'Two'], 0, 1, 0]);
   assert.deepEqual(Object.keys(merged.base).sort(), ['Alpha', 'Beta'], 'what was left is not agreed on');
   // No room for the copy either: the count says so.
   const full = mergeSkills(local, [theirs('Alpha'), theirs('One')], {}, 2);
-  assert.deepEqual([full.skills.map(({ name }) => name), full.left.map(({ name }) => name), full.conflicts, full.uncopied], [['Alpha', 'Beta'], ['One'], 0, 1]);
+  assert.deepEqual([full.skills.map(({ name }) => name), full.left.map(({ name }) => name), full.conflicts, full.uncopied.map(({ name }) => name)], [['Alpha', 'Beta'], ['One'], 0, ['Alpha']]);
 });
 
 test('a second conflict on a skill keeps a second copy, the same text one copy, and a long name its mark', () => {

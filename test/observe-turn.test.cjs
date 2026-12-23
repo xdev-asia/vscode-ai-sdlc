@@ -46,3 +46,19 @@ test('a host can look who sends without taking the turn', async t => {
   clock.now += 91_000;
   assert.equal(await page.look(), undefined);
 });
+
+test('a host renews its turn while a long sync goes on, and takes none that is not its own', async t => {
+  const file = join(folder(t), 'k.observe.json'), clock = { now: 1_000_000 }, now = () => clock.now;
+  const code = new ObserveTurn(file, 'VS Code', now), page = new ObserveTurn(file, 'The xDev AI page', now);
+  assert.equal(await code.other(), undefined);
+  for (let round = 0; round < 5; round++) {
+    clock.now += 40_000;
+    await code.renew();
+    assert.equal(await page.other(), 'VS Code', `after ${40 * (round + 1)} s`);
+  }
+  await page.renew();
+  assert.equal(await page.look(), 'VS Code');
+  code.release();
+  await code.renew();
+  assert.equal(await page.other(), undefined);
+});

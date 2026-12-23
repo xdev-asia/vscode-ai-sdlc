@@ -1527,6 +1527,23 @@ test('a decision waits ten minutes; the record of decisions is kept with the aud
   await again.site.stop();
 });
 
+test('a yes that waits goes to the other host of the person also when the token of the first one is withdrawn', async t => {
+  const { clock, admin, addUser, addMachine } = await withAdmin(t);
+  const linh = await addUser('linh', 'Member'), code = await addMachine('linh'), page = await addMachine('linh', 'linh-pc (xDev AI web)');
+  await addUser('khoa', 'Member');
+  const other = await addMachine('khoa'), offers = offered(), shot = () => picture(clock.now, projectA, { offers });
+  await code.send('/api/ingest', shot());
+  assert.equal((await linh('/api/decide', { offer: offers[0].id, seal: offers[0].seal })).status, 200);
+  assert.equal((await admin(`/api/admin/machines/${code.id}`, undefined, 'DELETE')).status, 200);
+  clock.now += 5_000;
+  const waiting = async machine => (await machine.send(`/api/machine/decisions?project=${projectA}`)).data.decisions.map(({ offer }) => offer);
+  // Another person with the same offer gets nothing.
+  await other.send('/api/ingest', shot());
+  assert.deepEqual(await waiting(other), []);
+  await page.send('/api/ingest', shot());
+  assert.deepEqual(await waiting(page), [offers[0].id]);
+});
+
 test('when another host of the same person goes on with a project, its offers and the yes that waits are its own, and an entry of the log is there once', async t => {
   const { clock, addUser, addMachine } = await withAdmin(t);
   const linh = await addUser('linh', 'Member'), code = await addMachine('linh'), page = await addMachine('linh', 'linh-pc (xDev AI web)');

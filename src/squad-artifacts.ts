@@ -235,6 +235,11 @@ export class SquadArtifacts {
     return saved;
   }
 
+  /** How many artifacts with a new name can still be saved. */
+  async room(): Promise<number> {
+    return Math.max(0, artifactLimit - (await this.list()).length);
+  }
+
   /** Whether the artifact here is still the one a sync looked at, asked while no other change can come in between. */
   private async check(artifact: SquadArtifact | undefined, name: string, still: StillThere): Promise<void> {
     const content = artifact && await readFile(this.file(artifact), 'utf8').catch(() => '');

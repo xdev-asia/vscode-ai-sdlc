@@ -701,7 +701,8 @@ function createOps({
     // What started to wait is told to the people who decide it, but not to whoever's yes on the web this picture answers.
     const actors = new Set(payload.decided.map(item => store.decisions.find(decision => decision.id === item.id && decision.machine === machine.id)?.by).filter(Boolean));
     try {
-      push.picture({ machine: machine.id, w: machine.w, p: payload.project.id, m: machine.owner, project: payload.project.name, payload, actors },
+      const others = [...machines.values()].filter(other => other.id !== machine.id && other.owner === machine.owner && other.w === machine.w).map(other => other.id);
+      push.picture({ machine: machine.id, others, w: machine.w, p: payload.project.id, m: machine.owner, project: payload.project.name, payload, actors },
         kind => audience(machine.w, payload.project.id, machine.owner, kind));
     } catch (error) {
       log(`push: ${error?.stack ?? error}`);

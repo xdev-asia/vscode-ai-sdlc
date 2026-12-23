@@ -6,7 +6,7 @@ Every request xDev AI makes to an operations web, and every field in it. VS Code
 
 **In every text of `POST /api/ingest` and `POST /api/machine/knowledge`:**
 
-- The folders of this computer are replaced: a folder of the project by its name, xDev AI's data folder (it holds the folders of the AI accounts) by `<data>`, and the home folder by `~`. This holds for the ways programs write a path, for one that was cut, and for the name Claude Code gives a project's folder. A folder at the root of the disk, such as `/app` in a container, is replaced only in a path into it.
+- The folders of this computer are replaced: a folder of the project by its name, xDev AI's data folder (it holds the folders of the AI accounts) by `<data>`, and the home folder by `~`. This holds for the usual ways programs write a path, also in an address or after `\n`, for one that was cut with `…`, `...` or `[Truncated]`, and for the name Claude Code gives a project's folder. Like the net for secrets, it is no guarantee. A folder at the root of the disk, such as `/app` in a container, is replaced only in a path into it.
 - The usual shapes of a secret (API keys, tokens, `password=…`, credentials in an address) are replaced by `***` in titles, notes, errors, log lines, drafts and documents. That is a net for the usual shapes, not a guarantee.
 
 **The library is sent as it is written**, because it comes back to other computers: a skill, a note or an artifact that names a folder or holds a secret takes it along.

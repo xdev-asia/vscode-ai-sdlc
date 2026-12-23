@@ -32,6 +32,9 @@ export interface MemoryQuery {
 }
 
 const storageKey = 'squadMemory.v1';
+/** The notes that were deleted in a memory folder here, the newest of them. */
+const removedKey = 'squadMemoryRemoved.v1';
+const removedLimit = 1_000;
 export const memoryTextLimit = 300;
 export const noteLimit = 200;
 const contextLimit = 3_000;
@@ -515,6 +518,7 @@ export class SquadMemory {
     await this.loadNames();
     backend.reload();
     this.markSeen(backend);
+    await this.clearRemoved(backend);
   }
 
   /** Adds the ids of the notes now in the folder to the seen store; an id that left it stays there, which is what makes it gone. */
@@ -740,8 +744,9 @@ export class SquadMemory {
         const before = backend.read().map(note => note.id);
         result.pruned = backend.prune(noteLimit);
         // Pruned files are removed by us, not lost.
-        const left = new Set(backend.read().map(note => note.id));
-        this.forget(before.filter(id => !left.has(id)));
+        const left = new Set(backend.read().map(note => note.id)), pruned = before.filter(id => !left.has(id));
+        this.forget(pruned);
+        await this.markRemoved(pruned);
       }
       return result;
     });
@@ -760,7 +765,7 @@ export class SquadMemory {
         } catch {
           continue;
         }
-        if (notes.length >= noteLimit || notes.some(note => normalize(note.text) === normalize(text))) continue;
+        if (notes.some(note => normalize(note.text) === normalize(text))) continue;
         const note: MemoryNote = { id: randomUUID(), text, source, pinned: false, time: Date.now() };
         if (repo) note.repo = repo;
         if (paths.length) note.paths = [...paths];
@@ -821,6 +826,7 @@ export class SquadMemory {
           await backend.remove(id);
           // A removal here is not a loss: the id is no longer seen.
           this.forget([own?.id ?? id]);
+          await this.markRemoved([id, own?.id, own?.from]);
         }
         return 0;
       });
@@ -831,10 +837,11 @@ export class SquadMemory {
   /**
    * Merges notes from another copy (a sync folder). Notes are kept by id, with the metadata they come with; nothing is deleted.
    * With a folder, an incoming note matches by `id` or `from` too, and one the filter refuses is not written: `onRefused` gets its reason.
+   * `onLeft` gets each note that was not taken, for want of room or because the filter refused it: it is still the other copy's.
    */
-  merge(incoming: unknown, onRefused?: (reason: string) => void): Promise<number> {
+  merge(incoming: unknown, onRefused?: (reason: string) => void, onLeft?: (note: MemoryNote) => void): Promise<number> {
     const backend = this.backend();
-    if (backend) return this.enqueue(() => this.mergeIntoFolder(backend, incoming, onRefused));
+    if (backend) return this.enqueue(() => this.mergeIntoFolder(backend, incoming, onRefused, onLeft));
     let added = 0;
     return this.update(notes => {
       if (!Array.isArray(incoming)) return;
@@ -854,6 +861,10 @@ export class SquadMemory {
           continue;
         }
         if (notes.some(note => normalize(note.text) === normalize(text))) continue;
+        if (notes.length >= noteLimit) {
+          onLeft?.(item as MemoryNote);
+          continue;
+        }
         const note: MemoryNote = {
           id: candidate.id, text,
           source: typeof candidate.source === 'string' ? candidate.source.slice(0, 40) : 'Sync',
@@ -875,7 +886,7 @@ export class SquadMemory {
    * `merge` for a folder. It does not prune: a sync must not delete files it just wrote. The next `add` that goes over 200
    * prunes, and it removes the oldest notes that are not pinned (pinned notes are all kept), which may be notes this merge wrote.
    */
-  private async mergeIntoFolder(backend: FolderBackend, incoming: unknown, onRefused?: (reason: string) => void): Promise<number> {
+  private async mergeIntoFolder(backend: FolderBackend, incoming: unknown, onRefused?: (reason: string) => void, onLeft?: (note: MemoryNote) => void): Promise<number> {
     this.guard(backend);
     if (!Array.isArray(incoming)) return 0;
     const names = await this.loadNames();
@@ -905,13 +916,44 @@ export class SquadMemory {
       const reason = refusalOf({ text, source, repo, paths, tags }, names);
       if (reason) {
         onRefused?.(reason);
+        onLeft?.(item as MemoryNote);
         continue;
       }
       if (backend.read().some(note => normalize(note.text) === normalize(text))) continue;
       await backend.add({ id: candidate.id, text, source, pinned: candidate.pinned === true, time: candidate.time, repo, paths, roles: noteRoles, tags });
       added++;
     }
+    if (added) await this.clearRemoved(backend);
     return added;
+  }
+
+  /** Where the notes are kept: the folder, or nothing for the editor's storage. What was agreed on with a team is about the notes of one place. */
+  store(): string {
+    return this.backend()?.squadFolder ?? '';
+  }
+
+  /**
+   * What became of a note that is not here. `removed`: a person or Squad deleted it here. With a folder, a file can also leave by itself,
+   * with a branch switch or a stash: `gone` until the person closes the line about it, and `unknown` then. That is no deletion.
+   */
+  missing(id: string): 'removed' | 'gone' | 'unknown' {
+    const backend = this.backend();
+    if (!backend || (this.storage.get<string[]>(removedKey) ?? []).includes(id)) return 'removed';
+    return this.goneIds(backend).includes(id) ? 'gone' : 'unknown';
+  }
+
+  /** Remembers what was deleted in the folder: the file of a deleted note is as absent as one that a branch switch took. */
+  private async markRemoved(ids: readonly (string | undefined)[]): Promise<void> {
+    const known = this.storage.get<string[]>(removedKey) ?? [], added = ids.filter((id): id is string => !!id && !known.includes(id));
+    if (added.length) await this.storage.update(removedKey, [...known, ...new Set(added)].slice(-removedLimit));
+  }
+
+  /** A note that is here again is not a deleted one: when its file leaves by itself later, that is no deletion. */
+  private async clearRemoved(backend: FolderBackend): Promise<void> {
+    const known = this.storage.get<string[]>(removedKey) ?? [];
+    if (!known.length) return;
+    const here = new Set(backend.read().map(note => note.id)), left = known.filter(id => !here.has(id));
+    if (left.length < known.length) await this.storage.update(removedKey, left);
   }
 
   /** How many notes a merge can still add. A folder takes all of them. */
@@ -922,9 +964,10 @@ export class SquadMemory {
   /** One write at a time in this window; a failed write does not stop the next. */
   private enqueue<T>(task: () => Promise<T>): Promise<T> {
     // A duplicate file that housekeeping deleted during the task was removed by us, so its id is not "gone".
-    const pending = this.writes.then(task).finally(() => {
-      const backend = this.backend();
-      if (backend) this.forget(backend.takeDeleted());
+    const pending = this.writes.then(task).finally(async () => {
+      const deleted = this.backend()?.takeDeleted() ?? [];
+      this.forget(deleted);
+      if (deleted.length) await this.markRemoved(deleted);
     });
     this.writes = pending.then(() => undefined, () => undefined);
     return pending;

@@ -45,15 +45,7 @@ export class ObserveTurn {
       return turn.host;
     }
     if (turn?.id === this.id && now - turn.at < turnRenewMs) return undefined;
-    const temporary = `${this.file}.${process.pid}.${this.id}.tmp`;
-    try {
-      await mkdir(dirname(this.file), { recursive: true, mode: 0o700 });
-      await writeFile(temporary, JSON.stringify({ id: this.id, host: this.host, at: now } satisfies Turn), { mode: 0o600 });
-      await rename(temporary, this.file);
-      this.held = true;
-    } catch {
-      await rm(temporary, { force: true }).catch(() => undefined);
-    }
+    await this.write(now);
     if (releases !== this.releases) {
       this.giveBack();
       return undefined;
@@ -63,6 +55,27 @@ export class ObserveTurn {
     const other = await this.look();
     if (other) this.held = false;
     return other;
+  }
+
+  /** Renews a turn that this host has, while a long sync goes on. It takes none. */
+  async renew(): Promise<void> {
+    if (!this.held) return;
+    const { releases } = this, turn = readTurn(await readFile(this.file, 'utf8').catch(() => ''));
+    if (turn?.id !== this.id || releases !== this.releases) return;
+    await this.write(this.now());
+    if (releases !== this.releases) this.giveBack();
+  }
+
+  private async write(at: number): Promise<void> {
+    const temporary = `${this.file}.${process.pid}.${this.id}.tmp`;
+    try {
+      await mkdir(dirname(this.file), { recursive: true, mode: 0o700 });
+      await writeFile(temporary, JSON.stringify({ id: this.id, host: this.host, at } satisfies Turn), { mode: 0o600 });
+      await rename(temporary, this.file);
+      this.held = true;
+    } catch {
+      await rm(temporary, { force: true }).catch(() => undefined);
+    }
   }
 
   /** The other host that sends now, without taking the turn: for one that cannot send. */
