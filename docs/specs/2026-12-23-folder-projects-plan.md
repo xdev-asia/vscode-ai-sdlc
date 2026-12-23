@@ -8,7 +8,7 @@ Source of truth: `docs/specs/2026-12-23-folder-projects-design.md` (**the spec**
 
 1. The server: `source` in pictures and in the request for decisions (`server/store.cjs`, `server/push.cjs`, `server/ops-server.cjs`), and changes in two projects on **Giá trị** (`server/value.cjs`, `server/public/app.js`). Tests: `test/ops-source.test.cjs`, `test/value.test.cjs`. Checks 8, 9 and 10.
 2. The record of the folders and the project of a run (`src/observe-projects.ts`). Test: `test/observe-projects.test.cjs`. Checks 1, 2, 4 and 5.
-3. Sending one picture for each project, its offers and its decisions (`src/observe.ts`, `src/observe-link.ts`). Test: `test/observe-projects-link.test.cjs`, against a real `ops-server.cjs`. Checks 1 to 9 and 11.
+3. Sending one picture for each project, its offers and its decisions (`src/observe.ts`, `src/observe-link.ts`). Test: `test/observe-project-folders.test.cjs`, against a real `ops-server.cjs`. Checks 1 to 9 and 11.
 4. The questions of **Connect** and **Folders…**, the notice, the section **Team**, the command, the daemon. Checks 5, 6 and 12.
 5. `docs/operations-web-fields.md`, `README.md`, `server/README.md`, `CHANGELOG.md`, `docs/sdlc-roadmap.md`.
 6. The new xDev AI with the server of `v0.44.0`, and the `v0.44.0` client with the new server, once by hand (check 10); an independent review; the whole test run.
