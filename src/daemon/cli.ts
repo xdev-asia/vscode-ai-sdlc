@@ -7,7 +7,7 @@ import { DaemonStartFailed, ensureDaemon, findDaemon, provenRequest, readInfo } 
 import { chooseDataFolder, currentEnvironment, defaultPort, standaloneDataFolder, type PathEnvironment } from './paths';
 import { writePrivateFile } from './private-file';
 import { findPtyHost, processAlive, PtyHostClient } from './pty-client';
-import { currentServiceHost, installService, removeService, serviceLine, startService, unitFor, type ServiceHost } from './service';
+import { currentServiceHost, installService, removeService, serviceLine, startService, stopService, unitFor, type ServiceHost } from './service';
 import { DaemonSettings, importSettings, terminalPortKey, userSettingsFile } from './settings';
 
 /**
@@ -256,7 +256,10 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       const asked = option(argv, '--port'), found = await findDaemon(data, timeoutMs);
       const port = asked === undefined ? found?.info.port ?? defaultPort : /^\d+$/.test(asked) ? Number(asked) : 0;
       if (port < 1 || port > 65_535) { io.err(`${asked} is not a port. The service needs a fixed one, from 1 to 65535.\n`); return 2; }
-      await installService(computer, { data, port, running: found !== undefined, folder: folderOption, dryRun: argv.includes('--dry-run'), confirm: io.confirm, out: io.out });
+      await installService(computer, {
+        data, port, running: found?.info.pid, folder: folderOption, dryRun: argv.includes('--dry-run'), confirm: io.confirm, out: io.out,
+        start: async begin => (await ensureDaemon({ data, timeoutMs, startWaitMs: io.startWaitMs, spawnDaemon: begin })).port
+      });
       return 0;
     }
     if (command === 'import-settings') {
@@ -275,7 +278,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     if (command === 'stop') {
       const found = await findDaemon(data, timeoutMs);
       if (!found) {
-        io.out('The xDev AI daemon is not running.\n');
+        const kept = unitFor(computer, data) !== undefined && stopService(computer);
+        io.out(`The xDev AI daemon is not running.${kept ? ' Its service was about to start it, and is stopped now.' : ''}\n`);
         noteOwnFolder();
       } else {
         try {
@@ -296,7 +300,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     }
     if (command === 'status') {
       const found = await findDaemon(data, timeoutMs);
-      const service = serviceLine(computer, data, folderOption);
+      const service = serviceLine(computer, data, folderOption, found !== undefined);
       if (!found) { io.out(`The xDev AI daemon is not running. Data folder: ${data}\n${service ? `${service}\n` : ''}`); noteOwnFolder(); return 3; }
       const s = found.status;
       io.out(`The xDev AI daemon runs at http://127.0.0.1:${String(s.port)}/ (process ${String(s.pid)}, version ${String(s.version)}, ${String(s.sessions)} session(s)). Data folder: ${data}\n`);
