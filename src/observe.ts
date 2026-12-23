@@ -5,6 +5,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { AuditEntry } from './audit';
+import type { RunPlaces } from './observe-projects';
 import type { Overview } from './overview';
 import { readOpen } from './deploy-link';
 import { deliveryCheck, shownCheck } from './run-check';
@@ -37,6 +38,8 @@ export interface ObservePayload {
   v: 1;
   sentAt: string;
   extension: string;
+  /** Which workspace of this computer the picture is from, as a random id: the site compares it with the last one from there only. */
+  source?: string;
   project: { id: string; name: string };
   /** Tasks of a plan that waits for approval; 0 for none. */
   planTasks: number;
@@ -58,6 +61,8 @@ export interface ObservePayload {
     batch?: string;
     combinedInto?: string;
     costUsd?: number;
+    /** The change this run is part of has runs that are not in this project: what it saved cannot be said here. */
+    spans?: true;
     /**
      * What the run deployed, one entry per repository: its branches, the deploy merge request, the address a person
      * opens, the last health status, and what GitLab says of the deploy (`state`, when it was merged and went live, and
@@ -221,7 +226,12 @@ export interface ObserveSource {
   now?: number;
   /** The version of xDev AI. */
   extension: string;
+  source?: string;
   project: { id: string; name: string };
+  /** What the first folder of the workspace is called, for a run of another project that works there too (default: the project). */
+  homeName?: string;
+  /** Where the runs of the workspace go, when they go to several projects. */
+  places?: RunPlaces;
   overview: Pick<Overview, 'accounts' | 'runs'>;
   runs: readonly RunRecord[];
   /** The index of a run's current step. */
@@ -321,13 +331,15 @@ export function observeDocuments(workflow: Workflow | undefined, report?: string
   return documents;
 }
 
-/** The four fields of a run that the value page reads: two ids, one time and one number, each only when the run has it. */
-function valueFields(run: RunRecord): Pick<ObservePayload['runs'][number], 'deliveredAt' | 'batch' | 'combinedInto' | 'costUsd'> {
-  const delivered = deliveryTime(run);
+/** The fields of a run that the value page reads: two ids, one time, one number and one mark, each only when the run has it. */
+function valueFields(run: RunRecord, places?: RunPlaces): Pick<ObservePayload['runs'][number], 'deliveredAt' | 'batch' | 'combinedInto' | 'costUsd' | 'spans'> {
+  // A run that went into one of another project is delivered with that one: the site cannot follow it there.
+  const away = places?.deliveredWith.has(run.id), delivered = away ? places!.deliveredWith.get(run.id) : deliveryTime(run);
   return {
     ...(delivered !== undefined ? { deliveredAt: new Date(delivered).toISOString() } : {}),
     ...(run.batch ? { batch: run.batch } : {}),
-    ...(run.combinedInto ? { combinedInto: run.combinedInto } : {}),
+    ...(run.combinedInto && !(away && !places!.of.has(run.combinedInto)) ? { combinedInto: run.combinedInto } : {}),
+    ...(places?.spans.has(run.id) ? { spans: true as const } : {}),
     ...(typeof run.costUsd === 'number' && Number.isFinite(run.costUsd) ? { costUsd: Number(run.costUsd.toFixed(4)) } : {})
   };
 }
@@ -364,7 +376,7 @@ export function observePayload(source: ObserveSource): ObservePayload {
       const open = readOpen(deploy.open).open;
       const pipeline = readOpen(deploy.pipeline?.url).open;
       return [{
-        repo: tree.target === '.' ? source.project.name : tree.target, from: deploy.from, ...(deploy.to ? { to: deploy.to } : {}),
+        repo: tree.target === '.' ? source.homeName ?? source.project.name : tree.target, from: deploy.from, ...(deploy.to ? { to: deploy.to } : {}),
         ...(deploy.url ? { mergeRequest: deploy.url } : {}), ...(open ? { open } : {}), time: iso(deploy.time),
         ...(deploy.health && iso(deploy.health.time) ? { health: { status: deploy.health.status, time: iso(deploy.health.time)! } } : {}),
         ...(deploy.state ? { state: deploy.state } : {}), ...(iso(deploy.mergedAt) ? { mergedAt: iso(deploy.mergedAt) } : {}), ...(iso(deploy.liveAt) ? { liveAt: iso(deploy.liveAt) } : {}),
@@ -376,7 +388,7 @@ export function observePayload(source: ObserveSource): ObservePayload {
       startedAt: new Date(run.time).toISOString(), finishedAt: iso(run.finished), branch: run.trees?.[0]?.branch,
       note: note ? clip(redactSecrets(note), 200) : undefined,
       mergeRequest: run.trees?.map(tree => tree.pushed?.url).find(Boolean), verify, ...(check ? { check } : {}), ...(deploys.length ? { deploys } : {}),
-      ...valueFields(run),
+      ...valueFields(run, source.places),
       steps: run.steps.map(item => {
         const ran = Boolean(item.attempts || item.costUsd || item.tokens || item.ms);
         return {
@@ -389,7 +401,7 @@ export function observePayload(source: ObserveSource): ObservePayload {
   });
   const workflow = source.workflow;
   return {
-    v: 1, sentAt: new Date(now).toISOString(), extension: source.extension, project: source.project, planTasks: source.planTasks, runs,
+    v: 1, sentAt: new Date(now).toISOString(), extension: source.extension, ...(source.source ? { source: source.source } : {}), project: source.project, planTasks: source.planTasks, runs,
     workflow: workflow ? {
       id: workflow.id, title: titleOf(workflow), stages: stagesOf(workflow).map(stage => stage.name),
       stage: workflow.approved.length, draft: Boolean(workflow.draft), planWaiting: Boolean(workflow.planId), startedAt: iso(workflow.time),
@@ -575,8 +587,9 @@ export class ObserveSender {
 }
 
 /** What the user is told before the first send, and what the setting descriptions repeat. */
-export function observeConsent(options: { activity: boolean; documents: boolean; library: boolean; approvals?: boolean; approvalKinds?: readonly string[] }): string {
+export function observeConsent(options: { activity: boolean; documents: boolean; library: boolean; approvals?: boolean; approvalKinds?: readonly string[]; folders?: string }): string {
   return [
+    options.folders ?? '',
     'Sent for this project: run titles; each step’s role, model, effort, state, tokens, cost, time and the name of the account it ran on; the question of a blocked step and the summary of a failed one; '
       + 'branch names and merge request links; for a deploy, its branches, the address of a deployed result, what GitLab says of the deploy with the link of its pipeline, and the status of its last health check, not the health address; '
       + 'the workflow’s title and stage; account names with their quota percentages; and the audit log’s actions without their details.',

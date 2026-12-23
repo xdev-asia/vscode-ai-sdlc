@@ -705,7 +705,8 @@ function mountSquadWorkspace(vscode) {
     byId('team-connect').textContent = off ? 'Connect' : 'Connect again';
     for (const id of ['team-sync', 'team-open', 'team-disconnect']) byId(id).hidden = off;
     byId('team-sync').disabled = busy || web?.state !== 'on';
-    for (const id of ['team-open', 'team-disconnect']) byId(id).disabled = busy;
+    byId('team-folders').hidden = off || !web.folders;
+    for (const id of ['team-open', 'team-folders', 'team-disconnect']) byId(id).disabled = busy;
     byId('team-knowledge').textContent = trusted ? team?.knowledge?.text ?? '' : '';
     byId('team-knowledge').classList.toggle('problem', trusted && Boolean(team?.knowledge?.problem));
     byId('team-choose').disabled = busy;
@@ -826,7 +827,7 @@ function mountSquadWorkspace(vscode) {
   byId('setup-preset').addEventListener('click', () => send('applyPreset', {}, 'project', 'project'));
   for (const [id, action] of [['project-edit', 'editSettings'], ['project-check', 'checkStorage'], ['project-clean', 'cleanStorage'],
     ['project-review', 'reviewCommands'], ['project-withdraw', 'withdrawCommands'], ['team-connect', 'connectWeb'], ['team-sync', 'syncWeb'],
-    ['team-open', 'openWeb'], ['team-disconnect', 'disconnectWeb'], ['team-choose', 'chooseKnowledge'], ['team-update', 'updateKnowledge']]) {
+    ['team-open', 'openWeb'], ['team-folders', 'foldersWeb'], ['team-disconnect', 'disconnectWeb'], ['team-choose', 'chooseKnowledge'], ['team-update', 'updateKnowledge']]) {
     byId(id).addEventListener('click', () => send(action, {}, 'project', 'project'));
   }
   for (const [id, action] of [['project-add-mcp', 'addMcp'], ['project-mcp-file', 'openMcpFile']]) {

@@ -3,12 +3,15 @@
  * its skills, Squad memory and shared artifacts in step with it, and carries out what a person approved there. VS Code brings its commands
  * in observe-command.ts; the daemon has one link for each project it has open.
  */
+import { randomBytes } from 'node:crypto';
 import { homedir, hostname } from 'node:os';
 import { basename, join } from 'node:path';
-import type { AuditLog } from './audit';
+import type { AuditEntry, AuditLog } from './audit';
+import { agreementRoots } from './command-agreement-read';
 import type { Host, HostDisposable, NotifyLevel } from './host';
 import type { Memento } from './host-types';
 import { knowledgeHash, type KnowledgeIndex } from './knowledge';
+import { chosenKnowledge } from './knowledge-read';
 import {
   observeAddress, observeConsent, observeDocuments, observePayload, observeProject, ObserveSender, observeTokenPattern,
   type ObserveLive, type ObservePayload, type ObserveResult
@@ -18,17 +21,21 @@ import { hideFolders, mapTexts } from './observe-folders';
 import {
   artifactHash, emptyLibraryBase, libraryBase, libraryItem, libraryMark, noteHash, planCounts, planLibrarySync, type LibraryArtifact, type LibraryBase, type LibraryIndex, type LibraryLocal, type LibrarySkill
 } from './observe-library';
+import { folderOf, placesOf, projectOfRun, sentProjects, type AskedFolder, type FolderRecord, type ProjectName, type RunPlaces } from './observe-projects';
 import { turnRenewMs, type ObserveTurn } from './observe-turn';
 import type { Overview } from './overview';
 import { artifactKinds, artifactLimit, isDigest, type StillThere } from './squad-artifacts';
 import { isDigestName } from './spec-digest';
-import { approveAllKinds, approveBatch, executeOffer, implementCommandsOf, offerSourceOf, pendingApprovals, type BatchKind, type PendingList } from './squad-approve-all';
+import { approveAllKinds, approveBatch, executeOffer, implementCommandsOf, offerSourceOf, pendingApprovals, type BatchKind, type PendingList, type PendingSource } from './squad-approve-all';
 import { skillHash } from './skill-sync';
-import { webBy, type SquadChat } from './squad-chat';
+import { webBy, type RunRecord, type SquadChat } from './squad-chat';
+import { resolveRepository, workspaceRepositories } from './squad-codegraph';
 import { skillDescriptionLimit, skillInstructionsLimit, skillLimit, skillNameLimit } from './squad-customizations';
 import { noteLimit, refusalStart, refusedSummary, type MemoryNote } from './squad-memory';
 import { FileMemento, workspaceKey } from './squad-state';
+import { pathKey } from './squad-worktree';
 import { gitIn } from './team-git';
+import { stagesOf, type Workflow } from './workflow';
 
 /** The token with the address it was issued for: it is never sent anywhere else. */
 const secretKey = 'xdevAi.observe.connection';
@@ -48,7 +55,17 @@ interface Consent {
   approvalKinds?: ApprovalKind[];
   /** The workspace of the operations web that the token sends into, as the server named it when connecting. */
   workspace?: string;
+  /** The folders beside the home one that this host may send, by `pathKey`. Absent in an agreement from before folders were chosen. */
+  folders?: string[];
 }
+/** The record of the folders (observe-projects.ts), per address of the site. */
+const foldersKey = (base: string) => `xdevAi.observe.folders ${base}`;
+/** The folders of which this host said once that nobody chose whether they are sent. */
+const foldersToldKey = 'xdevAi.observe.foldersTold';
+/** The most folders a person is asked about, with the home one. */
+const foldersMost = 20;
+/** What git says of a folder is read again after this long. */
+const folderMs = 10 * 60_000;
 const libraryKey = 'xdevAi.observe.library';
 /** What was sent of the knowledge repository last, and where: an unchanged list is sent again only to say this machine is still at that commit. */
 const knowledgeKey = 'xdevAi.observe.knowledge';
@@ -82,6 +99,8 @@ const refPattern = /^(plan|step|stage|merge):[0-9a-f]{8}([0-9a-f]{8})?$/;
 /** A decision as the operations web hands it over, checked field by field: the server is another machine. */
 interface Decision {
   id: string;
+  /** The project it was fetched for: its answer goes there. */
+  project: string;
   offer: string;
   kind: ApprovalKind | 'all';
   seal: string;
@@ -98,7 +117,7 @@ interface Decision {
   age: number;
 }
 
-function readDecisions(value: unknown): Decision[] {
+function readDecisions(value: unknown, project: string): Decision[] {
   const hex = (item: unknown, size: number): item is string => typeof item === 'string' && item.length === size && /^[0-9a-f]+$/.test(item);
   const name = (item: unknown, max: number) => typeof item === 'string' ? item.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : '';
   return (Array.isArray(value) ? value : []).slice(0, 20).flatMap((raw): Decision[] => {
@@ -109,7 +128,7 @@ function readDecisions(value: unknown): Decision[] {
     // Only a decision on the batch offer has refs. A single decision with `refs` or `batch` is read as a single decision: they are dropped here.
     const refs = kind === 'all' && Array.isArray(item.refs) && item.refs.length <= refsLimit && item.refs.every(ref => typeof ref === 'string' && refPattern.test(ref)) ? item.refs as string[] : undefined;
     return [{
-      id: item.id, offer: item.offer, kind, seal: item.seal, unchecked: item.unchecked === true, by: name(item.by, 60) || name(item.user, 40) || 'someone', user: name(item.user, 40), age,
+      id: item.id, project, offer: item.offer, kind, seal: item.seal, unchecked: item.unchecked === true, by: name(item.by, 60) || name(item.user, 40) || 'someone', user: name(item.user, 40), age,
       ...(refs ? { refs } : {})
     }];
   });
@@ -244,6 +263,8 @@ export interface ObserveLine {
   /** `off`: not connected. `problem`: connected once, and nothing is sent now. `waiting`: another host of this computer sends. */
   state: 'off' | 'on' | 'waiting' | 'problem';
   text: string;
+  /** The workspace has other folders to send, or not to: they can be chosen. */
+  folders?: true;
   /** What is sent besides runs, cost and quotas, as a person chose it when connecting. */
   extras?: string[];
   sentAt?: string;
@@ -256,6 +277,8 @@ export interface ObserveLine {
 export interface ObserveLink extends HostDisposable {
   connect(): Promise<void>;
   disconnect(): Promise<void>;
+  /** Asks which folders of the workspace are sent, each as its own project. */
+  folders(): Promise<void>;
   /** Opens the site in the browser. */
   open(): Promise<void>;
   /** Sends now, and syncs the library when it is shared. */
@@ -282,21 +305,30 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
   // What this computer and the site last agreed on stands beside the skills, notes and artifacts it is about: VS Code and the daemon
   // may share those, and a host with a record of its own would take what the person did in the other one for a teammate's change.
   const shared = identity ? new FileMemento(join(host.paths.dataFolder(), 'squad-state', `${workspaceKey(identity)}.library.json`), workspaceState) : workspaceState;
+  // Not in the agreement: it says where a run goes, and has to say the same to both hosts and after a disconnect.
+  const folderStore: Pick<Memento, 'get' | 'update'> = identity ? new FileMemento(join(host.paths.dataFolder(), 'squad-state', `${workspaceKey(identity)}.folders.json`)) : workspaceState;
   const page = parts.here === 'page';
   /** How a person connects, as a request and as the name of the place. */
   const connectNow = page ? 'Press Connect in the section Team of the Project tab' : 'Run “xDev AI: Connect Operations Web”';
   const connectPlace = page ? 'Connect, in the section Team of the Project tab' : '“xDev AI: Connect Operations Web”';
+  const foldersPlace = page ? 'Folders…, in the section Team of the Project tab,' : '“xDev AI: Choose Folders for Operations Web”';
   const workspace = page ? 'project' : 'workspace';
   const setting = <T>(key: string, fallback: T): T => host.settings.get<T>(`xdevAi.observe.${key}`, fallback);
   const workspaceFolder = (): string | undefined => {
     const folder = host.workspace.folders()[0];
     return folder?.local ? folder.path : undefined;
   };
+  /** The folders of the workspace that git can use, under the path they have in the record. */
+  const localFolders = () => host.workspace.folders().filter(folder => folder.local).map(({ name, path }) => ({ name, path, key: pathKey(path) }));
   const say = (level: NotifyLevel, text: string, ...buttons: string[]) => ui.notify(level, text, buttons.length ? { buttons } : undefined);
   /** Set when the project is closed: what still waits for the site sends and carries out nothing more. */
   let ended = false;
-  let sender: ObserveSender | undefined;
+  /** One for each project, so that one the site refuses does not hold up the others; for the address and token of `senderKey`. */
+  const senders = new Map<string, ObserveSender>();
   let senderKey = '';
+  /** The projects of the last round, home first. */
+  let sentTo: ProjectName[] = [];
+  const homeSender = () => sentTo[0] && senders.get(sentTo[0].id);
   let busy = false;
   let lastRound = 0;
   let glanced = '';
@@ -305,15 +337,16 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
   let lastLibrary = 0;
   let library: { time: number; summary: string; error?: string } | undefined;
   let syncing: Promise<Record<string, unknown>> | undefined;
-  let named: { folder: string; time: number; project: { id: string; name: string } } | undefined;
+  const named = new Map<string, { time: number; project: ProjectName }>();
+  const repositories = new Map<string, { time: number; found: boolean }>();
   const hashes = new Map<string, string>();
   /**
    * The offers this window sent, by id, with when they were last in a picture: a yes is taken only for these. The offer of
    * kind `all` keeps the list it was made from, whose snapshot a decision on it is carried out against.
    */
-  const made = new Map<string, { offer: ObserveOffer | ObserveAllOffer; at: number; list?: PendingList }>();
-  /** What this window did with decisions, sent with the next picture; and the decisions being carried out now. */
-  let answers: ObserveDecided[] = [];
+  const made = new Map<string, { offer: ObserveOffer | ObserveAllOffer; project: string; at: number; list?: PendingList }>();
+  /** What this window did with decisions, sent with the next picture of their project; and the decisions being carried out now. */
+  let answers: { project: string; answer: ObserveDecided }[] = [];
   const inFlight = new Set<string>();
   const proposals = new Map<string, { key: string; at: number; push?: { target?: string; title: string }; deploys?: { repo: string; from: string; to?: string }[] }>();
   /** Every how many looks decisions are asked for, as the server says; and when a server without decisions is asked again. */
@@ -337,10 +370,86 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
   /** The commands the Implement worker may run, as the plan's workers are given them; absent when this window has no worker host. */
   const implementCommands = (): string[] | undefined => implementCommandsOf(squad);
 
+  type Snapshot = ReturnType<SquadChat['snapshot']>;
+
+  /** Where everything of the workspace goes now. With `folders`, a person chose them; without, all of it is the project of the first folder. */
+  interface Routes {
+    home: ProjectName;
+    projects: ProjectName[];
+    folders?: AskedFolder[];
+    /** The project of a run; undefined when it is not sent. */
+    run(run: RunRecord): ProjectName | undefined;
+    /** Whether every folder a plan works in is sent. */
+    plan(plan: Snapshot['plan']): boolean;
+    /** How many stages of the workflow may be sent with their texts: from the plan on they name repositories and runs, also of a folder that is not sent. */
+    stages(workflow: Workflow, from: Pick<Snapshot, 'plan'> & { runs: readonly RunRecord[] }): number;
+  }
+
+  const record = (base = agreed()?.base): FolderRecord | undefined => base === undefined ? undefined : folderStore.get<FolderRecord>(foldersKey(base));
+
+  /** The id that tells this workspace from the other windows of the computer. A data folder that cannot be written keeps nobody from sending: it is then left out. */
+  async function sourceOf(base: string): Promise<string | undefined> {
+    if (!record(base)) {
+      try {
+        await folderStore.update(foldersKey(base), { source: randomBytes(8).toString('hex') } satisfies FolderRecord);
+      } catch { /* sent without one, as an older xDev AI does */ }
+    }
+    return record(base)?.source;
+  }
+
+  /** The project of a folder, from its remote. `known` stands when git gives none, as for a folder that is gone. */
+  async function projectAt(folder: string, known?: ProjectName): Promise<ProjectName> {
+    const last = named.get(folder);
+    if (last && Date.now() - last.time < folderMs) return last.project;
+    const remote = await gitIn(folder, 10_000)(['remote', 'get-url', 'origin']).catch(() => undefined);
+    const project = known && !remote?.trim() ? known : observeProject(remote, basename(folder));
+    named.set(folder, { time: Date.now(), project });
+    return project;
+  }
+
+  /** The folders a person chose, with the project that each is now; undefined when nobody chose. */
+  async function chosenFolders(base = agreed()?.base): Promise<AskedFolder[] | undefined> {
+    const kept = record(base)?.folders;
+    if (!kept) return undefined;
+    const folders = await Promise.all(kept.map(async folder => ({ ...folder, project: await projectAt(folder.path, folder.project) })));
+    const now = record(base);
+    if (now?.folders && JSON.stringify(now.folders) === JSON.stringify(kept) && JSON.stringify(folders) !== JSON.stringify(kept)) {
+      try {
+        await folderStore.update(foldersKey(base!), { ...now, folders } satisfies FolderRecord);
+      } catch { /* read again from git the next time */ }
+    }
+    return folders;
+  }
+
+  /** Whether this host sends a folder. One whose agreement is from before the folders were chosen sends the home one. */
+  const sendsFolder = (folder: AskedFolder | undefined, folders: readonly AskedFolder[], mine = agreed()?.folders) =>
+    folder !== undefined && (folder === folders[0] || (folder.sent && mine?.includes(folder.path) === true));
+
+  async function routes(): Promise<Routes> {
+    const folders = await chosenFolders(), mine = agreed()?.folders;
+    if (!folders) {
+      const home = await projectAt(workspaceFolder() ?? '');
+      return { home, projects: [home], run: () => home, plan: () => true, stages: () => Number.POSITIVE_INFINITY };
+    }
+    const run = (item: RunRecord) => projectOfRun(item, folders, mine);
+    const plan = (item: Snapshot['plan']) => (item?.jobs ?? []).every(job => {
+      const path = job.kind === 'claude' ? resolveRepository(agreementRoots(host), job.repo ?? '.') : undefined;
+      return job.kind !== 'claude' || (path !== undefined && sendsFolder(folderOf(path, folders), folders, mine));
+    });
+    return {
+      home: folders[0].project, projects: sentProjects(folders, mine), folders, run, plan,
+      stages(workflow, from) {
+        const whole = from.runs.every(item => !workflow.runs?.includes(item.id) || run(item)) && (!workflow.planId || workflow.planId !== from.plan?.id || plan(from.plan));
+        const first = stagesOf(workflow).findIndex(stage => stage.kind !== 'text');
+        return whole || first < 0 ? Number.POSITIVE_INFINITY : first;
+      }
+    };
+  }
+
   /** What waits for a person here, as offers of the kinds allowed. What a push or a deploy would target is asked of the Squad view. */
-  async function offersNow(kinds: readonly ApprovalKind[]): Promise<ObserveOffer[]> {
+  async function offersNow(kinds: readonly ApprovalKind[], snapshot = squad.snapshot()): Promise<ObserveOffer[]> {
     if (!kinds.length) return [];
-    const snapshot = squad.snapshot(), web = squad.delivery?.web;
+    const web = squad.delivery?.web;
     const pushes: Record<string, { target?: string; title: string } | undefined> = {};
     const deploys: Record<string, { repo: string; from: string; to?: string }[] | undefined> = {};
     for (const run of web && (kinds.includes('push') || kinds.includes('deploy')) ? snapshot.runs : []) {
@@ -375,15 +484,36 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     return approveAllKinds(host.settings.get<unknown>('xdevAi.squad.approveAllKinds')).filter(kind => allowed.includes(kind));
   };
 
+  /** What waits in one project, to make its list from: a yes to all there says nothing about another project. */
+  function partOf(source: PendingSource, to: Routes, project: string): PendingSource {
+    if (!to.folders) return source;
+    const home = project === to.home.id, { workflow } = source, plan = source.plan as Snapshot['plan'];
+    return {
+      ...source, runs: source.runs.filter(run => to.run(run)?.id === project), plan: home && to.plan(plan) ? source.plan : undefined,
+      workflow: !home || !workflow || workflow.approved.length < to.stages(workflow, { runs: source.runs, plan }) ? home ? workflow : undefined : { ...workflow, draft: undefined }
+    };
+  }
+
+  /** What waits here with the project it is shown in. What is about a folder that is not sent is approved on this computer. */
+  async function placedOffers(kinds: readonly ApprovalKind[], to: Routes): Promise<{ offer: ObserveOffer; project: string }[]> {
+    const snapshot = squad.snapshot(), { workflow } = snapshot;
+    return (await offersNow(kinds, snapshot)).flatMap(offer => {
+      const run = offer.run === undefined ? undefined : snapshot.runs.find(item => item.id === offer.run);
+      const sent = offer.kind === 'plan' ? to.plan(snapshot.plan) : offer.kind === 'stage' ? workflow !== undefined && workflow.approved.length < to.stages(workflow, snapshot) : false;
+      const project = run ? to.run(run) : sent ? to.home : undefined;
+      return project ? [{ offer, project: project.id }] : [];
+    });
+  }
+
   /**
-   * The one offer of kind `all`: what a batch carries out of the web's kinds, as the core lists it, with what it leaves out.
+   * The offer of kind `all` of a project: what a batch carries out of the web's kinds, as the core lists it, with what it leaves out.
    * None when no kind is on or nothing is listed. A list that cannot be made (the core refuses two items with one ref) is no offer.
    */
-  function batchOffer(): { offer: ObserveAllOffer; list: PendingList } | undefined {
+  function batchOffer(to: Routes, project: string): { offer: ObserveAllOffer; list: PendingList } | undefined {
     const kinds = batchKindsNow();
     if (!kinds.length) return undefined;
     try {
-      const list = pendingApprovals(squad.pendingSource(), kinds);
+      const list = pendingApprovals(partOf(squad.pendingSource(), to, project), kinds);
       if (!list.items.length) return undefined;
       const offer = allOffer({ kinds: list.snapshot.kinds, items: list.items, left: list.left });
       // Nothing fits in one web batch: there is no offer, and each single offer is still there.
@@ -397,17 +527,19 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     }
   }
 
-  /** The offers of the next picture, remembered as made by this window. */
-  async function offersToSend(): Promise<(ObserveOffer | ObserveAllOffer)[] | undefined> {
-    const now = Date.now(), singles = await offersNow(allowedKinds());
-    const batch = batchOffer();
-    // First, so that the site's limit on offers in a picture never drops it.
-    const offers: (ObserveOffer | ObserveAllOffer)[] = [...(batch ? [batch.offer] : []), ...singles];
-    for (const offer of singles) made.set(offer.id, { offer, at: now });
-    // The list is kept with the offer: a yes on it is carried out against that list, put in the store when it is carried out, so it never expires while the offer is fresh.
-    if (batch) made.set(batch.offer.id, { offer: batch.offer, at: now, list: batch.list });
+  /** The offers of the next pictures by their project, remembered as made by this window. */
+  async function offersToSend(to: Routes): Promise<Map<string, (ObserveOffer | ObserveAllOffer)[]>> {
+    const now = Date.now(), singles = await placedOffers(allowedKinds(), to), offers = new Map<string, (ObserveOffer | ObserveAllOffer)[]>();
+    for (const { id: project } of to.projects) {
+      const batch = batchOffer(to, project), own = singles.filter(item => item.project === project).map(item => item.offer);
+      for (const offer of own) made.set(offer.id, { offer, project, at: now });
+      // The list is kept with the offer: a yes on it is carried out against that list, put in the store when it is carried out, so it never expires while the offer is fresh.
+      if (batch) made.set(batch.offer.id, { offer: batch.offer, project, at: now, list: batch.list });
+      // First, so that the site's limit on offers in a picture never drops it.
+      if (batch || own.length) offers.set(project, [...(batch ? [batch.offer] : []), ...own]);
+    }
     for (const [id, item] of made) if (now - item.at > madeMs) made.delete(id);
-    return offers.length ? offers : undefined;
+    return offers;
   }
 
   /** The server to send to, or why nothing is sent. */
@@ -436,13 +568,8 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     if (reason) throw new Error(`The sync stopped. ${reason}`);
   }
 
-  async function project(): Promise<{ id: string; name: string }> {
-    const folder = workspaceFolder() ?? '';
-    if (named && named.folder === folder && Date.now() - named.time < 10 * 60_000) return named.project;
-    const remote = await gitIn(folder, 10_000)(['remote', 'get-url', 'origin']).catch(() => undefined);
-    named = { folder, time: Date.now(), project: observeProject(remote, basename(folder)) };
-    return named.project;
-  }
+  /** The home project: the library, the workflow and the audit entries go there. */
+  const project = async (): Promise<ProjectName> => (await routes()).home;
 
   /** A per-role setting of Squad, such as the model of each role; only short plain names are sent. */
   const roleSetting = (key: string): Record<string, string | undefined> => {
@@ -467,18 +594,36 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
   /** The folders of this computer do not leave it: a title, a question or an error can name one. The library is sent as it is, since it comes back. */
   let hiding: { key: string; hide(text: string): string } | undefined;
   function hide(): (text: string) => string {
-    const own = host.workspace.folders().filter(folder => folder.local).map(({ name, path }) => ({ path, as: name }));
+    // The name of a folder that is not sent stays here too.
+    const chosen = record()?.folders, mine = agreed()?.folders;
+    const as = (name: string, folder: AskedFolder | undefined) => !chosen || (folder && (folder === chosen[0] || (folder.sent && (!mine || mine.includes(folder.path))))) ? name : '<folder>';
+    const own = [
+      ...localFolders().map(({ name, path, key }) => ({ path, as: as(name, chosen?.find(folder => folder.path === key)) })),
+      ...(chosen ?? []).map(folder => ({ path: folder.path, as: as(folder.name, folder) }))
+    ];
     const key = JSON.stringify(own);
     if (hiding?.key !== key) hiding = { key, hide: hideFolders([...own, { path: host.paths.dataFolder(), as: '<data>' }, { path: homedir(), as: '~' }]) };
     return hiding.hide;
   }
 
-  async function payload(): Promise<ObservePayload> {
-    const snapshot = squad.snapshot();
-    const [view, entries, where] = await Promise.all([parts.overview(), audit.read(100), project()]);
+  /** An error in the audit log can name a folder that is not sent without its path. */
+  function withoutNames(entries: AuditEntry[], folders: readonly AskedFolder[]): AuditEntry[] {
+    const sent = folders.filter(folder => sendsFolder(folder, folders)), kept = new Set(sent.map(folder => folder.path)), known = new Set(sent.map(folder => folder.name.toLowerCase()));
+    const names = [...folders, ...localFolders().map(({ name, key }) => ({ name, path: key }))].filter(folder => !kept.has(folder.path) && !known.has(folder.name.toLowerCase())).map(folder => folder.name);
+    if (!names.length) return entries;
+    const named = new RegExp(`(?<![\\p{L}\\p{N}_-])(?:${names.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?![\\p{L}\\p{N}_-])`, 'iu');
+    return entries.map(entry => entry.error && named.test(entry.error) ? { ...entry, error: 'It names a folder that is not sent.' } : entry);
+  }
+
+  /** What each project is sent, home first. */
+  async function pictures(base: string): Promise<{ project: ProjectName; body: ObservePayload }[]> {
+    const snapshot = squad.snapshot(), { workflow } = snapshot;
+    const [view, all, to, source] = await Promise.all([parts.overview(), audit.read(100), routes(), sourceOf(base)]);
+    const entries = to.folders ? withoutNames(all, to.folders) : all, places = to.folders ? placesOf(snapshot.runs, workflow, to.run) : undefined;
+    const stages = workflow ? to.stages(workflow, snapshot) : 0, whole = stages === Number.POSITIVE_INFINITY;
     let report: string | undefined;
     let evidence: string | undefined;
-    if (flag('documents') && snapshot.workflow) {
+    if (flag('documents') && workflow && whole) {
       try {
         report = squad.workflowReport();
       } catch {
@@ -490,27 +635,44 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
         // No evidence file yet: the other documents are sent without it.
       }
     }
-    return mapTexts(observePayload({
-      extension: parts.version, project: where, overview: view,
-      runs: snapshot.runs, currentStep: run => squad.currentStep(run), workflow: snapshot.workflow, planTasks: snapshot.plan?.jobs.length ?? 0,
-      roleModels: roleSetting('workerModels'), roleEfforts: roleSetting('workerEfforts'), audit: entries,
-      live: flag('activity') ? await live(snapshot.busyRuns) : undefined,
-      documents: flag('documents') ? observeDocuments(snapshot.workflow, report, evidence) : undefined,
-      offers: await offersToSend(), decided: answers.length ? [...answers] : undefined
-    }), hide());
+    const steps = flag('activity') ? await live(snapshot.busyRuns) : [], offers = await offersToSend(to), hidden = hide();
+    const gone = new Set(places ? snapshot.runs.filter(run => !places.of.has(run.id)).map(run => run.id) : []);
+    return to.projects.map(project => {
+      const home = project.id === to.home.id, runs = places ? snapshot.runs.filter(run => places.of.get(run.id)?.id === project.id) : snapshot.runs, own = new Set(runs.map(run => run.id));
+      const linked = workflow?.runs?.filter(id => home ? !gone.has(id) : own.has(id));
+      const decided = answers.filter(item => item.project === project.id).map(item => item.answer);
+      return {
+        project,
+        body: mapTexts(observePayload({
+          extension: parts.version, source, project, homeName: to.home.name, places, overview: view, runs, currentStep: run => squad.currentStep(run),
+          // Another project that has a run of the workflow gets its name and stage only: its draft and its plan wait in one place.
+          workflow: !workflow ? undefined : home ? { ...workflow, ...(linked ? { runs: linked } : {}) } : linked?.length ? { ...workflow, runs: linked, draft: undefined, planId: undefined } : undefined,
+          planTasks: home ? snapshot.plan?.jobs.length ?? 0 : 0,
+          roleModels: roleSetting('workerModels'), roleEfforts: roleSetting('workerEfforts'), audit: home ? entries : [],
+          live: steps.filter(step => !places || own.has(step.run)),
+          documents: home && workflow && flag('documents') ? observeDocuments({ ...workflow, approved: workflow.approved.slice(0, stages) }, report, evidence) : undefined,
+          offers: offers.get(project.id), decided: decided.length ? decided : undefined
+        }), hidden)
+      };
+    });
   }
 
   const linkKey = (link: Link) => `${link.base}\n${link.token}`;
 
-  function senderFor(link: Link): ObserveSender {
+  function senderFor(link: Link, project: string): ObserveSender {
     const key = linkKey(link);
-    if (!sender || senderKey !== key) {
+    if (senderKey !== key) {
       senderKey = key;
       warned = false;
+      senders.clear();
+    }
+    let sender = senders.get(project);
+    if (!sender) {
       sender = new ObserveSender(async body => {
         const answer = await request(link, '/api/ingest', body);
         return { status: answer.status, error: typeof answer.data.error === 'string' ? answer.data.error.slice(0, 200) : undefined };
       });
+      senders.set(project, sender);
     }
     return sender;
   }
@@ -902,7 +1064,7 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     sentBy = await parts.turn?.other();
     return sentBy !== undefined;
   };
-  const refused = (link: Link) => sender?.rejected === true && senderKey === linkKey(link);
+  const refused = (link: Link) => senderKey === linkKey(link) && [...senders.values()].some(sender => sender.rejected);
   const sentElsewhere = () => `${sentBy} on this computer sends this project now. ${page ? 'This page' : 'This window'} goes on when that one stops.`;
 
   /** One round: sends the picture, and syncs the library when its turn has come. With `force`, a problem is thrown. */
@@ -917,24 +1079,28 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
       if (force) throw new Error(sentElsewhere());
       return { result: 'waiting' };
     }
-    const sending = senderFor(link);
-    const picture = await payload();
+    const sending = await pictures(link.base);
     // The project may have been closed or disconnected, or its trust taken back, while its picture was put together.
     const now = await connection();
     if ('reason' in now || linkKey(now) !== linkKey(link)) return { result: 'waiting' };
-    // Of this round: another one may end while this one waits for the library.
-    const result = await sending.send(picture, force);
+    sentTo = sending.map(item => item.project);
+    for (const id of senders.keys()) if (!sentTo.some(project => project.id === id)) senders.delete(id);
+    // Side by side: each has its own retry, and a site that does not answer holds each up for as long.
+    const results = await Promise.all(sending.map(({ project, body }) => senderFor(link, project.id).send(body, force)));
+    // Of this round: another one may end while this one waits for the library. What went wrong with another project than home is said beside it.
+    const result = results.includes('rejected') ? 'rejected' : results[0] === 'unchanged' && results.includes('sent') ? 'sent' : results[0];
     lastResult = result;
     if (result === 'rejected') parts.turn?.release();
     // The answers to decisions that this picture carried are with the server now.
-    if (result === 'sent' && picture.decided) answers = answers.filter(item => !picture.decided!.some(sent => sent.id === item.id));
+    const told = new Set(sending.flatMap(({ body }, at) => results[at] === 'sent' ? (body.decided ?? []).map(item => item.id) : []));
+    if (told.size) answers = answers.filter(item => !told.has(item.answer.id));
     if (result === 'rejected' && !warned) {
       warned = true;
       const connect = 'Connect Again';
       void Promise.resolve(say('warning', `The operations web at ${link.base} no longer accepts this machine’s token. Nothing is sent until you connect again.`, connect))
         .then(choice => choice === connect ? host.commands.observe('connect') : undefined).then(undefined, () => undefined);
     }
-    if (force && result === 'failed') throw new Error(sending.lastError ?? 'The operations web could not be reached.');
+    if (force && result === 'failed') throw new Error(homeSender()?.lastError ?? 'The operations web could not be reached.');
     if (force && result === 'rejected') throw new Error(`The operations web did not accept the token. ${connectNow}.`);
     let synced: Record<string, unknown> | undefined;
     if (flag('library') && result !== 'rejected' && (force || Date.now() - lastLibrary >= libraryMs)) {
@@ -951,7 +1117,9 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     const { runs, busyRuns, workflow, plan } = squad.snapshot();
     return JSON.stringify([
       busyRuns, runs.map(run => [run.id, run.status, run.finished, run.steps.map(step => [step.status, step.attempts, step.costUsd, step.tokens, step.question])]),
-      workflow ? [workflow.id, workflow.approved.length, Boolean(workflow.draft), workflow.planId] : null, plan?.id
+      workflow ? [workflow.id, workflow.approved.length, Boolean(workflow.draft), workflow.planId] : null, plan?.id,
+      // The other host may have asked the person which folders are sent.
+      record()?.folders, agreed()?.folders
     ]);
   }
 
@@ -992,7 +1160,8 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     busy = true;
     lastRound = Date.now();
     try {
-      await round();
+      const { result } = await round();
+      if (result === 'sent' || result === 'unchanged') await tellFolders();
     } catch {
       // Kept for the status; the next round tries again.
     } finally {
@@ -1001,10 +1170,116 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     }
   }
 
+  /** Whether a folder is or holds a git repository; a folder of documents only has no runs to ask about. */
+  async function hasRepository(path: string): Promise<boolean> {
+    const last = repositories.get(path);
+    if (last && Date.now() - last.time < folderMs) return last.found;
+    const found = (await workspaceRepositories([{ name: '', label: '', path }], inner => gitIn(inner, 10_000)(['rev-parse', '--show-toplevel']).then(() => true, () => false), 4, 1)).length > 0;
+    repositories.set(path, { time: Date.now(), found });
+    return found;
+  }
+
+  /** The folders of the workspace beside the home one that a person can choose. */
+  async function otherFolders(base = agreed()?.base): Promise<ReturnType<typeof localFolders>> {
+    const local = localFolders(), home = record(base)?.folders?.[0].path ?? local[0]?.key;
+    const others = local.filter((folder, at) => folder.key !== home && local.findIndex(other => other.key === folder.key) === at);
+    const found = await Promise.all(others.map(folder => hasRepository(folder.path)));
+    return others.filter((_, at) => found[at]);
+  }
+
+  /**
+   * Asks which folders are sent beside the home one, each as its own project; undefined when cancelled. Nothing is asked with one folder,
+   * but it is recorded too: a folder that is added later is then not sent without a yes.
+   */
+  async function askFolders(base: string): Promise<{ folders: AskedFolder[]; mine: string[] } | undefined> {
+    const kept = await chosenFolders(base), first = localFolders()[0];
+    const home: AskedFolder = kept?.[0] ?? { path: first.key, name: first.name, project: await projectAt(first.path), sent: true };
+    const items = await Promise.all((await otherFolders(base)).slice(0, foldersMost - 1).map(async folder => {
+      const before = kept?.find(item => item.path === folder.key);
+      return { folder, before, project: await projectAt(folder.path, before?.project), remote: Boolean((await gitIn(folder.path, 10_000)(['remote', 'get-url', 'origin']).catch(() => '')).trim()) };
+    }));
+    const documents = chosenKnowledge(host)?.root;
+    const picked = !items.length ? [] : await ui.pickMany(items.map(({ folder, before, project, remote }) => ({
+      key: folder.key, label: folder.name, description: project.name === folder.name ? undefined : project.name,
+      detail: project.id === home.project.id ? `The same project as ${home.name}.` : remote ? 'Its runs go to a project of their own.'
+        : `Its runs go to a project of their own. It has no git remote, so a teammate’s folder that is also named ${folder.name} is the same project.`,
+      picked: before ? before.sent : !documents || pathKey(documents) !== folder.key
+    })), { title: `${home.name} is sent. Which other folders are sent too?`, keepOpen: true });
+    if (!picked) return undefined;
+    // What was sent before folders were chosen is in the home project and stays there: moved, it would be counted twice.
+    const before = agreed()?.base === base || record(base) !== undefined || shared.get<{ server?: string }>(libraryKey)?.server === base, since = before ? Date.now() : 0;
+    const asked = items.map(({ folder, before, project }): AskedFolder => {
+      const sent = picked.some(item => item.key === folder.key), from = before?.since ?? (sent ? since : undefined);
+      return { path: folder.key, name: folder.name, project, sent, ...(from === undefined ? {} : { since: from }) };
+    });
+    // A folder that left the workspace stays as it was, with its runs.
+    const folders = [home, ...asked, ...(kept ?? []).slice(1).filter(folder => !asked.some(item => item.path === folder.path))];
+    return { folders, mine: folders.slice(1).filter(folder => folder.sent).map(folder => folder.path) };
+  }
+
+  /** What a person agrees to of the folders; empty with only one. */
+  function foldersText(folders: readonly AskedFolder[]): string {
+    const [home, ...others] = folders, not = others.filter(folder => !folder.sent).map(folder => folder.name);
+    const sent = others.filter(folder => folder.sent).map(folder => folder.project.name === folder.name ? folder.name : `${folder.name} (project ${folder.project.name})`);
+    return !others.length ? '' : [
+      sent.length ? `Folders that are sent, each as its own project: ${[home.name, ...sent].join(', ')}. The workflow with its documents, the library and the audit log go to ${home.name}.` : `Only the folder ${home.name} is sent.`,
+      not.length ? `Not sent: ${not.join(', ')}. A run or a plan that works in one of them is not sent either.` : ''
+    ].filter(Boolean).join(' ');
+  }
+
+  const saveFolders = async (base: string, folders: AskedFolder[]): Promise<void> => {
+    await folderStore.update(foldersKey(base), { source: record(base)?.source ?? randomBytes(8).toString('hex'), folders } satisfies FolderRecord);
+  };
+
+  /** The button **Folders…**: the same question as in Connect, for a project that is connected. */
+  async function chooseFolders(): Promise<void> {
+    const link = await connection();
+    if ('reason' in link) throw new Error(link.reason);
+    const asked = await askFolders(link.base);
+    if (!asked || ended) return;
+    if (asked.folders.length < 2) {
+      void say('info', `This ${workspace} has no other folder with a git repository.`);
+      return;
+    }
+    const send = 'Send These Folders';
+    const choice = await ui.notify('warning', `Send these folders to ${link.base}?`, {
+      modal: true, detail: `${foldersText(asked.folders)}
+
+What was agreed to when connecting goes for each of them. What was sent before stays where it is.`, buttons: [send]
+    });
+    const mine = agreed();
+    if (choice !== send || ended || mine?.base !== link.base) return;
+    await saveFolders(link.base, asked.folders);
+    await workspaceState.update(consentKey, { ...mine, folders: asked.mine } satisfies Consent);
+    void audit.record('user', 'observe_folders', true, { url: link.base, sent: asked.folders.filter(folder => folder.sent).length, notSent: asked.folders.filter(folder => !folder.sent).length });
+    lastRound = Date.now();
+    const other = await elsewhere(link);
+    if (!other) await round(true).finally(tell);
+    parts.changed?.();
+    void say('info', `${listed(asked.folders.filter(folder => folder.sent).map(folder => folder.name))} ${other ? `will be sent to ${link.base}. ${sentElsewhere()}` : `sent to ${link.base}.`}`);
+  }
+
+  const listed = (names: readonly string[]) => names.length < 2 ? `${names.join('')} is` : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]} are`;
+
+  /** Says once of each folder that nobody chose whether it is sent. */
+  async function tellFolders(): Promise<void> {
+    if (localFolders().length < 2) return;
+    const link = await connection();
+    if ('reason' in link) return;
+    const chosen = record(link.base)?.folders, before = workspaceState.get<string[]>(foldersToldKey) ?? [];
+    const open = (await otherFolders(link.base)).filter(folder => !before.includes(folder.key) && !chosen?.some(item => item.path === folder.key));
+    if (!open.length || ended) return;
+    await workspaceState.update(foldersToldKey, [...before, ...open.map(folder => folder.key)].slice(-200));
+    const names = open.map(folder => folder.name), button = 'Folders…';
+    const text = chosen ? `${listed(names)} not sent to the operations web: nobody chose ${names.length > 1 ? 'them' : 'it'} yet.`
+      : `Runs in ${names.join(', ')} go to the operations web under the project ${(await project()).name}. Each folder can be its own project there, or not be sent.`;
+    void Promise.resolve(say('info', text, button)).then(choice => choice === button ? host.commands.observe('folders') : undefined).then(undefined, () => undefined);
+  }
+
   /** Has the view drawn again when what it shows changed; the time of the last picture alone does not count. */
   let told = '';
   function tell(): void {
-    const now = JSON.stringify([lastResult, sentBy, sender?.lastError, library?.summary, library?.error]);
+    const now = JSON.stringify([lastResult, sentBy, [...senders.values()].map(sender => sender.lastError), library?.summary, library?.error]);
     if (now === told || ended) return;
     told = now;
     parts.changed?.();
@@ -1039,27 +1314,31 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     const link = await connection();
     // Offers are made by the host that sends; a yes to one of them is for that host.
     if ('reason' in link || refused(link) || await elsewhere(link)) return;
-    const where = await project();
-    const answer = await request(link, `/api/machine/decisions?project=${where.id}`);
+    const now = Date.now(), source = record(link.base)?.source;
+    const projects = [...new Set([...made.values()].filter(item => now - item.at <= decisionMs).map(item => item.project))];
+    const asked = await Promise.all(projects.map(async project =>
+      ({ project, answer: await request(link, `/api/machine/decisions?project=${project}${source ? `&source=${source}` : ''}`).catch(() => undefined) })));
     // An operations web from before approvals: nothing to ask for, and it keeps working with what is sent.
-    if (answer.status === 404) {
+    if (asked.some(({ answer }) => answer?.status === 404)) {
       askAgainAt = Date.now() + oldServerMs;
       return;
     }
-    if (answer.status !== 200) return;
-    const next = Number(answer.data.next);
-    askEvery = Number.isFinite(next) ? Math.min(60, Math.max(3, Math.round(next))) : 3;
-    for (const decision of readDecisions(answer.data.decisions)) {
-      // Closed, disconnected, or its trust taken back, while the site was asked: nothing is started in it any more.
-      if ('reason' in await connection()) return;
-      await carryOut(decision);
+    for (const { project, answer } of asked) {
+      if (answer?.status !== 200) continue;
+      const next = Number(answer.data.next);
+      askEvery = Number.isFinite(next) ? Math.min(60, Math.max(3, Math.round(next))) : 3;
+      for (const decision of readDecisions(answer.data.decisions, project)) {
+        // Closed, disconnected, or its trust taken back, while the site was asked: nothing is started in it any more.
+        if ('reason' in await connection()) return;
+        await carryOut(decision);
+      }
     }
   }
 
   /** Writes what was done with a decision: its answer goes with the next picture, which is sent at the next look. */
   function answerDecision(decision: Decision, ok: boolean, message: string, offer?: ObserveOffer, error?: unknown, written = false): void {
     const text = hide()(redactSecrets(message.replace(/\s+/g, ' ').trim())).slice(0, 200);
-    answers = [...answers.filter(item => item.id !== decision.id), { id: decision.id, ok, message: text }].slice(-50);
+    answers = [...answers.filter(item => item.answer.id !== decision.id), { project: decision.project, answer: { id: decision.id, ok, message: text } }].slice(-50);
     // Once the core ran, its entries (`approve_all` and one per item) are the record: no entry of this one is added to them.
     if (!written) {
       void audit.record('web', `web_${decision.kind}`, ok, {
@@ -1076,7 +1355,7 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
    * carried out before. Then it calls what the button in VS Code calls, so every refusal of VS Code holds too.
    */
   async function carryOut(decision: Decision): Promise<void> {
-    if (inFlight.has(decision.id) || answers.some(item => item.id === decision.id)) return;
+    if (inFlight.has(decision.id) || answers.some(item => item.answer.id === decision.id)) return;
     inFlight.add(decision.id);
     const refuse = (message: string, offer?: ObserveOffer) => {
       answerDecision(decision, false, message, offer);
@@ -1090,7 +1369,7 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
       }
       const mine = made.get(decision.offer)?.offer;
       if (!mine || mine.kind === 'all' || mine.kind !== decision.kind) return refuse('This computer did not offer this.');
-      const now = (await offersNow([decision.kind])).find(offer => offer.id === decision.offer);
+      const now = (await placedOffers([decision.kind], await routes())).find(({ offer }) => offer.id === decision.offer)?.offer;
       if (!now || now.seal !== decision.seal || mine.seal !== decision.seal) return refuse('What was approved changed on this computer after it was shown. Nothing was done.', mine);
       if (!(decision.age <= decisionMs)) return refuse('The yes is older than ten minutes. Nothing was done.', mine);
       const done = workspaceState.get<string[]>(decidedKey) ?? [];
@@ -1146,7 +1425,7 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
       // The list is put in the store now, so that it is as young as the yes and not older than the offer's last picture.
       const snapshot = squad.approveSnapshots.put(mine.list);
       const result = await approveBatch({
-        squad, store: squad.approveSnapshots, read: () => squad.pendingSource(),
+        squad, store: squad.approveSnapshots, read: async () => partOf(squad.pendingSource(), await routes(), mine.project),
         // Read at the apply: a kind taken from either side since the offer is refused item by item.
         kinds: () => batchKindsNow(), audit: { record: (...entry) => audit.record(...entry) }, decision: decision.id
       }, snapshot, refs, { from: 'web', by, via: 'approve-all' }, undefined, {
@@ -1182,6 +1461,34 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
 
   const notAgreed = () => (['activity', 'documents', 'library', 'approvals'] as const).filter(key => turnedOn(key) && !flag(key)).map(key => `xdevAi.observe.${key}`);
 
+  /** Where the folders go, for the assistant and the section Team: what is sent, by project, and which folders are not. */
+  async function foldersNow() {
+    const chosen = record()?.folders, others = await otherFolders(), mine = agreed()?.folders;
+    const sent = chosen ? sentProjects(chosen, mine) : [];
+    const here = [...(chosen ?? []).slice(1).filter(folder => folder.sent || others.some(other => other.key === folder.path)), ...(chosen ? others.filter(other => !chosen.some(folder => folder.path === other.key)) : [])];
+    const elsewhereOnly = chosen?.slice(1).filter(folder => folder.sent && !mine?.includes(folder.path)).map(folder => folder.name) ?? [];
+    return { chosen: Boolean(chosen), sent, notSent: here.filter(folder => !('sent' in folder && folder.sent)).map(folder => folder.name), notHere: elsewhereOnly, others: others.map(folder => folder.name), choose: others.length > 0 || (chosen?.length ?? 0) > 1 };
+  }
+
+  async function foldersStatus(): Promise<Record<string, unknown>> {
+    const { chosen, sent, notSent, notHere, others, choose } = await foldersNow();
+    if (!choose) return {};
+    const how = `The user ${page ? 'presses' : 'runs'} ${foldersPlace} to choose.`;
+    return {
+      ...(chosen ? {
+        projects: sent.map(item => {
+          const sender = senders.get(item.id);
+          return { ...item, ...(sender?.lastSentAt ? { lastSentAt: new Date(sender.lastSentAt).toISOString() } : {}), ...(sender?.lastError ? { lastError: sender.lastError } : {}) };
+        })
+      } : {}),
+      folders: {
+        ...(chosen ? {} : { note: `Runs in ${others.join(', ')} go to the project of the first folder: nobody chose the folders yet. ${how}` }),
+        ...(notSent.length ? { notSent, runs: `A run or a plan that works in one of these is not sent. ${how}` } : {}),
+        ...(notHere.length ? { needYesHere: notHere, why: `Chosen in the other host of this computer, not agreed to here. ${how}` } : {})
+      }
+    };
+  }
+
   async function status(): Promise<Record<string, unknown>> {
     const link = await connection();
     const connected = !('reason' in link);
@@ -1191,6 +1498,8 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
       // The workspace of the operations web this project is sent into; a project belongs to one workspace there.
       workspace: connected ? agreed()?.workspace : undefined,
       project: workspaceFolder() ? await project() : undefined,
+      // Each folder that was chosen is its own project; the first one is the home project, with the workflow and the library.
+      ...(connected ? await foldersStatus() : {}),
       sends: { liveLog: flag('activity'), stageDocuments: flag('documents'), library: flag('library') },
       // A yes from the web to what this computer offers: on or off, and for which kinds. Only the person at this computer turns it on.
       approvals: {
@@ -1201,7 +1510,7 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
       ...(notAgreed().length ? { notAgreed: notAgreed(), note: `These are turned on in the settings but were not agreed to on this computer, so they are not sent. The user ${page ? 'presses' : 'runs'} ${connectPlace} to agree.` } : {}),
       intervalSeconds: interval() / 1000,
       pace: `A change in a run or the workflow is sent within ${loopMs / 1000} second; the log of a working step every ${logMs / 1000} seconds; an unchanged picture every intervalSeconds.`,
-      lastSentAt: sender?.lastSentAt ? new Date(sender.lastSentAt).toISOString() : undefined, lastResult, lastError: sender?.lastError,
+      lastSentAt: homeSender()?.lastSentAt ? new Date(homeSender()!.lastSentAt!).toISOString() : undefined, lastResult, lastError: homeSender()?.lastError,
       library: flag('library') ? { lastSyncAt: library ? new Date(library.time).toISOString() : undefined, summary: library?.summary || undefined, error: library?.error } : undefined,
       // The knowledge repository: the commit this machine's list was read at, and whether the web keeps that list or a newer one.
       knowledge: flag('library') && knowledgeSent ? {
@@ -1308,18 +1617,21 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
       kinds = approvalKinds.filter(kind => kindsPicked.some(item => item.key === kind));
       if (!kinds.length) chosen.approvals = false;
     }
+    const asked = await askFolders(address.base);
+    if (!asked) return;
     const send = 'Send This Project';
     // A token sends into one workspace of the operations web: the one the user chose in the browser, or the one whose admin made the token.
     const space = typeof ping.data.workspace === 'string' ? ping.data.workspace.replace(/[\r\n]/g, ' ').slice(0, 40) : undefined;
     const who = [typeof ping.data.user === 'string' ? `as ${ping.data.user.slice(0, 60)}` : '', typeof ping.data.machine === 'string' ? `machine “${ping.data.machine.slice(0, 40)}”` : '',
       space ? `into workspace “${space}”` : ''].filter(Boolean).join(', ');
     const agreed = await ui.notify('warning', `Send this project to ${address.base}?`, {
-      modal: true, detail: `${who ? `The token signs this machine in ${who}.\n\n` : ''}${observeConsent({ ...chosen, approvalKinds: kinds })}`, buttons: [send]
+      modal: true, detail: `${who ? `The token signs this machine in ${who}.\n\n` : ''}${observeConsent({ ...chosen, approvalKinds: kinds, folders: foldersText(asked.folders) })}`, buttons: [send]
     });
     if (agreed !== send || ended) return;
 
     await host.secrets.store(secretKey, JSON.stringify(link));
-    await workspaceState.update(consentKey, { base: address.base, ...chosen, ...(chosen.approvals ? { approvalKinds: kinds } : {}), ...(space ? { workspace: space } : {}) } satisfies Consent);
+    await saveFolders(address.base, asked.folders);
+    await workspaceState.update(consentKey, { base: address.base, ...chosen, ...(chosen.approvals ? { approvalKinds: kinds } : {}), ...(space ? { workspace: space } : {}), folders: asked.mine } satisfies Consent);
     const set = (key: string, value: unknown) => host.settings.update(`xdevAi.observe.${key}`, value, 'workspace');
     await set('url', address.base);
     for (const item of extras) await set(item.key, chosen[item.key]);
@@ -1328,7 +1640,7 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     void audit.record('user', 'observe_connect', true, { url: address.base, ...chosen, ...(chosen.approvals ? { approvalKinds: kinds } : {}) });
     lastRound = Date.now();
     // A new agreement starts anew, also with a token that was refused before.
-    sender = undefined;
+    senders.clear();
     lastResult = undefined;
     const other = await elsewhere(link);
     const { result } = other ? { result: 'waiting' } : await round(true).finally(tell);
@@ -1352,7 +1664,7 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     const choice = await say('info', 'This project is no longer sent to the operations web. What was sent stays there.', forget);
     if (choice === forget) {
       await host.secrets.delete(secretKey);
-      sender = undefined;
+      senders.clear();
       void say('info', 'The machine token is removed from this computer. Other projects stop sending too.');
     }
   }
@@ -1365,12 +1677,20 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     const space = agreed()?.workspace;
     const names: Record<Extra, string> = { activity: 'live log', documents: 'stage documents', library: 'team library', approvals: 'approvals from the web' };
     const extras = (Object.keys(names) as Extra[]).filter(key => flag(key)).map(key => names[key]);
+    const { sent, notSent, notHere, choose, chosen, others } = await foldersNow(), home = homeSender();
+    const folders = [
+      ...(!chosen && others.length ? [`Runs in ${others.join(', ')} are sent under the project of the first folder: Folders… makes each its own project.`] : []),
+      ...(notSent.length ? [`Not sent: ${notSent.join(', ')}.`] : []),
+      ...(notHere.length ? [`${notHere.join(', ')}: chosen in the other host of this computer, and not sent from here until you say yes in Folders… here too.`] : []),
+      ...(sentBy || lastResult === 'rejected' ? [] : sentTo.slice(1).flatMap(project => senders.get(project.id)?.lastError ? [`${project.name} is not sent: ${senders.get(project.id)!.lastError}`] : []))
+    ];
     return {
       state: lastResult === 'rejected' ? 'problem' : sentBy ? 'waiting' : 'on',
-      text: `Connected to ${link.base}${space ? `, workspace “${space}”` : ''}.${lastResult === 'rejected' ? ` The site no longer accepts this machine’s token, so ${sentBy ? `only ${sentBy} on this computer sends this project` : 'nothing is sent'}. ${connectNow} again.` : sentBy ? ` ${sentElsewhere()}` : ''}`,
+      text: `Connected to ${link.base}${space ? `, workspace “${space}”` : ''}${sent.length > 1 ? `: ${sent.map(project => project.name).join(', ')}` : ''}.${folders.length ? ` ${folders.join(' ')}` : ''}${lastResult === 'rejected' ? ` The site no longer accepts this machine’s token, so ${sentBy ? `only ${sentBy} on this computer sends this project` : 'nothing is sent'}. ${connectNow} again.` : sentBy ? ` ${sentElsewhere()}` : ''}`,
+      ...(choose ? { folders: true as const } : {}),
       ...(extras.length ? { extras } : {}),
-      ...(sender?.lastSentAt ? { sentAt: new Date(sender.lastSentAt).toISOString() } : {}),
-      ...(!sentBy && lastResult !== 'rejected' && sender?.lastError ? { error: sender.lastError } : {}),
+      ...(home?.lastSentAt ? { sentAt: new Date(home.lastSentAt).toISOString() } : {}),
+      ...(!sentBy && lastResult !== 'rejected' && home?.lastError ? { error: home.lastError } : {}),
       ...(flag('library') && library ? { library: { at: new Date(library.time).toISOString(), ...(library.summary ? { summary: library.summary } : {}), ...(library.error ? { error: library.error } : {}) } } : {})
     };
   }
@@ -1389,7 +1709,7 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
   // Changed in the settings file: the section Team says so at once.
   const settings = host.settings.onDidChange(event => { if (event.affects('xdevAi.observe')) parts.changed?.(); });
   return {
-    connect, disconnect, line,
+    connect, disconnect, line, folders: chooseFolders,
     async open() {
       const { base } = observeAddress(setting('url', ''));
       await ui.openExternal(base);

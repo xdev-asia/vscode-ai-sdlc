@@ -50,7 +50,7 @@ export function registerObserve(
     }
   };
   /** The command of each action of the port. */
-  const commands: Record<Parameters<HostCommands['observe']>[0], () => Promise<void>> = { connect, disconnect: link.disconnect, push: link.sync, open: link.open };
+  const commands: Record<Parameters<HostCommands['observe']>[0], () => Promise<void>> = { connect, disconnect: link.disconnect, push: link.sync, open: link.open, folders: link.folders };
   context.subscriptions.push(
     link,
     ...Object.entries(commands).map(([name, task]) => vscode.commands.registerCommand(`xdevAi.observe.${name}`, guarded(task))),

@@ -44,6 +44,7 @@ The picture of a project, sent when it changed and at least every five minutes.
 | `v` | The version of this format |
 | `sentAt` | When the picture was made |
 | `extension` | The version of xDev AI |
+| `source` | A random id of this workspace, made on this computer. It tells the site which picture is the next one of the same window, and names nothing |
 | `project.id` | A hash of the host and path of the git remote, or of the folder's name when there is none |
 | `project.name` | The name of the repository, or of the folder |
 | `planTasks` | How many tasks wait in a plan that is not approved |
@@ -66,6 +67,7 @@ The picture of a project, sent when it changed and at least every five minutes.
 | `runs[].deliveredAt` | When it was merged or pushed after its last commit |
 | `runs[].batch` | The id of the parallel plan it is a task of |
 | `runs[].combinedInto` | The id of the run it was merged into |
+| `runs[].spans` | Its change has runs that are not in this project, so the site shows no saving for it |
 | `runs[].costUsd` | What it cost, with the reviews of an AI approver |
 | `runs[].deploys[].repo` | The repository that was deployed |
 | `runs[].deploys[].from` | The branch it came from |
@@ -192,7 +194,8 @@ Asked while something waits for a yes, with approvals on.
 
 | Field | What it is |
 | --- | --- |
-| `?project` | The id of the project |
+| `?project` | The id of the project. With several folders, each project that has an offer is asked for |
+| `?source` | The random id of this workspace, as in the picture: it is given only the yes to its own offers |
 
 ## `GET /api/machine/library`
 
