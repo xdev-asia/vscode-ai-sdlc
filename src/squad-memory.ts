@@ -41,8 +41,8 @@ export interface MemoryQuery {
 
 const storageKey = 'squadMemory.v1';
 /** The notes that were deleted in a memory folder here, the newest of them. */
-const removedKey = 'squadMemoryRemoved.v1';
-const editedKey = 'squadMemoryEdited.v1';
+const removedKey = 'squadMemoryDeleted.v1';
+const editedKey = 'squadMemoryEdits.v1';
 const dismissedKey = 'squadMemoryDismissed.v1';
 const marksLimit = 1_000;
 export const memoryTextLimit = 300;
@@ -850,7 +850,14 @@ export class SquadMemory {
         return 0;
       });
     }
-    return this.update(notes => notes.splice(0, notes.length, ...notes.filter(note => note.id !== id))).then(() => 0);
+    let was: MemoryNote | undefined;
+    return this.update(notes => {
+      was = notes.find(note => note.id === id);
+      notes.splice(0, notes.length, ...notes.filter(note => note.id !== id));
+    }).then(async () => {
+      if (was) await this.note(removedKey, [[was.id, noteHash(was)]]);
+      return 0;
+    });
   }
 
   /**
@@ -862,6 +869,7 @@ export class SquadMemory {
     const backend = this.backend();
     if (backend) return this.enqueue(() => this.mergeIntoFolder(backend, incoming, onRefused, onLeft));
     let added = 0;
+    const written: string[] = [];
     return this.update(notes => {
       if (!Array.isArray(incoming)) return;
       // What is here stays: a note that a sync pushed out would look deleted to the others. An add makes room, a merge takes what there is.
@@ -895,10 +903,14 @@ export class SquadMemory {
         setField(note, 'roles', lenientList(memoryRoles, candidate.roles, roles.length));
         setField(note, 'tags', lenientList(memoryTags, candidate.tags, memoryTagLimit));
         notes.push(note);
+        written.push(candidate.id);
         added++;
       }
       notes.sort((a, b) => b.time - a.time);
-    }).then(() => added);
+    }).then(async () => {
+      if (added) await this.unmark(id => written.includes(id));
+      return added;
+    });
   }
 
   /**
@@ -978,7 +990,8 @@ export class SquadMemory {
    */
   async settle(marks: MemoryMarks, agreed: Readonly<Record<string, string>>, away: readonly string[]): Promise<void> {
     const backend = this.backend();
-    if (!backend) return;
+    // In the editor's storage, a note can still be there that was deleted in the folder: that mark waits for the folder.
+    if (!backend) return this.unmark(id => agreed[id] === undefined, marks);
     const here = new Set(backend.read().map(note => note.id));
     await this.unmark(id => agreed[id] === undefined || here.has(id), marks);
     const edits = Object.entries(this.edits());

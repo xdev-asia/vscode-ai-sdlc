@@ -674,6 +674,40 @@ test('a person who goes on from an older text that git put back replaces and del
   assert.deepEqual(notes(b), ['Drop me, better', 'Pin me', 'Pin me, better', 'Type me, better', 'Typed', 'Use pnpm 8.']);
 });
 
+test('a note that is deleted right after the memory folder is turned off is deleted for the team', { timeout: 60_000 }, async t => {
+  const { a, b, sync, notes } = await shared(t), store = memoryFolder(t, a);
+  await a.squad.memory.add(['Rule 1', 'Rule 2'], 'You');
+  await sync(a);
+  await sync(b);
+  store.turn(true);
+  await a.squad.memory.move();
+  await sync(a);
+  store.turn(false);
+  await a.squad.memory.remove(a.squad.memory.read().find(({ text }) => text === 'Rule 1').id);
+  for (const one of [a, b, a]) await sync(one);
+  for (const one of [a, b]) assert.deepEqual(notes(one), ['Rule 2', 'Use pnpm 8.'], one.name);
+  // It comes back with the folder's files; deleted there too, nothing is left of it.
+  store.turn(true);
+  for (const one of [a, b]) await sync(one);
+  assert.deepEqual(notes(b), ['Rule 2', 'Use pnpm 8.']);
+});
+
+test('a person who deletes a text that the team never had gets the text of the team', { timeout: 60_000 }, async t => {
+  const { a, b, sync, notes, store, change, drop } = await inFolder(t, ['Rule 1', 'Rule 2']);
+  const file = readdirSync(store.files).map(name => join(store.files, name)).find(path => readFileSync(path, 'utf8').includes('Rule 1'));
+  await change(b, 'Rule 1', 'Rule 1, better');
+  await sync(b);
+  await sync(a);
+  writeFileSync(file, readFileSync(file, 'utf8').replace('Rule 1, better', 'Rule 1 of a commit'));
+  await a.squad.memory.reload();
+  await drop(a, 'Rule 1 of a commit');
+  // One that was changed here first is deleted: the change began with the text of the team.
+  await change(a, 'Rule 2', 'Rule 2, changed');
+  await drop(a, 'Rule 2, changed');
+  for (const one of [a, b]) await sync(one);
+  for (const one of [a, b]) assert.deepEqual(notes(one), ['Rule 1, better', 'Use pnpm 8.'], one.name);
+});
+
 test('a note that a person changed on two branches is kept twice, whichever is sent first', { timeout: 60_000 }, async t => {
   const { a, b, sync, notes, commit, change } = await inFolder(t, ['Rule 1']);
   const old = commit();
@@ -778,6 +812,45 @@ test('the editor\'s notes that are gone when the memory folder is turned off are
     for (const one of [a, b, a]) await sync(one);
     assert.deepEqual([notes(a), notes(b)], [all, all]);
   });
+});
+
+test('a sync that fails while it fetches a document remembers what it took, also the first one', { timeout: 60_000 }, async t => {
+  const { a, b, machine, sync, notes, noted, answerWith } = await shared(t);
+  const failOnce = async one => {
+    let failed = false;
+    answerWith((request, response) => {
+      if (failed || !request.url.startsWith('/api/machine/artifact')) return false;
+      failed = true;
+      response.destroy();
+      return true;
+    });
+    await assert.rejects(sync(one));
+    answerWith(undefined);
+  };
+  await noted(b, 'Use pnpm 9.');
+  await b.squad.artifacts.save({ name: 'Plan', kind: 'markdown', description: '', content: '# Plan' }, 'Khoa');
+  await sync(b);
+  await failOnce(a);
+  assert.deepEqual(notes(a), ['Use pnpm 9.']);
+  await noted(b, 'Use pnpm 10.');
+  await sync(b);
+  assert.equal((await sync(a)).kept, undefined, 'Linh changed nothing: no conflict');
+  // A computer that connects, and whose first sync stops there.
+  const c = await machine('chi');
+  let first = true;
+  answerWith((request, response) => {
+    if (!first || !request.url.startsWith('/api/machine/artifact')) return false;
+    first = false;
+    response.destroy();
+    return true;
+  });
+  await c.connect().catch(() => undefined);
+  answerWith(undefined);
+  assert.ok(!first);
+  await noted(b, 'Use pnpm 11.');
+  await sync(b);
+  for (const one of [c, a, b]) await sync(one);
+  for (const one of [a, b, c]) assert.deepEqual(notes(one), ['Use pnpm 11.'], one.name);
 });
 
 test('a sync that fails while it sends remembers what it took', { timeout: 60_000 }, async t => {

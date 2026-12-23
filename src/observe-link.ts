@@ -620,20 +620,22 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     }
     if (documentsLost) before.artifacts = {};
     const here = new Set(local.memory.map(note => note.id)), there = new Map(remote.memory.map(note => [note.id, note]));
-    // The editor's storage that is used again after a folder: what it no longer holds left while it was not in use, and nobody deleted it here.
-    if (!lost && !store && saved.store) for (const id of Object.keys(before.memory)) if (!here.has(id)) delete before.memory[id];
-    const marks = squad.memory.marks(), past: Record<string, string[]> = same ? { ...saved.past?.[store] } : {};
+    const marks = squad.memory.marks();
+    // The editor's storage that is used again after a folder: what it no longer holds left while it was not in use, unless a person deleted it.
+    if (!lost && !store && saved.store) for (const id of Object.keys(before.memory)) if (!here.has(id) && marks.removed[id] === undefined) delete before.memory[id];
+    const past: Record<string, string[]> = same ? { ...saved.past?.[store] } : {};
     const isPast = (id: string, hash: string) => hash !== before.memory[id] && !!past[id]?.includes(hash);
     const editOf = (id: string, hash: string) => marks.edited[id]?.find(({ to }) => to === hash);
     const away: Record<string, string | undefined> = {}, aside = new Set<string>();
     if (store) {
       // Files that left the memory folder by themselves, with a branch switch or a stash, are no deletion: until they are back, or the person
-      // closes the line about them, these notes are left alone on both sides. A person who deleted an older text did not see the team's.
+      // closes the line about them, these notes are left alone on both sides. A person who deleted another text than
+      // the one that was agreed on, and did not come to it from there, did not see the team's.
       const gone = new Set(marks.gone);
       for (const id of new Set([...Object.keys(before.memory), ...there.keys()])) {
         if (here.has(id)) continue;
         const text = marks.removed[id];
-        if (text !== undefined && !isPast(id, editOf(id, text)?.from ?? text)) continue;
+        if (text !== undefined && [text, editOf(id, text)?.from].includes(before.memory[id])) continue;
         if (text === undefined && !marks.dismissed.includes(id) && (gone.has(id) || before.memory[id] !== undefined)) away[id] = before.memory[id];
         delete before.memory[id];
       }
@@ -701,6 +703,50 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     /** Whether an artifact is still as the plan saw it, asked at the moment it is written over. */
     const sameArtifact = (name: string): StillThere => there => (there && artifactHash(there.kind, there.description, there.content)) === seen.get(name.toLowerCase());
     for (const name of plan.artifacts.removeLocal) await squad.artifacts?.remove(name, sameArtifact(name)).catch(() => undefined);
+    /** A text of a note that the team had earlier. The last five are kept. */
+    const passed = (id: string, hash: string) => {
+      const texts = [...(past[id] ?? []).filter(text => text !== hash), hash].slice(-5);
+      delete past[id];
+      past[id] = texts;
+    };
+    /** Writes what was agreed on. Not when another window that ended meanwhile, with a newer answer of the same library, knows more than this one. */
+    const remember = async (agreed: LibraryBase, at: LibraryIndex, back: boolean): Promise<boolean> => {
+      const last = shared.get<Agreed>(libraryKey);
+      if (last?.server === link.base && last.project === where.id && (last.restored ?? 0) === (at.restored ?? 0) && last.rev > at.rev && last.rev !== saved?.rev) return false;
+      for (const [id, hash] of Object.entries(away)) if (hash !== undefined && !back) agreed.memory[id] = hash;
+      const { '': editor = {}, ...folders } = stores;
+      if (store) {
+        // What the editor's storage still holds from before the folder: agreed on too, for the day the folder is turned off, also by a branch.
+        for (const note of squad.memory.inEditor()) if (agreed.memory[note.id] === noteHash(note)) editor[note.id] ??= noteHash(note);
+        for (const [id, hash] of Object.entries(stores[store] ?? {})) if (agreed.memory[id] !== hash) passed(id, hash);
+        for (const [id, hash] of Object.entries(agreed.memory)) if (past[id]?.includes(hash)) past[id] = past[id].filter(text => text !== hash);
+      }
+      // Of the places the notes were kept in before, the last few: the editor's storage goes on from there when the folder is turned off.
+      const others = Object.entries(folders).filter(([name]) => name !== store).slice(-3);
+      const places = { ...(store && Object.keys(editor).length ? { '': editor } : {}), ...Object.fromEntries(others) };
+      const texts = Object.entries(same ? saved.past ?? {} : {}).filter(([name]) => name !== store);
+      if (store) texts.push([store, Object.fromEntries(Object.entries(past).filter(([, list]) => list.length).slice(-1_000))]);
+      await squad.customizations.markShared();
+      await shared.update(libraryKey, {
+        server: link.base, project: where.id, rev: at.rev, ...(at.restored ? { restored: at.restored } : {}), base: agreed, store, marked: true,
+        ...(Object.keys(places).length && !back ? { stores: places } : {}), ...(texts.length ? { past: Object.fromEntries(texts.slice(-3)) } : {}), ...(aside.size ? { aside: [...aside] } : {})
+      } satisfies Agreed);
+      return true;
+    };
+    /**
+     * What came from the team is here now, whether or not the site can be reached for the rest. What is deleted here is not agreed on yet.
+     * Not after a restore: the next pass then has to know again that the site went back.
+     */
+    const rememberTaken = async () => {
+      if (older || !(plan.skills.changed || counts.received || counts.removed)) return;
+      const taken = libraryBase(await localLibrary(), remote, before, had);
+      for (const [part, names] of [['skills', plan.skills.remove], ['memory', plan.memory.remove], ['artifacts', plan.artifacts.remove]] as const) {
+        const going = new Set(names.map(name => name.toLowerCase()));
+        for (const [key, hash] of Object.entries(before[part])) if (going.has(key.toLowerCase())) taken[part][key] = hash;
+      }
+      await remember(taken, remote, false);
+    };
+    if (plan.artifacts.pull.length) await rememberTaken();
     // The newest ones first, as far as there is room: one that could not be saved here is not fetched.
     const age = (name: string) => remote.stamps?.get(libraryItem('artifact', name))?.updated ?? 0;
     let artifactsLeft = 0, artifactRoom = await squad.artifacts?.room() ?? 0;
@@ -748,36 +794,6 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
       batches.at(-1)!.push({ name: artifact.name, kind: artifact.kind, description, content: artifact.content, ...base('artifact', key) });
       size += artifact.content.length;
     }
-    /** A text of a note that the team had earlier. The last five are kept. */
-    const passed = (id: string, hash: string) => {
-      const texts = [...(past[id] ?? []).filter(text => text !== hash), hash].slice(-5);
-      delete past[id];
-      past[id] = texts;
-    };
-    /** Writes what was agreed on. Not when another window that ended meanwhile, with a newer answer of the same library, knows more than this one. */
-    const remember = async (agreed: LibraryBase, at: LibraryIndex, back: boolean): Promise<boolean> => {
-      const last = shared.get<Agreed>(libraryKey);
-      if (last?.server === link.base && last.project === where.id && (last.restored ?? 0) === (at.restored ?? 0) && last.rev > at.rev && last.rev !== saved?.rev) return false;
-      for (const [id, hash] of Object.entries(away)) if (hash !== undefined && !back) agreed.memory[id] = hash;
-      const { '': editor = {}, ...folders } = stores;
-      if (store) {
-        // What the editor's storage still holds from before the folder: agreed on too, for the day the folder is turned off, also by a branch.
-        for (const note of squad.memory.inEditor()) if (agreed.memory[note.id] === noteHash(note)) editor[note.id] ??= noteHash(note);
-        for (const [id, hash] of Object.entries(stores[store] ?? {})) if (agreed.memory[id] !== hash) passed(id, hash);
-        for (const [id, hash] of Object.entries(agreed.memory)) if (past[id]?.includes(hash)) past[id] = past[id].filter(text => text !== hash);
-      }
-      // Of the places the notes were kept in before, the last few: the editor's storage goes on from there when the folder is turned off.
-      const others = Object.entries(folders).filter(([name]) => name !== store).slice(-3);
-      const places = { ...(store && Object.keys(editor).length ? { '': editor } : {}), ...Object.fromEntries(others) };
-      const texts = Object.entries(same ? saved.past ?? {} : {}).filter(([name]) => name !== store);
-      if (store) texts.push([store, Object.fromEntries(Object.entries(past).filter(([, list]) => list.length).slice(-1_000))]);
-      await squad.customizations.markShared();
-      await shared.update(libraryKey, {
-        server: link.base, project: where.id, rev: at.rev, ...(at.restored ? { restored: at.restored } : {}), base: agreed, store, marked: true,
-        ...(Object.keys(places).length && !back ? { stores: places } : {}), ...(texts.length ? { past: Object.fromEntries(texts.slice(-3)) } : {}), ...(aside.size ? { aside: [...aside] } : {})
-      } satisfies Agreed);
-      return true;
-    };
     let index = remote, overtaken = 0;
     const skipped: string[] = [], kept: { copy?: unknown }[] = [];
     /** The version this machine saw: a skill that a teammate changes meanwhile is not replaced there, and the next pass keeps both texts. */
@@ -788,15 +804,7 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
     };
     const sending = counts.sent || plan.skills.remove.length || plan.memory.remove.length || plan.artifacts.remove.length;
     counts.sent = plan.skills.upsert.length + plan.memory.upsert.length + batches.flat().length;
-    if (sending && !lost && (plan.skills.changed || counts.received || counts.removed)) {
-      // What came from the team is here now, whether or not the site can be reached for the rest. What is deleted here is not agreed on yet.
-      const taken = libraryBase(await localLibrary(), remote, before, had);
-      for (const [part, names] of [['skills', plan.skills.remove], ['memory', plan.memory.remove], ['artifacts', plan.artifacts.remove]] as const) {
-        const going = new Set(names.map(name => name.toLowerCase()));
-        for (const [key, hash] of Object.entries(before[part])) if (going.has(key.toLowerCase())) taken[part][key] = hash;
-      }
-      await remember(taken, remote, false);
-    }
+    if (sending) await rememberTaken();
     for (const [at, batch] of (sending ? batches : []).entries()) {
       mayGoOn(link);
       const answer = await request(link, '/api/machine/library', {
