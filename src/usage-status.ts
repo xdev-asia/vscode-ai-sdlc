@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import type { Host } from './host';
-import { highestUse, planLabel, readAccountUsage, readClaudeQuota, type AccountUsage, type UsageWindow } from './account-usage';
+import { highestUse, planLabel, readAccountUsage, readClaudeQuota, type AccountUsage } from './account-usage';
+import { quotaRows, type QuotaRow } from './quota-rows';
 import { quotaCaptureLimit, quotaHint, quotaHintText, slotOf } from './quota-slots';
 import { terminalProfileId, terminalProviders, type TerminalProfile, type TerminalProfiles } from './terminal-profiles';
 
@@ -14,11 +15,12 @@ function commandLink(title: string, command: string, args: readonly string[] = [
   return `[${title}](command:${command}${query})`;
 }
 
-function appendWindow(tip: vscode.MarkdownString, window: UsageWindow): void {
+function appendWindow(tip: vscode.MarkdownString, window: QuotaRow): void {
   const filled = Math.round(Math.min(100, window.used) / 10);
   const percent = Number(window.used.toFixed(1));
   tip.appendText(`${window.label} · ${percent}% used`);
   if (window.resetsAt) tip.appendText(` · Resets ${new Date(window.resetsAt).toLocaleString()}`);
+  else if (window.idle) tip.appendText(' · Reset, starts with next use');
   tip.appendMarkdown(`  \n\`${'█'.repeat(filled)}${'░'.repeat(10 - filled)}\`  \n`);
 }
 
@@ -106,9 +108,11 @@ export function registerUsageStatus(
       tip.appendMarkdown('**  \n');
       tip.appendText([provider.name, planLabel(usage?.plan, usage?.seat)].filter(Boolean).join(' · '));
       tip.appendMarkdown('  \n');
-      const windows = usage?.signedOut ? [] : usage?.windows.filter(window => !window.resetsAt || window.resetsAt > Date.now());
-      if (windows?.length) {
-        for (const window of windows) appendWindow(tip, window);
+      const windows = usage && !usage.signedOut ? usage.windows.filter(window => !window.resetsAt || window.resetsAt > Date.now()) : [];
+      // A Claude reading outlives its windows: one that has reset stays in view at 0%, as in the sidebar.
+      const rows = profile.provider === 'claude' && usage?.observedAt !== undefined && !usage.signedOut ? quotaRows(windows) : windows;
+      if (rows.length) {
+        for (const row of rows) appendWindow(tip, row);
         if (usage?.observedAt) {
           tip.appendText(`Updated ${new Date(usage.observedAt).toLocaleString()}`);
           tip.appendMarkdown('  \n');

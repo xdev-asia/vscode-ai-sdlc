@@ -6,6 +6,7 @@
 
 - **The quota of a Claude Code account shows without Node.js on the `PATH`.** The status line that reads it needed `node` in the terminal's `PATH`. Without one, as in a code-server that starts as a service, it failed without a word, and the account never showed a quota. It now runs on the Node of VS Code, code-server or the daemon. On Windows without Git Bash it still needs Node.js on the `PATH`.
 - **The first reply of a Claude Code session updates the quota where the status line runs in bash**, as with Git Bash on Windows. The run at the start of a session has no quota yet, and it made the next 30 seconds show the old reading; a short session left it in place.
+- **A quota window that has reset no longer disappears** from the hover of the status bar and from the Accounts page of the standalone daemon. It shows 0% until the next request starts it, as in the sidebar.
 
 ### Added
 
