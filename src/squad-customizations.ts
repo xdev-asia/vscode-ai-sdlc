@@ -29,6 +29,7 @@ interface Customizations {
 }
 
 const storageKey = 'squadCustomizations.v1';
+const sharedMark = 'squadLibraryShared.v1';
 export const skillNameLimit = 80;
 export const skillInstructionsLimit = 8_000;
 export const skillDescriptionLimit = 200;
@@ -41,6 +42,18 @@ export class SquadCustomizations {
 
   read(): Customizations {
     return this.storage.get<Customizations>(storageKey) ?? { skills: [], disabledTools: [] };
+  }
+
+  /**
+   * Whether the state file of the project was there at an earlier sync with the team. The mark is in that file: when the file is lost or
+   * damaged, the mark is gone with the skills and notes, and nobody takes them for deleted.
+   */
+  sharedBefore(): boolean {
+    return this.storage.get<boolean>(sharedMark) === true;
+  }
+
+  async markShared(): Promise<void> {
+    if (!this.sharedBefore()) await this.storage.update(sharedMark, true);
   }
 
   /** Enabled skills for text API prompts, cut to a fixed character budget. */

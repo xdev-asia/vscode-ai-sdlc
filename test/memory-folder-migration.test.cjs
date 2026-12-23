@@ -267,13 +267,13 @@ test('the Move Squad Memory into the Project Folder command is registered, moves
   assert.deepEqual(infos, ['Moved 3 notes']);
 });
 
-test('notes that were seen in the folder and are gone are counted from the ids this window saw, and come back with the files (check 26)', async t => {
+test('notes that were seen in the folder and are gone are counted from the ids this computer saw, and come back with the files (check 26)', async t => {
   const { start, state, root, chat, saved } = await view(t, { notes: [], answers: [] });
   await start();
   await chat.memory.addChecked(['Use the shared client', 'Keep the schema flat', 'Log with the request id', 'Return Problem Details'], 'You');
   await chat.memory.reload();
   assert.equal((await state()).memoryState.gone, 0);
-  assert.ok(Object.values(saved).some(value => value?.ids?.length === 4), 'the ids it saw are in the workspace state');
+  assert.ok(!Object.values(saved).some(value => value?.ids?.length), 'not kept for each window: VS Code and the daemon share them');
   const dir = join(root, 'docs', 'memory', 'squad');
   const names = readdirSync(dir).filter(name => name.endsWith('.md'));
   const { renameSync } = require('node:fs');

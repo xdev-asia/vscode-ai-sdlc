@@ -228,7 +228,7 @@ export function squadPage({ cspSource, nonce, script, chatScript, workspaceScrip
         <label>New note <input id="memory-text" maxlength="${memoryTextLimit}" required placeholder="e.g. API errors use the Problem Details format"></label>
         <button type="submit" id="memory-submit" class="primary">Add</button>
       </form>
-      <p id="memory-gone-line" class="subtle" hidden><span id="memory-gone"></span> <button type="button" id="memory-dismiss">Dismiss</button></p>
+      <p id="memory-gone-line" class="subtle" hidden><span id="memory-gone"></span> <button type="button" id="memory-dismiss" title="Hides this line. With a shared library, the team’s copies of these notes are then written here again as new files, and git can refuse to switch back until you move those files away.">Dismiss</button></p>
       <p id="memory-local-line" class="subtle" hidden><span></span> <button type="button" id="memory-move">Move</button></p>
       <ul id="memory-list" class="workspace-list"></ul>
       <h3 id="memory-local-heading" hidden>Local, not moved</h3>

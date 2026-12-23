@@ -23,7 +23,7 @@ test('a folder of this computer is replaced by what it is, the innermost one fir
     ['The step failed in /home/linh/code/sh…', 'The step failed in ~/code/sh…'],
     ['Nothing to hide…', 'Nothing to hide…'], ['either/or…', 'either/or…'],
     // Also where the text goes on after the cut, and where a later folder starts as the first one does.
-    ['“Fix /home/li…”: a worker starts now', '“Fix …”: a worker starts now'], ['Fix /home/linh/code/shop/h…', 'Fix shop/h…'], ['Fix /home/h…', 'Fix /home/h…'], ['Fix /home/…', 'Fix …'],
+    ['“Fix /home/li…”: a worker starts now', '“Fix …”: a worker starts now'], ['Fix /home/linh/code/shop/h…', 'Fix shop/h…'], ['Fix /home/h…', 'Fix /home/h…'], ['Fix /home/…', 'Fix /home/…'],
     // As an option of a compiler, in an address, and as Claude Code names the folder of a project.
     ['cc -I/home/linh/inc -L/home/linh/lib x.c', 'cc -I~/inc -L~/lib x.c'], ['file:///home/linh/a and file%3A%2F%2F%2Fhome%2Flinh%2Fa', 'file:~/a and file%3A~%2Fa'],
     ['ls ~/.claude/projects/-home-linh-code-shop/memory', 'ls ~/.claude/projects/shop/memory'], ['cat projects/-home-linh-other/x', 'cat projects/~-other/x'], ['a-home-linh-b stays', 'a-home-linh-b stays']
@@ -42,12 +42,13 @@ test('a folder is hidden after an escape, in an address with a space or an accen
   for (const [text, shown] of [
     ['{"error":"ENOENT\\n/home/linh/code/shop/a.ts"}', '{"error":"ENOENT\\nshop/a.ts"}'], ['a\\t/home/linh/x', 'a\\t~/x'], ['\u001b[32m/home/linh/x\u001b[0m', '\u001b[32m~/x\u001b[0m'], ['\u001b[1;31m/home/linh', '\u001b[1;31m~'],
     ['ls projects/-home-lin…', 'ls projects/…'], ['ls projects/-home-linh-code-sh…', 'ls projects/~-code-sh…'], ['cat /home/li... next', 'cat ... next'], ['Read /home/lin\n[Truncated]', 'Read \n[Truncated]'],
-    ['Wait ... then', 'Wait ... then'], ['either/or...', 'either/or...'], ['a -h… stays', 'a -h… stays'], ['src/n/home/linh stays', 'src/n/home/linh stays']
+    ['Wait ... then', 'Wait ... then'], ['either/or...', 'either/or...'], ['a -h… stays', 'a -h… stays'], ['src/n/home/linh stays', 'src/n/home/linh stays'],
+    ['route /home/... renders', 'route /home/... renders'], ['cat /home/li [truncated]', 'cat  [truncated]'], ['cat /home/lin(truncated)', 'cat (truncated)']
   ]) assert.equal(hide(text), shown);
   const accent = hideFolders([{ path: '/home/trần', as: '~' }, { path: '/srv/Dự án/My Shop', as: 'shop' }]);
   for (const [text, shown] of [
     ['file:///home/tr%E1%BA%A7n/x', 'file:~/x'], ['file:///home/tr%e1%ba%a7n/x', 'file:~/x'], ['/home/trần/x'.normalize('NFD'), '~/x'], ['open /srv/Dự\\ án/My\\ Shop/a', 'open shop/a'],
-    ['file:///srv/D%E1%BB%B1%20%C3%A1n/My%20Shop/a', 'file:shop/a'], ['/home/trần2/x', '/home/trần2/x'], ['/home/trầnă/x', '/home/trầnă/x'], ['“/home/trần”', '“~”'], ['/home/trần…', '~…']
+    ['file:///srv/D%E1%BB%B1%20%C3%A1n/My%20Shop/a', 'file:shop/a'], ['/home/trần2/x', '/home/trần2/x'], ['/home/trầnă/x', '/home/trầnă/x'], ['“/home/trần”', '“~”'], ['/home/trần…', '~…'], ['file:///home/tr%E1%BA…', 'file:…'], ['file:///home/tr%E1%BA%A7…', 'file:…'], ['{"p":"/home/tr\\u1ea7n/x"}', '{"p":"~/x"}']
   ]) assert.equal(accent(text), shown);
   const windows = hideFolders([{ path: 'C:\\Users\\Linh Nguyen', as: '~' }], true);
   for (const [text, shown] of [['file:///c%3A/Users/Linh%20Nguyen/x', 'file:~/x'], ['error\\nC:\\Users\\Linh Nguyen\\x', 'error\\n~\\x'], ['C:\\Users\\Linh N...', '...']]) assert.equal(windows(text), shown);

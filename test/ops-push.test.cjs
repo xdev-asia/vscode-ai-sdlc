@@ -149,6 +149,13 @@ test('what waits is told once when another host of the same person goes on with 
   assert.equal(send('page', [waits('r1')]), 1, 'it waits again');
   assert.equal(send('laptop', [waits('r2')]), 1, 'another run on another computer');
   assert.equal(send('code', [waits('r1')]), 0);
+  // What the page told of was answered before VS Code goes on: when the same step waits again, it is told again.
+  assert.equal(send('page', [waits('r1')]), 0);
+  assert.equal(send('code', [{ ...run('r1', 'working'), at: 0 }]), 0);
+  assert.equal(send('code', [waits('r1')]), 1);
+  // A plan without a workflow has no name of its own: one on the laptop is not the one here.
+  const plan = machine => told.picture({ machine, others: hosts[machine], w: 'w', p: 'p', m: 'linh', project: 'shop', payload: picture([], { planTasks: 3 }) }, () => ['lead']).length;
+  assert.deepEqual([plan('laptop'), plan('code')], [1, 1]);
 });
 
 test('a phone subscribes only with an https endpoint of a known push service, at most ten per person; a viewer may subscribe', async t => {

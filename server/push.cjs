@@ -187,12 +187,16 @@ class Push {
   picture({ machine, others = [], w, p, m, project, payload, actors = new Set() }, audience) {
     const key = `${machine}/${p}`, items = waiting(payload), before = this.last.get(key);
     this.last.set(key, [...items.keys()]);
-    const known = new Set(before);
+    const known = new Set(before), here = new Set([...payload.runs.map(run => run.id), payload.workflow?.id]);
     for (const other of others) {
       const told = this.last.get(`${other}/${p}`);
-      if (!told?.some(id => items.has(id))) continue;
-      for (const id of told) if (items.has(id)) known.add(id);
-      this.last.set(`${other}/${p}`, told.filter(id => !items.has(id)));
+      if (!told) continue;
+      // A plan without a workflow has no id: the one on another computer is another plan.
+      const same = id => id !== 'plan:' && items.has(id);
+      for (const id of told) if (same(id)) known.add(id);
+      // A run or a workflow that is here and does not wait was answered: when it waits again, it is told again.
+      const left = told.filter(id => !same(id) && (items.has(id) || !here.has(id.split(':')[1])));
+      if (left.length < told.length) this.last.set(`${other}/${p}`, left);
     }
     this.save();
     if (!before) return [];

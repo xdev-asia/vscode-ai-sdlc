@@ -117,6 +117,15 @@ export class SquadArtifacts {
     }
   }
 
+  /** Whether the list of artifacts can be read. `list` gives none for a lost or damaged one, which must not look like artifacts that were deleted. */
+  async readable(): Promise<boolean> {
+    try {
+      return Array.isArray(JSON.parse(await readFile(join(this.dir, 'index.json'), 'utf8')));
+    } catch {
+      return false;
+    }
+  }
+
   /** The file that holds an artifact's content, for a worker to read. */
   file(artifact: Pick<SquadArtifact, 'id' | 'kind'>): string {
     return join(this.dir, `${artifact.id}.${extensions[artifact.kind]}`);

@@ -193,6 +193,10 @@ export class SquadController implements MessageView, BoardView, HostView {
     const shared = key ? new FileMemento(join(dataFolder, 'squad-state', `${key}.json`), local) : undefined;
     const state = shared ?? local;
     this.stateWatch = shared?.watch(() => void this.refresh());
+    this.forgetSeen = () => {
+      // An empty list, not none: with none, the one that an older version kept for each window would be read again.
+      if (state.get<{ ids?: string[] }>(seenKey)?.ids?.length) void state.update(seenKey, { folder: '', ids: [] });
+    };
     this.store = new SquadStore(state);
     const worktreeRoot = this.worktreeRoot = key ? join(dataFolder, 'squad-worktrees', key)
       : join(projectFolder, 'squad-worktrees');
@@ -210,16 +214,17 @@ export class SquadController implements MessageView, BoardView, HostView {
     };
     this.teamChat = new SquadChat(state, accounts, this.store, () => void this.refresh(), squad, artifacts, {
       folder: () => this.memoryFolder(), accountNames: () => this.accountNames(),
-      // The seen ids belong to the folder they were seen in: another folder has other notes, so none of them is gone there.
+      // The seen ids belong to the folder they were seen in: another folder has other notes, so none of them is gone there. VS Code and
+      // the daemon share them: a file that one of them saw and that left is gone for the other too.
       seen: {
         get: () => {
-          const kept = local.get<{ folder: string; ids: string[] }>(seenKey);
+          const kept = state.get<{ folder: string; ids: string[] }>(seenKey);
           const resolution = this.memoryFolder();
-          return resolution.status === 'ok' && kept && !Array.isArray(kept) && kept.folder === resolution.folder ? kept.ids : [];
+          return resolution.status === 'ok' && kept && !Array.isArray(kept) && (kept.folder === resolution.relative || kept.folder === resolution.folder) ? kept.ids : [];
         },
         set: ids => {
           const resolution = this.memoryFolder();
-          if (resolution.status === 'ok') void local.update?.(seenKey, { folder: resolution.folder, ids });
+          if (resolution.status === 'ok') void state.update(seenKey, { folder: resolution.relative, ids });
         }
       }
     });
@@ -410,7 +415,7 @@ export class SquadController implements MessageView, BoardView, HostView {
       }
       // With the folder off or unusable nothing is seen: turning it on again starts a new list, so files removed meanwhile are not "gone".
       if (resolution.status !== 'ok' || problem) {
-        if (this.host.store.workspaceState.get(seenKey) !== undefined) void this.host.store.workspaceState.update?.(seenKey, undefined);
+        this.forgetSeen();
         return;
       }
       const reload = () => void this.teamChat.memory.reload().then(() => this.refresh(), () => undefined);
@@ -482,6 +487,7 @@ export class SquadController implements MessageView, BoardView, HostView {
   private repositoryCache?: { folder: string; time: number; list: Promise<string[]> };
   private remotePoll?: ReturnType<typeof setTimeout>;
   private readonly stateWatch?: { dispose(): void };
+  private readonly forgetSeen: () => void;
   /** @internal */
   readonly codegraphPauses = new CodegraphPauses();
   /** @internal */

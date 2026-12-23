@@ -28,11 +28,19 @@ const separator = '(?:[\\\\/]|%2F|%2f|%5C|%5c){1,4}';
 /** A name starts here: after nothing of a longer path, but also after an option as `-I`, a character of an address, a line break written as `\n`, or a colour of a terminal. */
 const start = '(?:(?<![\\w.~-])|(?<=(?<![\\w-])-[A-Za-z])|(?<=%[0-9A-Fa-f]{2})|(?<=\\\\[nrt])|(?<=\\x1b\\[[\\d;]{0,20}m))';
 /** Where a text was cut, as this code and other programs say it. */
-const cutHere = '(?=…|\\.\\.\\.|\\s?\\[Truncated\\])';
+const cutHere = '(?=…|\\.\\.\\.|\\s?[[(][Tt]runcated[\\])])';
 /** No letter goes on here, with an accent or not. */
 const nameEnds = '(?![\\w\\u00c0-\\u024f\\u0300-\\u036f\\u1e00-\\u1eff-]|\\.\\w)';
 /** What follows, as far as it goes: `abc` gives the pattern of ``, `a`, `ab` and `abc`. */
 const upTo = (units: readonly string[]) => units.reduceRight((rest, unit) => `(?:${unit}${rest})?`, '');
+/** The same for a name, of which at least one character is there. One with an accent can be cut inside its code: `%E1%BA`, `\\u1e`. */
+const partOf = (names: readonly string[]) => names.flatMap(name => ['/', ...name]).slice(1).reduceRight((rest, unit) => {
+  if (unit === '/') return `(?:${separator}${rest})?`;
+  if (/[\w.-]/.test(unit) || /\p{Surrogate}/u.test(unit)) return `(?:${escaped(unit)}${rest})?`;
+  const codes = [unit.normalize('NFC'), unit.normalize('NFD')].flatMap(form => [...addresses(form), ...escapes(form)]).filter(code => code !== unit);
+  const whole = new Set([unit, unit.normalize('NFC'), unit.normalize('NFD'), ...(unit === ' ' ? ['\\ '] : []), ...codes]);
+  return `(?:(?:${[...whole].map(escaped).join('|')})${rest}|${[...new Set(codes)].map(code => escaped(code[0]) + upTo([...code.slice(1)].map(escaped))).join('|')})?`;
+}, '').slice(0, -1);
 
 /** The disk of a Windows path as its programs write it: `C:`, `\\?\C:`, `/c` of Git Bash, `/mnt/c` of WSL, `/c%3A` of an address. */
 function disk(name: string): string {
@@ -43,20 +51,23 @@ function disk(name: string): string {
 /** Text as an address may write it: with `%20` for a space, in capitals or not. */
 const addresses = (text: string) => [encodeURI(text), encodeURIComponent(text)].flatMap(coded => [coded, coded.replace(/%../g, part => part.toLowerCase())]);
 
+/** Text as JSON of some programs writes it: `\\u1ea7` for a letter with an accent, in capitals or not. */
+const escapes = (text: string) => ['toLowerCase', 'toUpperCase'].map(way => text.replace(/[^\x20-\x7e]/g, unit => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')[way as 'toLowerCase']()}`));
+
 /**
  * A name of a path in the ways programs write it: with its accents in one character or two, as in an address, with `\\ ` for a space as in a
  * shell, and as Windows shortened it, `LINHNG~1`.
  */
 function written(name: string, windows: boolean): string {
   if (/^[\w.-]+$/.test(name) && !(windows && name.length > 8)) return escaped(name);
-  const forms = [name.normalize('NFC'), name.normalize('NFD'), name], ways = new Set(forms.flatMap(form => [form, form.replace(/ /g, '\\ '), ...(/\p{Surrogate}/u.test(form) ? [] : addresses(form))]).map(escaped));
+  const forms = [name.normalize('NFC'), name.normalize('NFD'), name], ways = new Set(forms.flatMap(form => [form, form.replace(/ /g, '\\ '), ...escapes(form), ...(/\p{Surrogate}/u.test(form) ? [] : addresses(form))]).map(escaped));
   if (windows) ways.add(`${escaped(name.replace(/[^\w-]/g, '').slice(0, 6))}~\\d`);
   return `(?:${[...ways].join('|')})`;
 }
 
 /**
  * Replaces each folder in a text, however programs write it, and only as a whole name: `/home/lin` is not in `/home/linh`, and
- * `/data` not in `src/data`. A path that was cut in the middle of a folder, which `…`, `...` or `[Truncated]` says, loses the part that is left. The name that
+ * `/data` not in `src/data`. A path that was cut in the middle of a folder, which `…`, `...` or `[truncated]` says, loses the part that is left. The name that
  * Claude Code gives the folder of a project, `-home-linh-shop`, is one of its names. A folder at the root of the disk, such as `/app` in a
  * container, is hidden only in a path into it: by itself it reads as an address of the app, and it says nothing about the person.
  */
@@ -65,7 +76,6 @@ export function hideFolders(folders: readonly HiddenFolder[], windows = onWindow
   const known = named(folders, windows).map(({ path, as }) => {
     const names = split(path, windows), drive = windows && /^[A-Za-z]:$/.test(names[0]), first = drive ? disk(names[0]) : separator + written(names[0], windows), rest = names.slice(1);
     const whole = [first, ...rest.map(name => written(name, windows))].join(separator);
-    const units = [...(drive ? [] : names[0].slice(1)), ...rest.flatMap(name => ['/', ...name])].map(unit => unit === '/' ? separator : escaped(unit));
     const plain = path.replace(/[\\/]+$/, '').replace(/[^A-Za-z0-9]/g, '-'), coded = escaped(plain);
     // The name of Claude Code, cut: only from its second part on, as `-h` alone can be an option.
     const sure = plain.length - names.slice(1).join('-').length;
@@ -74,7 +84,8 @@ export function hideFolders(folders: readonly HiddenFolder[], windows = onWindow
       as,
       whole: [new RegExp(`${start}${whole}${root ? `(?=${separator}[\\w.])` : nameEnds}`, flags), ...(root ? [] : [new RegExp(`(?<![A-Za-z0-9])${coded}(?![A-Za-z0-9])`, flags)])],
       cut: root ? [] : [
-        new RegExp(`${start}${drive ? first : separator + escaped(names[0][0])}${upTo(units)}${cutHere}`, flags),
+        // Only from its second part on too: `/home/…` says nothing about the person, and can be an address.
+        new RegExp(`${start}${first}${separator}${partOf(rest)}${cutHere}`, flags),
         new RegExp(`(?<![A-Za-z0-9])${escaped(plain.slice(0, sure + 1))}${upTo([...plain.slice(sure + 1)].map(escaped))}${cutHere}`, flags)
       ]
     };
@@ -82,7 +93,7 @@ export function hideFolders(folders: readonly HiddenFolder[], windows = onWindow
   return text => {
     let hidden = text;
     for (const { whole, as } of known) for (const pattern of whole) hidden = hidden.replace(pattern, () => as);
-    if (/…|\.\.\.|\[Truncated\]/.test(hidden)) for (const { cut } of known) for (const pattern of cut) hidden = hidden.replace(pattern, '');
+    if (/…|\.\.\.|[[(][Tt]runcated/.test(hidden)) for (const { cut } of known) for (const pattern of cut) hidden = hidden.replace(pattern, '');
     return hidden;
   };
 }

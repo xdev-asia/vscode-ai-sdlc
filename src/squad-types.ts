@@ -1135,7 +1135,8 @@ export interface SquadObserve {
   /** Sends the picture of this window now and, when the library is shared, syncs it. Throws when not connected. */
   push(): Promise<Record<string, unknown>>;
   /** Syncs skills, Squad memory and shared artifacts with the operations web now. Throws when the library is not shared. */
-  syncLibrary(): Promise<Record<string, unknown>>;
+  /** With `take`, notes of the memory folder that have an earlier text here get the team's. */
+  syncLibrary(take?: boolean): Promise<Record<string, unknown>>;
   /** What the section Team of the Project tab shows of it. */
   line?(): Promise<ObserveLine>;
 }

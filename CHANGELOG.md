@@ -36,10 +36,12 @@
 - **A sync that is under way ends when you disconnect, take the trust back, or stop sharing the library.** It went on to its end and still sent.
 - **Skills and notes that do not fit stay in the skills folder.** A skill beyond the 40 of a project was read as deleted at the next sync, and removed for everyone who uses the folder; a note beyond the 200, and one that the filter of the memory folder refused, was gone from the folder, and notes from the folder pushed out those of the project.
 - **What the team changes while you are asked to push the skills folder is kept.** After **Push**, the list of skills from before the question was written back, and the next library sync sent it to everyone.
-- **Turning on `xdevAi.memory.folder`, or switching to a branch without its files, no longer deletes the team's notes** from the library of the operations web and from every machine. A note is deleted for the team when you delete it in Squad.
+- **Turning on `xdevAi.memory.folder`, switching to a branch without its files, or `git stash` no longer deletes the team's notes or turns them back** in the library of the operations web and on every machine. A note is deleted for the team when you delete it in Squad. An older text that git puts back stays in your branch and is not sent; **Take the Team’s Notes**, offered when you sync by hand, replaces it.
+- **A computer whose state file was lost or damaged takes the library of the team again.** It sent that every skill and note was deleted.
+- **The last skill, note or artifact of a library can be deleted.** It came back with the next sync.
 - **A project whose repository moved to another address no longer loses notes, skills and artifacts** that the library at the new address does not have.
 - **Documents beyond the 100 of a project are named in the summary of a sync.** It said “In step”, and fetched them again each time.
-- **A yes on the web is carried out by the machine that goes on with the project**, also when the token of the first one was withdrawn. A phone is told once of what waits.
+- **A yes on the web is carried out by the machine that goes on with the project**, also when the token of the first one was withdrawn. A phone is told once of what waits, and again when the same step waits anew.
 - **Two people who change the same skill and sync at the same moment keep both texts.** The text that came first was replaced on the site, and was left only among the earlier versions. The site and the machine both need this version.
 - **A second conflict on the same skill is kept as “(sync copy 2)”.** The other text was dropped without a word. A description of a shared artifact that someone clears stays cleared.
 - **Connect can be pressed again while the notice of the last connection is open.**
