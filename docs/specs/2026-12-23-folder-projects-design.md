@@ -1,6 +1,6 @@
 # Every workspace folder is a project (T1): design
 
-Status: draft for the reviewer, second revision. Nothing here is built. T1 of `docs/sdlc-roadmap.md`, approved on 2026-12-09 as "Each folder with a repository connects as its own project, with one consent for the workspace" (`docs/specs/2026-12-09-platform-gaps-design.md`). The reviewer asked for it on 2026-12-23. This revision takes in an independent review of the first draft (`270e34f`).
+Status: approved by the reviewer on 2026-12-23, with the recommended answer to each of the four questions at its end. The plan is settled by Lead with the recommended options, as the reviewer allowed the same day. T1 of `docs/sdlc-roadmap.md`, approved on 2026-12-09 as "Each folder with a repository connects as its own project, with one consent for the workspace" (`docs/specs/2026-12-09-platform-gaps-design.md`). The reviewer asked for it on 2026-12-23. This revision takes in an independent review of the first draft (`270e34f`).
 
 Read from `feat/team-store` at `d2ef812`. A claim about the code cites `file:line`. "Run" was run on 2026-12-23 against `server/store.cjs` or `server/push.cjs` with a temporary folder.
 

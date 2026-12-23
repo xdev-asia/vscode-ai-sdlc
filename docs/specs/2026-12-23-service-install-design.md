@@ -1,6 +1,6 @@
 # Start the daemon with the computer: design
 
-Status: draft for the reviewer, second revision. Nothing here is built. The reviewer asked for it on 2026-12-23 ("làm autostart luôn đi"). It is the first item of phase 4 of `docs/specs/2026-12-12-standalone-web-design.md` (part 3.11, "Start at sign-in"), brought forward, for Linux. This revision takes in an independent review of the first draft (`270e34f`).
+Status: approved by the reviewer on 2026-12-23, with the recommended answer to the open question at its end. The plan is settled by Lead with the recommended options, as the reviewer allowed the same day. The reviewer asked for it on 2026-12-23 ("làm autostart luôn đi"). It is the first item of phase 4 of `docs/specs/2026-12-12-standalone-web-design.md` (part 3.11, "Start at sign-in"), brought forward, for Linux. This revision takes in an independent review of the first draft (`270e34f`).
 
 Read from `feat/team-store` at `d2ef812`. A claim about the code cites `file:line`. "Tried" was run on this computer on 2026-12-23 (systemd 259) with a dummy process, not with the daemon. "Manual" is from the manual pages of that version and was not tried. **[Inference]** marks what was neither.
 
