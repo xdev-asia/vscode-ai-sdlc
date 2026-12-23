@@ -7,6 +7,7 @@ import { DaemonStartFailed, ensureDaemon, findDaemon, provenRequest, readInfo } 
 import { chooseDataFolder, currentEnvironment, defaultPort, standaloneDataFolder, type PathEnvironment } from './paths';
 import { writePrivateFile } from './private-file';
 import { findPtyHost, processAlive, PtyHostClient } from './pty-client';
+import { currentServiceHost, installService, removeService, serviceLine, startService, unitFor, type ServiceHost } from './service';
 import { DaemonSettings, importSettings, terminalPortKey, userSettingsFile } from './settings';
 
 /**
@@ -25,6 +26,10 @@ export interface CliIo {
   /** Starts the daemon process; by default `node dist/daemon/main.js` detached. */
   spawnDaemon?(data: string, port: number | undefined): void;
   timeoutMs?: number;
+  /** How long `start` waits for the daemon it started (default the larger of `timeoutMs` and 10 s). */
+  startWaitMs?: number;
+  /** The computer for `service`; by default this one. */
+  service?: ServiceHost;
 }
 
 export const usage = `Usage: xdev-ai [command] [--data <folder>]
@@ -39,6 +44,10 @@ Commands:
                                      address with the code instead, for a server you reach by ssh
   status                             Show whether the daemon runs, and where, and the ssh command
                                      that reaches it from another computer
+  service install [--port <port>] [--dry-run]
+                                     Have the daemon start with the computer (Linux with systemd);
+                                     with --dry-run only show what would be done
+  service remove                     Take that back; a daemon that runs goes on
   import-settings <file>             Copy the xdevAi.* keys of a VS Code user settings.json into
                                      the daemon's settings; asks y/N for each key that names a
                                      program (*Executable, *Cli) or that MCP, observe, or
@@ -110,7 +119,9 @@ const commandOptions: Record<string, Record<string, boolean>> = {
   stop: { '--data': true, '--terminals': false },
   open: { '--data': true, '--print': false },
   status: { '--data': true },
-  'import-settings': { '--data': true }
+  'import-settings': { '--data': true },
+  'service install': { '--data': true, '--port': true, '--dry-run': false },
+  'service remove': {}
 };
 
 /** The first thing in `args` that `command` does not take (an unknown option, a value missing, a word too many), as a message. */
@@ -186,11 +197,22 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   // `npx @xdev-asia/ai-web` (no command, or only start's options) is `start`: it starts the daemon when none runs and opens the page.
   // Anything else that starts with `-` (a typo, an option of another program) is refused with usage, so it starts nothing.
   const implicit = !argv[0] || argv[0].startsWith('-');
-  const command = implicit ? 'start' : argv[0];
+  // `service` takes its action as a second word.
+  const words = argv[0] === 'service' ? 2 : 1, command = implicit ? 'start' : argv.slice(0, words).join(' ');
   if (!Object.hasOwn(commandOptions, command)) { io.err(`Unknown command ${command}.\n${usage}`); return 2; }
-  const bad = badArgument(command, implicit ? argv : argv.slice(1));
+  const bad = badArgument(command, implicit ? argv : argv.slice(words));
   if (bad) { io.err(`${bad}\n${usage}`); return 2; }
   const environment = io.environment ?? currentEnvironment();
+  const computer = io.service ?? currentServiceHost();
+  if (command === 'service remove') {
+    try {
+      removeService(computer, io.out);
+      return 0;
+    } catch (error) {
+      io.err(`${redact(String((error as Error)?.message ?? error))}\n`);
+      return 1;
+    }
+  }
   const given = option(argv, '--data');
   // Absolute: the daemon and the pty host do not run in this working folder.
   const choice = chooseDataFolder(given === undefined ? undefined : resolve(given), environment);
@@ -230,6 +252,13 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   }
 
   try {
+    if (command === 'service install') {
+      const asked = option(argv, '--port'), found = await findDaemon(data, timeoutMs);
+      const port = asked === undefined ? found?.info.port ?? defaultPort : /^\d+$/.test(asked) ? Number(asked) : 0;
+      if (port < 1 || port > 65_535) { io.err(`${asked} is not a port. The service needs a fixed one, from 1 to 65535.\n`); return 2; }
+      await installService(computer, { data, port, running: found !== undefined, folder: folderOption, dryRun: argv.includes('--dry-run'), confirm: io.confirm, out: io.out });
+      return 0;
+    }
     if (command === 'import-settings') {
       const file = argv[1];
       if (!file || file.startsWith('--')) { io.err(`import-settings needs the VS Code settings.json to copy from.\n${usage}`); return 2; }
@@ -258,6 +287,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         // The daemon removes daemon.json last, after a pty host it was still starting; looked for sooner, that one would run on.
         const deadline = Date.now() + 5_000;
         while (argv.includes('--terminals') && readInfo(data)?.info.pid === found.info.pid && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+        // systemd does nothing for a `start` while the process still ends.
+        if (unitFor(computer, data)) for (const end = Date.now() + 15_000; processAlive(found.info.pid) && Date.now() < end;) await new Promise(resolve => setTimeout(resolve, 50));
         io.out(`Stopped the xDev AI daemon on port ${found.info.port}.\n`);
       }
       if (argv.includes('--terminals')) return await stopPtyHost(data, found?.info.port, io, timeoutMs);
@@ -265,10 +296,11 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     }
     if (command === 'status') {
       const found = await findDaemon(data, timeoutMs);
-      if (!found) { io.out(`The xDev AI daemon is not running. Data folder: ${data}\n`); noteOwnFolder(); return 3; }
+      const service = serviceLine(computer, data, folderOption);
+      if (!found) { io.out(`The xDev AI daemon is not running. Data folder: ${data}\n${service ? `${service}\n` : ''}`); noteOwnFolder(); return 3; }
       const s = found.status;
       io.out(`The xDev AI daemon runs at http://127.0.0.1:${String(s.port)}/ (process ${String(s.pid)}, version ${String(s.version)}, ${String(s.sessions)} session(s)). Data folder: ${data}\n`);
-      for (const line of [...statusLines(s, given === undefined ? undefined : data), ...folderWarning(data)]) io.out(`${line}\n`);
+      for (const line of [...(service ? [service] : []), ...statusLines(s, given === undefined ? undefined : data), ...folderWarning(data)]) io.out(`${line}\n`);
       return 0;
     }
     if (command === 'open') {
@@ -278,12 +310,19 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       return 0;
     }
     // start
-    const portOption = option(argv, '--port');
+    const portOption = option(argv, '--port'), unit = unitFor(computer, data);
+    /** With the service installed the daemon is systemd's, wherever this command runs: one started in a terminal of code-server would end with code-server. */
+    const throughService = () => {
+      if (portOption !== undefined && Number(portOption) !== unit!.port) {
+        throw new Error(`The xDev AI service uses port ${unit!.port}. To change it: xdev-ai service install --port ${portOption}${folderOption}`);
+      }
+      startService(computer, unit!, folderOption);
+    };
     let ensured: Awaited<ReturnType<typeof ensureDaemon>>;
     try {
       ensured = await ensureDaemon({
-        data, port: portOption === undefined ? undefined : Number(portOption), timeoutMs,
-        spawnDaemon: io.spawnDaemon ?? spawnDaemon,
+        data, port: portOption === undefined ? undefined : Number(portOption), timeoutMs, startWaitMs: io.startWaitMs,
+        spawnDaemon: unit ? throughService : io.spawnDaemon ?? spawnDaemon,
       });
     } catch (error) {
       if (error instanceof DaemonStartFailed) { io.err(`${error.message}\n`); return 1; }

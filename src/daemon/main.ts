@@ -5,7 +5,7 @@ import { DaemonAccounts } from './accounts';
 import { loadOrCreateKey, redact, Sessions, sessionsFile } from './auth';
 import { logCrashes } from './crash-log';
 import { createDaemonServer, type DaemonServer } from './http';
-import { daemonFile, defaultPort, lockFile, makeDataFolder, type DaemonInfo } from './paths';
+import { bootFile, daemonFile, defaultPort, lockFile, makeDataFolder, type DaemonInfo } from './paths';
 import { ProjectCores } from './project-core';
 import { DaemonProjects } from './projects';
 import { FileSecrets } from './secrets';
@@ -60,21 +60,55 @@ function alive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
 }
 
-/** Takes the data folder's lock, or throws when a live daemon holds it. */
+/** A live daemon holds the lock of the data folder. Its process ends with `alreadyRunsCode`, after which systemd does not start it again. */
+export class DaemonRuns extends Error {}
+export const alreadyRunsCode = 4;
+
+/** The id Linux gives each start of the computer; undefined elsewhere. */
+function bootId(): string | undefined {
+  try {
+    return readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether a lock is from before the computer started, as after a power cut: its number can belong to any program now. The id is in a file of its own,
+ * because an older version reads the whole lock as a number. Not by the time of the file: a clock that is set after the start would make a new lock look old.
+ */
+function fromEarlierBoot(data: string, holder: number): boolean {
+  const now = bootId();
+  if (!now) return false;
+  try {
+    const kept = JSON.parse(readFileSync(join(data, bootFile), 'utf8')) as { pid?: unknown; boot?: unknown } | null;
+    return kept?.pid === holder && typeof kept.boot === 'string' && kept.boot !== now;
+  } catch {
+    return false;
+  }
+}
+
+/** Takes the data folder's lock, or throws `DaemonRuns` when a live daemon holds it. */
 function lock(data: string): void {
-  const path = join(data, lockFile);
+  const path = join(data, lockFile), boot = bootId();
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       writeFileSync(path, String(process.pid), { flag: 'wx' });
+      if (boot) writeFileSync(join(data, bootFile), JSON.stringify({ pid: process.pid, boot }));
       return;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       const holder = Number(readFileSync(path, 'utf8').trim());
-      if (holder && holder !== process.pid && alive(holder)) throw new Error(`An xDev AI daemon already runs for ${data} (process ${holder}).`);
+      if (holder && holder !== process.pid && alive(holder) && !fromEarlierBoot(data, holder)) throw new DaemonRuns(`An xDev AI daemon already runs for ${data} (process ${holder}).`);
       rmSync(path, { force: true });
     }
   }
   throw new Error(`Could not take the lock ${path}.`);
+}
+
+function unlock(data: string): void {
+  rmSync(join(data, bootFile), { force: true });
+  rmSync(join(data, lockFile), { force: true });
 }
 
 export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon> {
@@ -102,7 +136,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       await server!.close();
       const info = join(data, daemonFile);
       try { if (existsSync(info) && JSON.parse(readFileSync(info, 'utf8')).pid === process.pid) rmSync(info, { force: true }); } catch { /* left for the next start */ }
-      rmSync(join(data, lockFile), { force: true });
+      unlock(data);
       log('daemon: stopped');
       finish();
     })());
@@ -146,7 +180,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     await cores?.dispose().catch(() => undefined);
     await terminals?.dispose().catch(() => undefined);
     await server?.close().catch(() => undefined);
-    rmSync(join(data, lockFile), { force: true });
+    unlock(data);
     throw error;
   }
 }
@@ -171,8 +205,9 @@ async function main(argv: string[]): Promise<void> {
 }
 
 if (require.main === module) {
-  main(process.argv.slice(2)).catch(error => {
+  // It ends at once when it has stopped: `xdev-ai stop` waits for that where systemd starts it.
+  main(process.argv.slice(2)).then(() => process.exit(0), error => {
     process.stderr.write(`${redact(String(error?.message ?? error))}\n`);
-    process.exit(1);
+    process.exit(error instanceof DaemonRuns ? alreadyRunsCode : 1);
   });
 }
