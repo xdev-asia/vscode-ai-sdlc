@@ -29,7 +29,7 @@ const PUSH_HOSTS = ['fcm.googleapis.com', 'push.services.mozilla.com', 'push.app
 const defaultSubject = 'https://github.com/xdev-asia/vscode-ai-sdlc';
 const limits = {
   subscriptions: 10, endpoint: 1000, keepMs: 7 * 86_400_000, everyMs: 30_000, pending: 5, waitMs: 10_000,
-  events: 20_000, title: 120, project: 80, ttl: 3600, jwtMs: 12 * 3_600_000
+  events: 20_000, last: 10_000, title: 120, project: 80, ttl: 3600, jwtMs: 12 * 3_600_000
 };
 
 /** The subject of the VAPID key: a mailto: or an https address. Throws for anything else. */
@@ -114,7 +114,7 @@ class Push {
     this.keyFile = join(dir, 'vapid.json');
     /** Events, oldest first; `to` names who is told, `got` those whose phone was given it. */
     this.events = [];
-    /** What waited in the last picture of each machine for each project, by `${machine}/${project}`. */
+    /** What waited in the last picture of each window for each project, by `src:${owner}/${source}/${project}`, or `${machine}/${project}` for an older xDev AI. */
     this.last = new Map();
     this.pushed = new Map();
     this.later = new Map();
@@ -185,8 +185,13 @@ class Push {
    * computer take turns, so what one of them told of is not told again by the one that goes on. Returns the events made.
    */
   picture({ machine, others = [], w, p, m, project, payload, actors = new Set() }, audience) {
-    const key = `${machine}/${p}`, items = waiting(payload), before = this.last.get(key);
+    const older = `${machine}/${p}`, key = payload.source ? `src:${m}/${payload.source}/${p}` : older, items = waiting(payload);
+    // The first picture with a source goes on from what its machine sent before.
+    const from = this.last.has(key) ? key : older, before = this.last.get(from);
+    this.last.delete(from);
     this.last.set(key, [...items.keys()]);
+    // The ones that sent last are kept: a workspace that is gone never says so.
+    while (this.last.size > limits.last) this.last.delete(this.last.keys().next().value);
     const known = new Set(before), here = new Set([...payload.runs.map(run => run.id), payload.workflow?.id]);
     for (const other of others) {
       const told = this.last.get(`${other}/${p}`);

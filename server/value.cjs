@@ -82,7 +82,7 @@ function figures(group, workflow) {
     costUsd: round(runs.reduce((sum, run) => sum + Math.max(run.runCost ?? 0, run.steps.reduce((all, step) => all + step.cost, 0)), 0), 4),
     costMissing: steps.some(step => step.tokens > 0 && !(step.cost > 0)),
     tries: steps.reduce((sum, step) => sum + step.tries, 0), steps: steps.filter(step => step.tries || step.cost || step.tokens || step.ms).length,
-    check, ...(actions.length ? { actions } : {}), counted: reason === null, reason
+    check, ...(actions.length ? { actions } : {}), counted: reason === null, reason, ...(runs.some(run => run.spans) ? { spans: true } : {})
   };
 }
 
@@ -95,6 +95,8 @@ function saved(row, project, baseline) {
   if (project === 'all') return none('allProjects');
   if (!baseline) return none('noBaseline');
   if (!row.counted) return none(row.reason);
+  // The baseline is for a whole change, and this project has a part of one: each part would save all of it.
+  if (row.spans) return none('spans');
   const hours = baseline.hours - row.waitMs / hourMs;
   return {
     fasterHours: baseline.leadHours ? round(baseline.leadHours - row.leadMs / hourMs, 4) : null,
@@ -134,7 +136,7 @@ function valueRows(runs, workflows, baselines, filter, now) {
   }
   rows.sort((a, b) => Date.parse(b.requestedAt) - Date.parse(a.requestedAt) || a.key.localeCompare(b.key));
   const counted = rows.filter(row => row.counted), sum = (list, pick) => list.reduce((total, row) => total + pick(row), 0);
-  const priced = project !== 'all' && Boolean(baseline), money = counted.filter(row => row.savedMoney !== null);
+  const priced = project !== 'all' && Boolean(baseline), whole = counted.filter(row => !row.spans), money = whole.filter(row => row.savedMoney !== null);
   const lead = median(counted.map(row => row.leadMs));
   return {
     days, project, member, baseline, rows,
@@ -143,10 +145,11 @@ function valueRows(runs, workflows, baselines, filter, now) {
       changes: rows.length, counted: counted.length, overridden: rows.filter(row => row.reason === 'overridden').length,
       leadMedianMs: lead === null ? null : Math.round(lead), waitMs: counted.length ? sum(counted, row => row.waitMs) : null,
       costUsd: round(sum(counted, row => row.costUsd), 4), costAllUsd: round(sum(rows, row => row.costUsd), 4),
-      fasterMedianHours: priced ? round(median(counted.filter(row => row.fasterHours !== null).map(row => row.fasterHours)), 4) : null,
-      savedHours: priced ? round(sum(counted, row => row.savedHours), 4) : null,
+      fasterMedianHours: priced ? round(median(whole.filter(row => row.fasterHours !== null).map(row => row.fasterHours)), 4) : null,
+      savedHours: priced ? round(sum(whole, row => row.savedHours), 4) : null,
       savedMoney: priced ? round(sum(money, row => row.savedMoney), 2) : null,
-      moneyLeftOut: priced ? counted.length - money.length : 0
+      moneyLeftOut: priced ? whole.length - money.length : 0,
+      spans: priced ? counted.length - whole.length : 0
     }
   };
 }
@@ -165,7 +168,7 @@ function valueCsv(rows, baseline) {
   const lines = rows.map(row => [
     text(row.project), text(row.member), row.kind, text(row.id), text(row.title), row.requestedAt, row.deliveredAt ?? '',
     minutes(row.leadMs), minutes(row.workerMs), minutes(row.waitMs), number(row.costUsd), number(row.tries), number(row.steps), row.check,
-    row.counted ? 'yes' : 'no', row.reason ?? '',
+    row.counted ? 'yes' : 'no', row.reason ?? (row.spans ? 'spans' : ''),
     number(baseline?.leadHours), number(row.fasterHours), number(baseline?.hours), number(baseline?.rate), baseline?.currency ?? '', number(baseline?.usdRate),
     number(row.savedHours), number(row.savedMoney)
   ].join(','));
