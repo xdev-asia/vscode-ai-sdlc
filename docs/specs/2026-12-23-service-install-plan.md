@@ -24,3 +24,10 @@ Source of truth: `docs/specs/2026-12-23-service-install-design.md` (**the spec**
 | 5 | `start` when the program of the unit is gone | Refused with the command that installs again | To wait 10 seconds for a daemon that cannot come |
 | 6 | `stop` | Waits for the end of the process only when the unit is for this data folder. The daemon also ends its process itself once it has stopped | To wait always: without the unit nothing depends on it |
 | 7 | An unfinished `daemon.boot` | Counts as absent, so the lock counts as today | To take the lock: two daemons are worse than one that asks to be started |
+| 8 | `remove` while the daemon runs | The unit is copied to the folder of units that ends with the computer (`$XDG_RUNTIME_DIR/systemd/user`). Without a file, systemd forgets `KillMode=process`, and the next stop or crash would end every terminal (run) | To delete the file only. Check 10 therefore holds once that daemon has stopped and the computer started again |
+| 9 | `install` for another data folder while the service runs a daemon | Refused, with the command that stops that one: systemd does not start a unit that runs | To write the unit and start nothing |
+| 10 | `install` that started the daemon | Waits until it answers, says its port, and ends with 1 when none does | To say that it works because systemd took the unit |
+| 11 | `stop` when no daemon answers | Also stops the unit for this data folder: systemd starts a crashed daemon again after five seconds | To say only that none runs |
+| 12 | `remove` while the person's service manager does not run | The file and its link are taken away without it | To refuse |
+
+The independent review of 2026-12-23 found eleven faults; choices 8 to 12 come from it. Each has a test whose name starts with "review". 8 and 11 were also run with the real systemd, with a unit of another name and a throwaway data folder.

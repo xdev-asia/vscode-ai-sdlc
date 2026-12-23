@@ -153,7 +153,7 @@ computer keeps people from running services while they are signed out; the comma
 - The daemon then runs while you are signed out, with the sign-ins and tokens in its data folder.
 - \`xdev-ai stop\` still stops it, until \`xdev-ai start\` or the next restart. \`xdev-ai status\` says whether it starts with the computer.
 - It keeps the \`PATH\` and the proxy settings of the shell you installed it from. Run the command again after you change them, after an update of Node.js by a version
-  manager, or to change the port. It does not have your SSH agent: a push with a key that needs the agent can fail.
+  manager, or to change the port; it counts after \`xdev-ai stop\` and \`xdev-ai start\`, and the terminals keep running. It does not have your SSH agent: a push with a key that needs the agent can fail.
 
 Terminals run on when you close the browser or the tunnel. Several people on one server each use their own user, with their own \`--port\` and
 \`xdevAi.web.terminalPort\`.
