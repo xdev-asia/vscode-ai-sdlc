@@ -248,3 +248,31 @@ test('the knowledge repository is chosen and updated from the page, and a refuse
   user.say('updateKnowledge');
   await until(() => user.notices(/local changes/).find(({ payload }) => payload.level === 'error'), 'the refusal', 20_000);
 });
+
+test('check 12: the folders of a .code-workspace project are chosen on the page, each is a project on the site, and Folders… changes it', { timeout: 60_000 }, async t => {
+  const site = await web(t);
+  const { folder, page, daemon, api } = await open(t);
+  const root = join(folder('api'), '..');
+  for (const name of ['api', 'web', 'infra']) {
+    folder(name);
+    execFileSync('git', ['init', '-q'], { cwd: join(root, name) });
+    execFileSync('git', ['remote', 'add', 'origin', `https://git.example.com/shop/${name}.git`], { cwd: join(root, name) });
+  }
+  const path = join(root, 'shop.code-workspace');
+  writeFileSync(path, JSON.stringify({ folders: ['api', 'web', 'infra'].map(name => ({ path: name })) }));
+  await api('/api/projects/add', { path });
+  await api('/api/projects/trust', { path, trusted: true, folders: ['api', 'web', 'infra'].map(name => join(root, name)) });
+  const user = await person(page, path), give = connecting(site, { share: [] });
+  const pick = names => question => question.kind === 'pickMany' && /Which other folders/.test(question.payload.title) ? labels(question.payload).flatMap((label, at) => names.includes(label) ? [at] : []) : give(question);
+  user.say('connectWeb');
+  await user.answers(pick(['web']), () => user.notices(/^This project is now sent to/)[0] ?? failed(user), 'the end of connecting');
+  assert.match(user.asked.at(-1).payload.detail, /each as its own project: api, web\..*Not sent: infra\./s);
+  assert.deepEqual((await site.projects()).sort(), ['api', 'web']);
+  await until(() => user.team().observe.folders && /: api, web\. Not sent: infra\.$/.test(user.team().observe.text), 'the line of the tab');
+
+  user.say('foldersWeb');
+  await user.answers(pick(['web', 'infra']), () => user.notices(/^api, web and infra are sent to/)[0] ?? failed(user), 'the end of choosing');
+  assert.deepEqual((await site.projects()).sort(), ['api', 'infra', 'web']);
+  const { controller } = await daemon.cores.open(path), status = await controller.teamChat.observe.status();
+  assert.deepEqual([status.project.name, status.projects.map(item => item.name)], ['api', ['api', 'web', 'infra']]);
+});

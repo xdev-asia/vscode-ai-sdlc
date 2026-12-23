@@ -12,6 +12,7 @@
 - **The operations web keeps the earlier versions of skills, notes and artifacts**: the newest 20 of each, and 90 days for a deleted one. **Bản cũ** in **Thư viện** shows them; an Admin or a Lead removes them with **Xoá các bản cũ**, for a secret that was saved by mistake, and **Truy cập** says who did.
 - **Backup and restore of the operations web**: `node server/ops-server.cjs backup <file> --data <folder>` makes one file while the server runs, and `restore` puts it into an empty data folder after checking all of it. The machines see that the site was restored and fill it again, without deleting anything.
 - **The standalone daemon can start with the computer (Linux with systemd).** `xdev-ai service install` sets it up for your user, also for the time when nobody is signed in, and `xdev-ai service remove` takes it back. After a crash it starts again and the terminals stay; a restart of the computer ends them and the working steps. With it, `xdev-ai start` no longer ties the daemon to the terminal it was typed in, such as one of code-server.
+- **Every folder of a workspace is its own project on the operations web.** Connect asks which folders to send, and **Folders…** in the section **Team** changes it. A run goes to the project of the folder it works in; a folder that is not picked, or is added later, is not sent. A workspace that is connected already goes on as it was until you choose. Update the server and the machines.
 - **[docs/operations-web-fields.md](docs/operations-web-fields.md) lists every field that is sent to the operations web.** A test compares it with what is sent.
 - **Auto approve (off by default).** With `xdevAi.squad.autoApprove`, work goes from the first draft to a waiting Release draft without a question, as long as every AI review and every check passes. Merge, push, deploy, Release and every deletion still ask. Turn it on with **xDev AI: Turn Auto Approve On or Off** or on the Workflow tab. A project or an MCP client cannot turn it on.
 - **The Project tab of the Squad view lists the project's own check, worktree set-up and service commands**, with whether you agreed to them on this computer, and has the buttons to review them and to withdraw the agreement. In the standalone daemon and the desktop app this is also how they come to run; an agreement given in VS Code does not count there.
@@ -32,6 +33,8 @@
 
 ### Fixed
 
+- **Two windows of one computer with the same repository no longer take each other's runs for removed** on the operations web, nor each other's approvals.
+- **A change with runs in two projects does not save its baseline twice** on the page **Giá trị**: it shows its time and cost in each, and no saving.
 - **A teammate's change to a note or an artifact is no longer lost when it arrives while your machine syncs**, nor when your memory folder's filter refuses it. The next sync wrote the old text over it. One that a teammate deletes at that moment stays deleted, and does not come back from your machine.
 - **Only what was done in the connected project is sent from the audit log.** VS Code sent the log of the whole computer, so a failed action of another project could show on the site.
 - **A sync that is under way ends when you disconnect, take the trust back, or stop sharing the library.** It went on to its end and still sent.

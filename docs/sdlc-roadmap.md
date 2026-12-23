@@ -47,7 +47,7 @@ Done on 2026-12-09, outside the roadmap: several folders in one workspace, and c
 
 Each machine holds the working copy; the operations server (`server/`) keeps the team in step.
 
-- T1: every workspace folder is a project on the server. Spec: `docs/specs/2026-12-23-folder-projects-design.md`.
+- T1: every workspace folder is a project on the server. Spec: `docs/specs/2026-12-23-folder-projects-design.md`, approved 2026-12-23; plan: `docs/specs/2026-12-23-folder-projects-plan.md`.
 - T2: earlier versions of notes and artifacts are kept; a change on both sides is kept as a copy.
 - T3: team settings and policies set on the server and received by every machine, which may tighten and not loosen them.
 - T4: specs and the roadmap shown on the site, read from the repository.
