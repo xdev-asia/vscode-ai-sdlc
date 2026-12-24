@@ -71,10 +71,14 @@ function checksWait(chat: SquadChat, workflow: Workflow): string | undefined {
   }
 }
 
-/** Why the setting is not the yes to the draft that waits, and a person is asked; undefined when it is. */
-export function whyPerson(chat: SquadChat, workflow: Workflow): string | undefined {
+/** The first stage says what is built. In product owner mode (xdevAi.squad.autoApprove `afterRequirements`) a person settles it. */
+export const ownerSettles = (chat: SquadChat, workflow: Workflow, owner = chat.options().requirementsWait): boolean => owner === true && !workflow.approved.length;
+
+/** Why the setting is not the yes to the draft that waits, and a person is asked; undefined when it is. `owner`: product owner mode is on. */
+export function whyPerson(chat: SquadChat, workflow: Workflow, owner = chat.options().requirementsWait): string | undefined {
   const stage = workflowStage(workflow);
   if (stage && isRelease(stage)) return 'A person approves the Release stage.';
+  if (ownerSettles(chat, workflow, owner)) return `${workflow.doubt ? `${workflow.doubt} ` : ''}You approve the requirements.`;
   return workflow.doubt ?? (stage?.kind === 'verify' && passed(workflow) ? checksWait(chat, workflow) : undefined);
 }
 
@@ -169,6 +173,11 @@ async function approveReady(chat: SquadChat, id: string, step: number, goes: Goe
   if (!goes() || !of(chat).drafts.has(keyOf(id, step)) || !workflow?.draft || !stage || workflow.id !== id || workflow.approved.length !== step || isRelease(stage)) return false;
   if (stage.kind === 'verify' && !passed(workflow)) return false;
   const why = whyPerson(chat, workflow);
+  // In product owner mode this is where the person comes in, and no pause.
+  if (why && ownerSettles(chat, workflow) && !workflow.doubt) {
+    await chat.write(state => { state.entries.push({ author: 'Squad', text: 'The requirements are ready. Read them in Workflow, answer the questions, and approve them to start the work.' }); });
+    return false;
+  }
   if (why) {
     await pause(chat, new Error(why));
     return false;

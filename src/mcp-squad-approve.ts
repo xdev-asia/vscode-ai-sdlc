@@ -85,8 +85,8 @@ export function squadApproveAllTools(ctx: SquadContext): McpTool[] {
         ...(caller?.review === true ? {} : {
           confirm: items => {
             // xdevAi.squad.autoApprove is the yes, except for a merge and a stage that needs a person. No person is named then.
-            const { autoApprove, workflow } = squad.snapshot();
-            if (autoApprove && !items.some(item => item.kind === 'merge' || (item.kind === 'stage' && workflow && whyPerson(squad, workflow)))) {
+            const { autoApprove, requirementsWait = false, workflow } = squad.snapshot();
+            if (autoApprove && !items.some(item => item.kind === 'merge' || (item.kind === 'stage' && workflow && whyPerson(squad, workflow, requirementsWait)))) {
               origin.auto = true;
               return Promise.resolve(true);
             }

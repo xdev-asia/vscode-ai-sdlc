@@ -35,7 +35,7 @@ export function workflowTools(ctx: McpContext): McpTool[] {
         await squad.memory.reload();
         return squad.stageRequest(workflowId as string, step as number);
       }),
-    workflowTool('workflow_submit_draft', 'Save a stage draft to the xDev Workflow panel for review. This does not advance the workflow, unless the user turned auto approve on (xdevAi.squad.autoApprove): then a draft that is not Release is approved, and you write the next one.', false, {
+    workflowTool('workflow_submit_draft', 'Save a stage draft to the xDev Workflow panel for review. This does not advance the workflow, unless the user turned auto approve on (xdevAi.squad.autoApprove): then a draft that is not Release is approved, and you write the next one. In product owner mode the user approves Requirements too: ask for it with xdev_workflow_request_approval.', false, {
       ...stageArgs, draft: { type: 'string', maxLength: workflowOutputLimit }
     }, async ({ workflowId, step, draft }) => {
       await squad.submitStageDraft(workflowId as string, step as number, draft as string);
@@ -91,9 +91,9 @@ export function workflowTools(ctx: McpContext): McpTool[] {
       const file = squad.evidenceFile();
       return { format: format ?? 'markdown', evidence: format === 'json' ? file.json : file.markdown, sha256: file.sha256 };
     }, []),
-    workflowTool('workflow_request_approval', 'Ask a human to approve the saved draft in VS Code. Call only when expressly requested by the user. If declined or cancelled, do not retry. With auto approve on (xdevAi.squad.autoApprove) nobody is asked, except for Release, and the answer has automatic true.', false,
+    workflowTool('workflow_request_approval', 'Ask a human to approve the saved draft in VS Code. Call only when expressly requested by the user. If declined or cancelled, do not retry. With auto approve on (xdevAi.squad.autoApprove) nobody is asked, except for Release and, in product owner mode, for Requirements, and the answer has automatic true.', false,
       stageArgs, async ({ workflowId, step }, signal) => {
-        const { workflow, busy } = squad.snapshot();
+        const { workflow, busy, autoApprove, requirementsWait = false } = squad.snapshot();
         const stage = workflowStage(workflow);
         const draft = workflow?.draft;
         if (!workflow || !stage || workflow.id !== workflowId || workflow.approved.length !== step || !draft) {
@@ -101,7 +101,7 @@ export function workflowTools(ctx: McpContext): McpTool[] {
         }
         if (busy || waitingForApproval) throw new Error('An xDev operation is already in progress.');
         // With xdevAi.squad.autoApprove the setting is the yes, unless something needs a person.
-        if (squad.snapshot().autoApprove && !whyPerson(squad, workflow)) {
+        if (autoApprove && !whyPerson(squad, workflow, requirementsWait)) {
           squad.customizations.requireTool('xdev_sdlc');
           await squad.approveStage(workflowId as string, step as number, draft, { draft, signal }, { from: 'mcp', auto: true });
           return { approved: true, automatic: true, ...status() };
