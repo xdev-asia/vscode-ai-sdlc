@@ -5,8 +5,9 @@
  * checked and cut to a size before it is kept. One JSON file holds the records; documents are files beside it.
  */
 const { createHash } = require('node:crypto');
-const { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } = require('node:fs');
+const { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } = require('node:fs');
 const { join } = require('node:path');
+const { moveFile, replaceFile } = require('./files.cjs');
 
 const ROLES = ['Implement', 'Review', 'Tests'];
 const RUN_STATUS = ['active', 'done', 'stopped'];
@@ -356,8 +357,7 @@ class Store {
       daily: [...this.daily.values()].map(row => ({ ...row, groups: [...row.groups], acct: [...row.acct] })), audit: this.audit,
       offers: [...this.offers.values()], decisions: this.decisions
     });
-    writeFileSync(`${this.file}.tmp`, data, { mode: 0o600 });
-    renameSync(`${this.file}.tmp`, this.file);
+    replaceFile(this.file, data);
   }
 
   day(day, p, m) {
@@ -406,9 +406,7 @@ class Store {
     lines.push(...added);
     if (lines.length > limits.logFile) {
       lines.splice(0, lines.length - limits.logFile / 2);
-      // Beside it first: a crash, or a backup that reads meanwhile, finds the lines of before or these.
-      writeFileSync(`${file}.tmp`, `${lines.map(item => JSON.stringify(item)).join('\n')}\n`, { mode: 0o600 });
-      renameSync(`${file}.tmp`, file);
+      replaceFile(file, `${lines.map(item => JSON.stringify(item)).join('\n')}\n`);
     } else appendFileSync(file, `${added.map(item => JSON.stringify(item)).join('\n')}\n`, { mode: 0o600 });
     return fresh.length;
   }
@@ -506,10 +504,7 @@ class Store {
       const hash = createHash('sha256').update(document.text).digest('hex').slice(0, 16), known = workflow.docs.find(item => item.name === document.name);
       if (known?.hash === hash) continue;
       const file = this.documentFile(key, document.name);
-      mkdirSync(join(file, '..'), { recursive: true, mode: 0o700 });
-      // Beside it and renamed: a crash, or a backup that reads meanwhile, never finds half a document.
-      writeFileSync(`${file}.tmp`, document.text, { mode: 0o600 });
-      renameSync(`${file}.tmp`, file);
+      replaceFile(file, document.text);
       const entry = { name: document.name, size: Buffer.byteLength(document.text), time: now, hash };
       workflow.docs = [...workflow.docs.filter(item => item.name !== document.name), entry];
       documents++;
@@ -544,7 +539,7 @@ class Store {
       if (!run) continue;
       this.runs.delete(from);
       this.tails.delete(from);
-      if (existsSync(this.logFile(from))) renameSync(this.logFile(from), this.logFile(key));
+      if (existsSync(this.logFile(from))) moveFile(this.logFile(from), this.logFile(key));
       return run;
     }
     return undefined;

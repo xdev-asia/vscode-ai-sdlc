@@ -8,11 +8,12 @@
  * The file is a gzipped tar that any tar program lists. Its last entry, backup.json, names each file with its SHA-256.
  */
 const { createHash, randomBytes } = require('node:crypto');
-const { createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } = require('node:fs');
+const { createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { dirname, join, resolve } = require('node:path');
 const { once } = require('node:events');
 const { pipeline } = require('node:stream/promises');
 const { createGunzip, createGzip } = require('node:zlib');
+const { moveFile } = require('./files.cjs');
 const { artifactHash } = require('./library.cjs');
 
 /** The records, the one that says who may sign in last: a restore that stops halfway leaves a server that nobody can use. */
@@ -161,7 +162,7 @@ async function createBackup(dataDir, file) {
     gzip.end(Buffer.alloc(2 * block));
     await written;
     if (existsSync(file)) throw new Error(`${file} exists. A backup never writes over a file.`);
-    renameSync(draft, file);
+    moveFile(draft, file);
     return { files: contents.length, bytes: contents.reduce((sum, item) => sum + item.size, 0), warnings };
   } catch (error) {
     gzip.destroy();
@@ -262,7 +263,7 @@ async function restoreBackup(file, dataDir) {
       if (!existsSync(join(draft, name))) continue;
       // An empty folder that the server made at a start.
       if (folders.includes(name)) rmSync(join(dataDir, name), { recursive: true, force: true });
-      renameSync(join(draft, name), join(dataDir, name));
+      moveFile(join(draft, name), join(dataDir, name));
       moved.push(name);
     }
     rmSync(draft, { recursive: true, force: true });

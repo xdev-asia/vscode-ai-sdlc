@@ -14,10 +14,11 @@
  *   node server/ops-server.cjs restore <file> [--data ops-data]
  */
 const { createHash, randomBytes, scrypt, timingSafeEqual } = require('node:crypto');
-const { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } = require('node:fs');
+const { existsSync, mkdirSync, readFileSync } = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
 const { join, resolve } = require('node:path');
+const { replaceFile } = require('./files.cjs');
 const { createBackup, restoreBackup } = require('./backup.cjs');
 const { Library } = require('./library.cjs');
 const { PayloadError, Store, readPayload } = require('./store.cjs');
@@ -278,8 +279,7 @@ function createOps({
   const ownerNames = () => [...users.values()].filter(user => user.owner && !user.disabled).map(user => user.username);
 
   function saveUsers() {
-    writeFileSync(`${usersFile}.tmp`, JSON.stringify({ users: [...users.values()], machines: [...machines.values()], workspaces: [...spaces.values()], locks, retired: [...retired] }, null, 1), { mode: 0o600 });
-    renameSync(`${usersFile}.tmp`, usersFile);
+    replaceFile(usersFile, JSON.stringify({ users: [...users.values()], machines: [...machines.values()], workspaces: [...spaces.values()], locks, retired: [...retired] }, null, 1));
   }
   /** The user names the stored data holds, and the owners of machines: a new account is never given one of them by accident. */
   function storedNames() {

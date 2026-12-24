@@ -57,6 +57,7 @@
 - **The standalone daemon starts again after a power cut.** The lock that was left could name a program that runs now, and the daemon said that it already runs.
 - **A relative `--data` of the standalone daemon works for the terminals too.** They did not start, because the terminal host looked for that folder in the home folder.
 - **`xdev-ai stop --terminals` ends the terminal host also right after a start, or while another `stop` is under way.** It could fail, or find nothing, and leave that program running.
+- **On Windows the operations web tries again when another program reads a file that it replaces**, such as a backup or a virus scanner. A machine that sent something at that moment was told “Server error.”
 
 ## 0.44.0 - 2026-12-16
 
