@@ -13,6 +13,7 @@ const { until } = require('./daemon-page.cjs');
 const { openFlow } = require('./daemon-flow.cjs');
 const { createObserve } = require('../dist/observe-link.js');
 const { workspaceKey } = require('../dist/squad-state.js');
+const { pathKey } = require('../dist/squad-worktree.js');
 const { noteHash } = require('../dist/observe-library.js');
 const { skillHash } = require('../dist/skill-sync.js');
 const { ApproveSnapshots, offerSourceOf } = require('../dist/squad-approve-all.js');
@@ -95,9 +96,9 @@ function fullProject(t, site) {
   const root = mkdtempSync(join(tmpdir(), 'xdev-fields-'));
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   const folder = join(root, 'shop');
-  mkdirSync(folder);
+  mkdirSync(join(folder, 'api'), { recursive: true }); // where the task of the plan works
   // The folders were chosen: one more is not sent, and one task of the plan works there. Another one was chosen in the other host of the computer.
-  const infra = join(root, 'infra'), web = join(root, 'web'), record = { source: '5'.repeat(16), folders: [{ path: folder, name: 'shop', project: { id: 'c'.repeat(16), name: 'shop' }, sent: true, since: 0 }, { path: infra, name: 'infra', project: { id: 'd'.repeat(16), name: 'infra' }, sent: false }, { path: web, name: 'web', project: { id: 'e'.repeat(16), name: 'web' }, sent: true, since: 0 }] };
+  const infra = join(root, 'infra'), web = join(root, 'web'), record = { source: '5'.repeat(16), folders: [{ path: pathKey(folder), name: 'shop', project: { id: 'c'.repeat(16), name: 'shop' }, sent: true, since: 0 }, { path: pathKey(infra), name: 'infra', project: { id: 'd'.repeat(16), name: 'infra' }, sent: false }, { path: pathKey(web), name: 'web', project: { id: 'e'.repeat(16), name: 'web' }, sent: true, since: 0 }] };
   mkdirSync(join(root, 'data', 'squad-state'), { recursive: true });
   writeFileSync(join(root, 'data', 'squad-state', `${workspaceKey(`file://${folder}`)}.folders.json`), JSON.stringify({ [`xdevAi.observe.folders ${site.base}`]: record }));
   const consent = { base: site.base, activity: true, documents: true, library: true, approvals: true, approvalKinds: ['plan', 'step', 'stage', 'merge', 'push', 'deploy'], folders: [] };
