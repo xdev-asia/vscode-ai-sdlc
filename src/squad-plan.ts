@@ -17,7 +17,7 @@ import { workflowStage } from './workflow';
 import { noRoomText } from './command-agreement';
 import type { SquadChat } from './squad-chat';
 import {
-  addGate, approvers, chatPromptLimit, claudeAgent, claudeAlias, disposableRun, inVsCode, keptRuns, responseLimit, runLimit, runName, runTitle, shorten, usableAccounts, venvNotes, workerCli,
+  addGate, approvers, chatPromptLimit, claudeAgent, claudeAlias, disposableRun, inVsCode, keptRuns, responseLimit, runLimit, runName, runTitle, setRuns, shorten, usableAccounts, venvNotes, workerCli,
   workerRoles, type ActiveRun, type Agent, type GateOrigin, type Job, type LeadSession, type Plan, type RunRecord, type RunTree, type SquadOptions, type StartedRun,
   type AgentKind, type Thread, type WorkerRole
 } from './squad-types';
@@ -521,7 +521,7 @@ export async function approve(chat: SquadChat, id: unknown, signal?: AbortSignal
     const specs = await shareSpecs(chat, plan.id, jobs, records, repo => chat.host!.repositoryPath ? chat.host!.repositoryPath(repo) : repo !== '.' ? join(folder!, repo) : folder);
     if (specs.length) for (const record of records) Object.assign(record, { planId: plan.id, specs });
     await chat.write(state => {
-      state.runs = keptRuns([...records, ...(state.runs ?? [])]);
+      setRuns(state, keptRuns([...records, ...(state.runs ?? [])]));
       linkRuns(state, records.map(record => record.id));
       if (records.length > 1) {
         const branches = records.flatMap(record => (record.trees ?? []).slice(0, 1).map(tree => tree.branch));

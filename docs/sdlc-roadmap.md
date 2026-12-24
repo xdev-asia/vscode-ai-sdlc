@@ -49,7 +49,7 @@ Built: T5 (0.44.0) and T7. Not built: T1, T2, T3, T4 and T6.
 
 Each machine holds the working copy; the operations server (`server/`) keeps the team in step.
 
-- T1: every workspace folder is a project on the server. Spec: `docs/specs/2026-12-23-folder-projects-design.md`.
+- T1: every workspace folder is a project on the server. Spec: `docs/specs/2026-12-23-folder-projects-design.md`, approved 2026-12-23; plan: `docs/specs/2026-12-23-folder-projects-plan.md`.
 - T2: earlier versions of notes and artifacts are kept; a change on both sides is kept as a copy.
 - T3: team settings and policies set on the server and received by every machine, which may tighten and not loosen them.
 - T4: specs and the roadmap shown on the site, read from the repository.

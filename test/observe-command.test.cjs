@@ -4,7 +4,7 @@ const { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, r
 const http = require('node:http');
 const Module = require('node:module');
 const { tmpdir } = require('node:os');
-const { join } = require('node:path');
+const { basename, join } = require('node:path');
 const { setTimeout: wait } = require('node:timers/promises');
 const { test } = require('node:test');
 const { createBackup, restoreBackup } = require('../server/backup.cjs');
@@ -33,7 +33,7 @@ const vscode = {
   env: { openExternal: async uri => { const window = current; window.opened.push(uri.toString()); await window.onOpen?.(uri.toString()); return true; } },
   workspace: {
     get isTrusted() { return current.trusted; },
-    get workspaceFolders() { return [{ uri: { scheme: 'file', fsPath: current.folder } }]; },
+    get workspaceFolders() { return [{ name: basename(current.folder), uri: { scheme: 'file', fsPath: current.folder } }]; },
     getConfiguration: section => {
       const machine = current;
       return {
@@ -1864,7 +1864,7 @@ test('the operations web works out the same figures of each change from what a m
   const step = (minutes, attempts, costUsd, extra = {}) => ({
     role: 'Implement', profile: 'a', brief: 'private brief', status: 'done', tests: '12 passed', model: 'opus', effort: 'high', ms: minutes * minute, attempts, costUsd, tokens: 100, ...extra
   });
-  const tree = (extra = {}) => ({ target: '.', branch: 'xdev/squad/x', commit: 'c0ffee', ...extra });
+  const tree = (extra = {}) => ({ target: '.', repo: a.folder, branch: 'xdev/squad/x', commit: 'c0ffee', ...extra });
   const passed = ended => ({ started: ended + minute, time: ended + 2 * minute, checks: [{ repo: '.', command: 'npm test', ok: true, code: 0, ms: 1, output: '' }] });
   const done = (id, started, finished, steps, extra = {}) => ({
     id, request: 'r', prompt: `Prompt of ${id}`, time: now - started * hour, finished: now - finished * hour, status: 'done', sessions: [],

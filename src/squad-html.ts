@@ -268,6 +268,7 @@ export function squadPage({ cspSource, nonce, script, chatScript, workspaceScrip
         <button type="button" id="team-connect" class="primary">Connect</button>
         <button type="button" id="team-sync">Sync now</button>
         <button type="button" id="team-open">Open</button>
+        <button type="button" id="team-folders">Folders…</button>
         <button type="button" id="team-disconnect">Disconnect</button>
       </div>
       <p class="subtle">The knowledge repository is a git repository of shared documents that Lead and every worker may read.</p>

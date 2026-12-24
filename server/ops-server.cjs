@@ -759,8 +759,9 @@ function createOps({
     const project = url.searchParams.get('project') ?? '';
     if (req.method !== 'GET' || !projectPattern.test(project)) throw new HttpError(400, 'Name the project.');
     ownProject(project, machine);
-    const fresh = store.decisions.some(decision => decision.machine === machine.id && decision.p === project && decision.state === 'waiting');
-    const decisions = store.decisionsFor(machine.id, project);
+    const source = url.searchParams.get('source') ?? undefined;
+    const fresh = store.openDecisions(machine.id, project, source).some(decision => decision.state === 'waiting');
+    const decisions = store.decisionsFor(machine.id, project, source);
     if (fresh) announce(project, 'state');
     return send(res, 200, { ok: true, decisions, next: store.sending() > asking.busyMachines ? asking.busySeconds : asking.seconds });
   }

@@ -255,7 +255,7 @@ export interface HostCommands {
   checkUsage(profileId: string): PromiseLike<void>;
   knowledge(action: 'update' | 'choose'): PromiseLike<void>;
   /** The operations web of the project: `push` sends now and syncs the library. */
-  observe(action: 'connect' | 'push' | 'open' | 'disconnect'): PromiseLike<void>;
+  observe(action: 'connect' | 'push' | 'open' | 'disconnect' | 'folders'): PromiseLike<void>;
   /** VS Code only: its page of chat customizations. Resolves to false when this VS Code has none. */
   nativeCustomizations?(page: 'tools' | 'skills'): PromiseLike<boolean>;
 }

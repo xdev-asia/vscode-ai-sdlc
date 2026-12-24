@@ -34,7 +34,7 @@ const table = {
   mcp: { asks: ['setup', 'set', 'rotate'], inside: [], free: ['start', 'stop', 'restart', 'copy', 'audit'] },
   project: { asks: ['saveSetting', 'applyPreset', 'addMcp', 'removeMcp', 'cleanStorage', 'reviewCommands', 'withdrawCommands', 'disconnectWeb'], inside: [], free: ['editSettings', 'openMcpFile', 'checkStorage',
     // Connecting and choosing ask in dialogs of their own (observe-link.ts, knowledge-manage.ts); sending now and updating do what the person agreed to.
-    'connectWeb', 'syncWeb', 'openWeb', 'chooseKnowledge', 'updateKnowledge'] },
+    'connectWeb', 'syncWeb', 'openWeb', 'foldersWeb', 'chooseKnowledge', 'updateKnowledge'] },
   role: { asks: [], inside: [], free: ['save', 'handoff', 'copy', 'terminal', 'usage', 'run', 'stop'] },
   board: { asks: ['move', 'teamRequest', 'teamStage', 'teamSync', 'approveAll'], inside: [], free: ['ready', 'open', 'watch', 'unwatch', 'teamSettings'] }
 };

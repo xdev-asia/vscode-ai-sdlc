@@ -649,6 +649,9 @@ test('approving Release keeps the evidence file as a shared artifact and writes 
   const released = new Date(chat.snapshot().workflow.log[5].time).toISOString().slice(0, 10);
   assert.equal(list[0].name, `Evidence · Add a health endpoint · ${released}`);
   assert.equal(list[0].author, 'xDev AI');
+  // It names the repositories of the runs: one of a folder that is not sent to the operations web keeps it on this computer.
+  const [linked] = chat.linkedRuns(chat.snapshot().workflow);
+  assert.deepEqual(list[0].repos, linked.trees.map(tree => tree.repo));
   const file = chat.evidenceFile();
   assert.equal((await artifacts.read(list[0].id)).content, file.markdown);
   assert.match(file.markdown, /^# Evidence file\n/, 'no longer a draft');
@@ -656,6 +659,14 @@ test('approving Release keeps the evidence file as a shared artifact and writes 
   const written = audited.filter(([action]) => action === 'evidence_written');
   assert.deepEqual(written.map(([, ok, details]) => [ok, details.workflowId, details.sha256]), [[true, id, file.sha256]]);
   assert.ok(chat.snapshot().entries.some(entry => entry.text === `Evidence file saved as the shared artifact “${list[0].name}”.`));
+
+  // Runs that were removed count too; of one that an older version removed nobody knows where it worked.
+  await chat.write(state => { state.workflow.runs.push('gone'); state.workflow.left = { gone: { time: 1, trees: [{ repo: '/work/quarry' }] } }; });
+  await chat.keepEvidence(id);
+  assert.deepEqual((await artifacts.list())[0].repos, [...linked.trees.map(tree => tree.repo), '/work/quarry']);
+  await chat.write(state => { state.workflow.runs.push('unknown'); });
+  await chat.keepEvidence(id);
+  assert.equal('repos' in (await artifacts.list())[0], false);
 });
 
 test('a failure to keep the evidence file does not stop the release, and the chat says so', { timeout: 20_000 }, async t => {

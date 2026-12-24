@@ -982,6 +982,11 @@ test('the section Team says what is sent and where, and offers only what can be 
   assert.deepEqual(shown(), [['Connect again', false], ['Sync now', false], ['Open', false], ['Disconnect', false], ['Choose', false], ['Update', false]]);
   assert.equal(ui.$('#team-web').classList.contains('problem'), false);
 
+  post({ observe: { state: 'on', text: 'Connected: shop, web.', folders: true }, knowledge: none });
+  assert.deepEqual(shown().map(([name]) => name), ['Connect again', 'Sync now', 'Open', 'Folders…', 'Disconnect', 'Choose'], 'only where there are folders to choose');
+  ui.click(ui.$('#team-folders'));
+  assert.deepEqual(ui.last('foldersWeb'), { type: 'project', action: 'foldersWeb' });
+  ui.post({ type: 'workspaceSettled', action: 'foldersWeb' });
   post({ observe: { state: 'waiting', text: 'VS Code sends.' }, knowledge: { text: 'It is not used.', problem: true } });
   assert.deepEqual(shown().slice(0, 2), [['Connect again', false], ['Sync now', true]], 'the other host sends');
   assert.ok(ui.$('#team-knowledge').classList.contains('problem'));

@@ -144,7 +144,8 @@ export async function receiveViewMessage(view: MessageView, input: unknown): Pro
       case 'connectWeb':
       case 'syncWeb':
       case 'openWeb':
-        void Promise.resolve(commands.observe(message.action === 'connectWeb' ? 'connect' : message.action === 'syncWeb' ? 'push' : 'open')).then(undefined, () => undefined);
+      case 'foldersWeb':
+        void Promise.resolve(commands.observe(({ connectWeb: 'connect', syncWeb: 'push', openWeb: 'open', foldersWeb: 'folders' } as const)[message.action])).then(undefined, () => undefined);
         return;
       case 'disconnectWeb':
         if (!await agreed(ui, 'Stop sending this project to the operations web?', 'Disconnect', 'What was sent stays there, and teammates no longer get the changes of this project’s library from this computer.')) return;

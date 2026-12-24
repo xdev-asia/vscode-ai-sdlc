@@ -217,7 +217,10 @@ function meter(value, label) {
 }
 const open = run => run.status === 'active';
 const flowRuns = () => S.runs.filter(run => pass(run.p, run.m) && (open(run) || mins(run.finished ?? run.changed ?? run.time) <= F.range * 1440));
-const openFlows = () => S.workflows.filter(flow => pass(flow.p, flow.m) && !flow.closed && flow.stage < flow.stages.length);
+/* Workflow có run ở dự án khác thì dự án ấy cũng có tên nó, không kèm bản nháp và tài liệu. Xem nhiều dự án cùng lúc thì chỉ giữ bản chính. */
+const mainFlow = flow => flow.draft || flow.planWaiting || flow.docs.length > 0;
+const flowsOnce = flows => flows.filter((flow, at) => mainFlow(flow) || !flows.some((other, index) => index !== at && other.id === flow.id && other.m === flow.m && (mainFlow(other) || index < at)));
+const openFlows = () => flowsOnce(S.workflows.filter(flow => pass(flow.p, flow.m) && !flow.closed && flow.stage < flow.stages.length));
 const stepOf = run => run.steps[Math.min(run.at, run.steps.length - 1)];
 const where = item => `${projectOf(item.p)} · ${nameOf(item.m)}`;
 const short = id => id.length > 10 ? id.slice(0, 8) : id;
@@ -396,7 +399,7 @@ const VIEWS = {
     const cash = value => value == null ? '–' : `${value.toLocaleString('en-US', { maximumFractionDigits: 2 })} ${baseline.currency}`;
     const stamp = text => { const at = new Date(text); return `${pad(at.getDate())}/${pad(at.getMonth() + 1)} ${pad(at.getHours())}:${pad(at.getMinutes())}`; };
     // Ô tiết kiệm nói vì sao trống: chưa có baseline, hay thay đổi không được tính.
-    const savings = row => !baseline ? Array(3).fill('Chưa có baseline') : !row.counted ? Array(3).fill(VALUE_WHY[row.reason] ?? '')
+    const savings = row => !baseline ? Array(3).fill('Chưa có baseline') : !row.counted ? Array(3).fill(VALUE_WHY[row.reason] ?? '') : row.spans ? Array(3).fill(VALUE_WHY.spans)
       : [row.fasterHours == null ? '' : hrs(row.fasterHours), hrs(row.savedHours), row.costMissing ? 'Thiếu chi phí' : cash(row.savedMoney)];
     const columns = [['Thay đổi'], ['Yêu cầu → MR', true], ['Worker chạy', true], ['Chờ người (tối đa)', true], ['Chi phí AI', true], ['Lần thử', true], ['Kiểm tra'],
       ...(one ? [['Nhanh hơn baseline', true], ['Giờ tiết kiệm', true], ['Tiền tiết kiệm', true]] : [])];
@@ -410,7 +413,7 @@ const VIEWS = {
         priced && [
           stat('Nhanh hơn baseline (trung vị)', baseline.leadHours ? hrs(totals.fasterMedianHours) : '–', baseline.leadHours ? 'Giờ trên đồng hồ của baseline − Yêu cầu → MR' : 'Baseline chưa có giờ trên đồng hồ'),
           stat('Giờ tiết kiệm (tối thiểu, theo số đo)', hrs(totals.savedHours), 'Giờ người của baseline − Chờ người'),
-          stat('Tiền tiết kiệm (theo số đo)', cash(totals.savedMoney), `Chưa gồm chi phí các lượt của Lead.${totals.moneyLeftOut ? ` ${totals.moneyLeftOut} thay đổi thiếu chi phí không được cộng.` : ''}`)
+          stat('Tiền tiết kiệm (theo số đo)', cash(totals.savedMoney), `Chưa gồm chi phí các lượt của Lead.${totals.moneyLeftOut ? ` ${totals.moneyLeftOut} thay đổi thiếu chi phí không được cộng.` : ''}${totals.spans ? ` ${totals.spans} thay đổi làm ở nhiều dự án không được cộng.` : ''}`)
         ]),
       card('', `Thay đổi trong ${VALUE.days} ngày · ${rows.length}`, el('a', { class: 'btn', id: 'value-csv', href: `/api/value.csv?${query}`, download: '', text: 'Tải CSV' }),
         table(columns, rows.map(row => ({ cells: [
@@ -1206,7 +1209,7 @@ async function openRequest(params = new URLSearchParams(location.search), fromAd
   if (space && space !== SPACE && SPACES.some(item => item.id === space)) await switchSpace(space);
   if (!wanted) return;
   const [kind, ...rest] = wanted.split('/'), id = rest.join('/');
-  const run = kind === 'run' && S.runs.find(item => item.id === id), flow = kind === 'flow' && S.workflows.find(item => item.id === id);
+  const run = kind === 'run' && S.runs.find(item => item.id === id), flow = kind === 'flow' && flowsOnce(S.workflows.filter(item => item.id === id))[0];
   // offer/<mã>: sau khi đăng nhập lại ở nhà cung cấp, hộp duyệt của việc ấy mở lại; người duyệt bấm nút một lần nữa.
   const offer = kind === 'offer' && (S.offers ?? []).find(item => item.id === id);
   if (run) return openRun(run);
@@ -1340,7 +1343,7 @@ async function loadLibrary(force) {
   } catch { /* Shown as still loading; the next round tries again. */ }
 }
 /* Trang Giá trị: vì sao ô tiết kiệm trống, và cách tính từng con số. */
-const VALUE_WHY = { active: 'Chưa xong', notDelivered: 'Chưa giao', unknownDelivery: 'Không rõ lúc giao', failed: 'Kiểm tra hỏng', unchecked: 'Chưa kiểm', overridden: 'Giao khi chưa kiểm' };
+const VALUE_WHY = { active: 'Chưa xong', notDelivered: 'Chưa giao', unknownDelivery: 'Không rõ lúc giao', failed: 'Kiểm tra hỏng', unchecked: 'Chưa kiểm', overridden: 'Giao khi chưa kiểm', spans: 'Thay đổi làm ở nhiều dự án' };
 const VALUE_HOW = [
   'Một thay đổi là các run của một dự án và một người cùng thuộc một yêu cầu: cùng một workflow, cùng một plan chạy song song, hoặc đã gộp vào nhau. Run không thuộc gì là một thay đổi riêng. Thay đổi vào kỳ theo lúc giao; chưa giao thì theo lúc xong, rồi lúc bắt đầu.',
   'Lúc yêu cầu: lúc workflow bắt đầu; thay đổi không có workflow thì từ lúc duyệt plan. Lúc giao: lần merge hoặc push cuối cùng của các run cần giao, khi mọi worktree đã merge hoặc push sau lần commit cuối của run. Run đã gộp vào một run khác của thay đổi thì giao cùng run đó.',
@@ -1355,6 +1358,7 @@ const VALUE_HOW = [
   'Nhanh hơn baseline = giờ trên đồng hồ của baseline − Yêu cầu → MR theo giờ. Cả hai là giờ trên đồng hồ, một bên nhập, một bên đo. Nên nêu con số này trước.',
   'Giờ tiết kiệm (tối thiểu, theo số đo) = giờ người của baseline − Chờ người (tối đa) theo giờ. Chờ người là mức trên của thời gian của người, nên đây là mức ít nhất thay đổi tiết kiệm được; thay đổi chờ qua đêm có thể dưới 0.',
   'Tiền tiết kiệm (theo số đo) = Giờ tiết kiệm × giá một giờ người − Chi phí AI × số tiền của 1 USD. Không tính cho thay đổi thiếu chi phí. Chưa gồm chi phí các lượt của Lead.',
+  'Thay đổi làm ở nhiều dự án: mỗi dự án có một dòng với thời gian và chi phí của phần mình. Baseline là của cả thay đổi, nên các dòng này không có phần tiết kiệm.',
   'Một baseline cho mọi thay đổi của dự án. Tổng là phép cộng thẳng trên các thay đổi được tính; số âm giữ nguyên.'
 ];
 const valueQuery = () => `w=${SPACE}&days=${F.range}&project=${encodeURIComponent(F.project)}&member=${encodeURIComponent(F.member)}`;

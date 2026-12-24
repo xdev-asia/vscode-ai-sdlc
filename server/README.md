@@ -152,6 +152,8 @@ On the member's computer, in VS Code with the project open, run **xDev AI: Conne
 3. Choose what else the project sends: the live log of working steps, the stage documents, the team library, and approvals from the web with the kinds this computer takes.
 4. Read what will be sent and confirm.
 
+With several folders in the workspace, the machine also asks which of them to send. Each one is its own project here, so roles and baselines can differ between them. **Folders…** in the section **Team** of Squad changes the choice later; what was sent before stays where it is. Several windows of one computer can send the same project: each says by a random id which workspace it is, so the site keeps their runs, offers and approvals apart. That needs this version on the server and on the machine; an older one compares by machine and project, and two windows with one repository then take each other's runs for removed.
+
 A request to connect waits ten minutes. Allow one only when you started it yourself: a machine that is let in sends data under your name and can read the team library. **Paste a machine token** in step 1 uses a token an admin issued instead.
 
 A change in a run or the workflow is sent within a second, and the log of a working step every two seconds. The site tells open pages at once over one long-lived request per page (server-sent events); a proxy in front of it must not buffer responses. A page that cannot listen asks again every few seconds.
@@ -221,6 +223,7 @@ In **Thông báo**, **Bật thông báo trên máy này** asks the phone for per
 - A change is counted when every run that needs it was merged or pushed after its last commit and its check passed. One that was merged or pushed while unchecked is listed with its figures and not counted. Each change that is not counted says why: still working, not delivered, delivered by a version that kept no time, failed, or unchecked.
 - An Admin, or a Lead of the project, sets one baseline per project with **Đặt baseline**: the person-hours a change took before the tool, optionally its hours on the clock from the request to the merge request, the cost of a person-hour, its currency, and how much of it one US dollar is. The page shows who set it and when. Removing the project removes it.
 - With one project chosen: **Nhanh hơn baseline** is the hours on the clock less the lead time; **Giờ tiết kiệm** is the person-hours less the wait, the least the change saved; **Tiền tiết kiệm** is the hours saved times the rate, less the AI cost times the dollar rate. A value below zero is shown as it is, and the totals are plain sums. Lead's own turns are on no run, so the AI cost is too low by them.
+- A change with runs in two projects is a row in each, with the time and the cost of that part, and no saving: the baseline is for the whole change, and each part would save it again. The page says how many such changes the sums leave out, and the CSV has `spans` as their reason.
 - **Tải CSV** downloads the same rows, for up to two years, with times in UTC. A cell that starts like a formula gets a leading `'`.
 
 Over MCP, `xdev_workflow_metrics` returns the measured figures of the changes the window keeps, without a baseline or a saving.
@@ -247,6 +250,8 @@ Only when the member turned it on:
 - **Approvals:** what waits for a yes. For a plan, each task's role, a title made from the first sentence of its brief, repository and model, and what the setup check found; for a stage, its draft; for a merge, push or deploy, the branches, the number of changed files, the target branch and the title.
 
 Never: API keys, sign-in data, source code, diffs, prompts, or chat text. The folders of the computer are replaced in everything but the library: a project's folder by its name, xDev AI's data folder by `<data>`, the home folder by `~`.
+
+Each picture also has a random id of the workspace it comes from. It names nothing.
 
 The project is named by a hash of its git remote's host and path, so every clone of one repository is one project, and by the repository name. No git identity is sent: the token says whose machine it is.
 
@@ -302,6 +307,7 @@ Everything is in the data folder. **Back up and restore** above says how to keep
 | Data | Kept |
 | --- | --- |
 | Runs, steps, workflows, cost per day | 24 months |
+| Runs that work and workflows that are open | They end after 30 days without a picture of them; the next one brings them back |
 | Audit entries | 36 months |
 | Decisions on the site | 36 months, with the person, the address, and the computer's answer |
 | Offers | Until the computer sends its next picture |

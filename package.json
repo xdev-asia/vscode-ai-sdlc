@@ -355,6 +355,12 @@
         "category": "xDev AI"
       },
       {
+        "command": "xdevAi.observe.folders",
+        "title": "Choose Folders for Operations Web",
+        "category": "xDev AI",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
         "command": "xdevAi.knowledge.choose",
         "title": "Choose Knowledge Repository",
         "category": "xDev AI"
