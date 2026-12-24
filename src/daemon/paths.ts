@@ -61,6 +61,8 @@ export function makeDataFolder(folder: string): void {
 
 export const daemonFile = 'daemon.json';
 export const lockFile = 'daemon.lock';
+/** Beside the lock: its process number, and the start of the computer it is from. */
+export const bootFile = 'daemon.boot';
 export const defaultPort = 8790;
 
 /** What `daemon.json` holds: where the running daemon listens. */
