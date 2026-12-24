@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AuditLog } from '../audit';
 import { DaemonAccounts } from './accounts';
@@ -88,20 +88,70 @@ function fromEarlierBoot(data: string, holder: number): boolean {
   }
 }
 
+/** What another daemon needs a moment for, the number of a lock or its turn, is a leftover when it takes this long. */
+const leftoverMs = 2_000;
+const lockWaitMs = 6_000;
+
+/** What the lock says, or undefined when there is none. */
+function readLock(path: string): string | undefined {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+}
+
+/** Makes a file with this text; false when it is there already. */
+function made(path: string, text: string): boolean {
+  try {
+    writeFileSync(path, text, { flag: 'wx' });
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw error;
+  }
+}
+
+/**
+ * Puts the number of this daemon into a lock that a dead one left; false when another daemon did so first. One daemon at a time has the turn to, and
+ * the file stays where it is: were it taken away, a third daemon could make its own in between.
+ */
+function takeLeftover(path: string, left: string): boolean {
+  const turn = `${path}.turn`;
+  if (!made(turn, '')) {
+    const since = statSync(turn, { throwIfNoEntry: false })?.mtimeMs;
+    if (since !== undefined && Math.abs(Date.now() - since) > leftoverMs) rmSync(turn, { force: true });
+    return false;
+  }
+  try {
+    if (readLock(path) !== left) return false;
+    writeFileSync(path, String(process.pid));
+    return true;
+  } finally {
+    rmSync(turn, { force: true });
+  }
+}
+
 /** Takes the data folder's lock, or throws `DaemonRuns` when a live daemon holds it. */
-function lock(data: string): void {
-  const path = join(data, lockFile), boot = bootId();
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      writeFileSync(path, String(process.pid), { flag: 'wx' });
+async function lock(data: string): Promise<void> {
+  const path = join(data, lockFile), boot = bootId(), began = Date.now();
+  let empty: number | undefined;
+  // Two daemons can start at the same moment, so what was seen is looked at again until one of them has the lock.
+  for (let now = began; now - began < lockWaitMs; now = Date.now()) {
+    let mine = made(path, String(process.pid));
+    if (!mine) {
+      const left = readLock(path), holder = Number(left?.trim());
+      if (holder && holder !== process.pid && alive(holder) && !fromEarlierBoot(data, holder)) throw new DaemonRuns(`An xDev AI daemon already runs for ${data} (process ${holder}).`);
+      // The number is written just after the file is made: a lock without one belongs to a daemon that starts now.
+      empty = left === undefined || holder ? undefined : empty ?? now;
+      if (left !== undefined && (empty === undefined || now - empty >= leftoverMs)) mine = takeLeftover(path, left);
+    }
+    if (mine) {
       if (boot) writeFileSync(join(data, bootFile), JSON.stringify({ pid: process.pid, boot }));
       return;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      const holder = Number(readFileSync(path, 'utf8').trim());
-      if (holder && holder !== process.pid && alive(holder) && !fromEarlierBoot(data, holder)) throw new DaemonRuns(`An xDev AI daemon already runs for ${data} (process ${holder}).`);
-      rmSync(path, { force: true });
     }
+    await new Promise(resolve => setTimeout(resolve, 20));
   }
   throw new Error(`Could not take the lock ${path}.`);
 }
@@ -114,7 +164,7 @@ function unlock(data: string): void {
 export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon> {
   const data = options.data;
   makeDataFolder(data);
-  lock(data);
+  await lock(data);
   const log = (line: string) => (options.log ?? (text => process.stderr.write(`${text}\n`)))(redact(line));
   let server: DaemonServer | undefined;
   let terminals: DaemonTerminals | undefined;
