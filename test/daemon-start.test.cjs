@@ -1,14 +1,14 @@
 const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
-const { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
+const { mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } = require('node:fs');
 const { createServer } = require('node:http');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test, describe } = require('node:test');
 const { runCli } = require('../dist/daemon/cli.js');
 const { DaemonRefused, DaemonStartFailed, ensureDaemon, findDaemon, readInfo } = require('../dist/daemon/daemon-start.js');
-const { startDaemon } = require('../dist/daemon/main.js');
+const { DaemonRuns, startDaemon } = require('../dist/daemon/main.js');
 const { proof, token } = require('../dist/daemon/auth.js');
 const { findPtyHost } = require('../dist/daemon/pty-client.js');
 const { ptyLibrary } = require('../e2e/pty-harness.cjs');
@@ -159,6 +159,52 @@ describe('ensureDaemon', () => {
       server.close();
       rmSync(data, { recursive: true, force: true });
     }
+  });
+});
+
+describe('one daemon for a data folder', () => {
+  // The parent of this process stands for the other daemon: it lives, and has another number.
+  const other = String(process.ppid);
+  /** The number of a daemon that is gone. */
+  const dead = () => String(spawnSync(process.execPath, ['-e', '']).pid);
+  /** A data folder with this lock. `start` gives the error of a daemon that starts there, or undefined for one that ran; it is stopped again. */
+  function folder(t, lock) {
+    const data = mkdtempSync(join(tmpdir(), 'xdev-lock-')), path = join(data, 'daemon.lock');
+    t.after(() => rmSync(data, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+    writeFileSync(path, lock);
+    return {
+      path, text: () => readFileSync(path, 'utf8'), files: () => readdirSync(data).filter(name => name.startsWith('daemon.lock')),
+      start: () => startDaemon({ data, port: 0, log: () => {}, ptyHost: false }).then(daemon => daemon.stop(), error => error)
+    };
+  }
+
+  test('a lock without its number yet belongs to a daemon that starts at the same moment', async t => {
+    const { path, start, text } = folder(t, '');
+    setTimeout(() => writeFileSync(path, other), 300);
+    assert.ok(await start() instanceof DaemonRuns);
+    assert.equal(text(), other);
+  });
+
+  test('one that stays without a number is a leftover', async t => {
+    const { start, files } = folder(t, '');
+    assert.equal(await start(), undefined);
+    assert.deepEqual(files(), []);
+  });
+
+  test('a leftover that another daemon takes over at the same moment is left to it', async t => {
+    const { path, start, text, files } = folder(t, dead());
+    writeFileSync(`${path}.turn`, '');
+    setTimeout(() => { writeFileSync(path, other); rmSync(`${path}.turn`); }, 300);
+    assert.ok(await start() instanceof DaemonRuns);
+    assert.deepEqual([text(), files()], [other, ['daemon.lock']]);
+  });
+
+  test('a daemon that ended while it took a leftover over keeps nobody out', async t => {
+    const { path, start, files } = folder(t, dead()), before = Date.now() / 1000 - 60;
+    writeFileSync(`${path}.turn`, '');
+    utimesSync(`${path}.turn`, before, before);
+    assert.equal(await start(), undefined);
+    assert.deepEqual(files(), []);
   });
 });
 

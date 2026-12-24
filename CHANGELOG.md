@@ -55,6 +55,7 @@
 - **Sending to the operations web by hand says what it did.** It could answer “nothing new to send” after it had sent, when a sync in the background ended meanwhile.
 - **The question of Discard Changes on a finished run reads right again:** it ended with “A new local commit records view.”
 - **The standalone daemon starts again after a power cut.** The lock that was left could name a program that runs now, and the daemon said that it already runs.
+- **Two starts of the standalone daemon at the same moment leave one daemon.** The second could take the lock of the first, so two ran on one data folder, and `xdev-ai` said that something else holds the port.
 - **A relative `--data` of the standalone daemon works for the terminals too.** They did not start, because the terminal host looked for that folder in the home folder.
 - **`xdev-ai stop --terminals` ends the terminal host also right after a start, or while another `stop` is under way.** It could fail, or find nothing, and leave that program running.
 - **On Windows the operations web tries again when another program reads a file that it replaces**, such as a backup or a virus scanner. A machine that sent something at that moment was told “Server error.”

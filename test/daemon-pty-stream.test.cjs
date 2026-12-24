@@ -132,8 +132,9 @@ test('review LOW: a resize sends no full screen to a tab that already holds more
       pty.data(numbered(200, line));
       line += 200;
       await sleep(20);
-      return state().buffered > protocol.sendLowWater;
-    }, 30_000, 'more than 256 KB unsent for the slow tab');
+      // Well above the mark: the system can still take some of it before the resize lands.
+      return state().buffered > 2 * protocol.sendLowWater;
+    }, 30_000, 'more than 512 KB unsent for the slow tab');
     assert.equal(state().state, 'live', 'still under 1 MB: the tab gets live frames');
     owner.size(100, 30);
     await waitUntil(() => h.host.inspect(info.id).cols === 100, 5_000, 'the resize');
