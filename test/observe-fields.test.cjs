@@ -225,12 +225,14 @@ test('check 10: a secret, a token and the folder of an account in the state of a
   const picture = site.requests.find(({ name, body }) => name === 'POST /api/ingest' && body);
   assert.ok(picture.body.runs.length >= 2 && picture.body.documents.length && picture.body.offers.length && picture.body.audit.some(({ error }) => error), 'the picture has all of it');
   // Whole in a document; a title is cut, and nothing of a folder or a secret is left at its end.
-  assert.match(picture.body.documents[0].text, /See <data>\/\S+\/settings\.json, ~\/notes\.txt and shop\/a\.ts with \*\*\* and api_key=\*\*\*$/m);
-  assert.match(picture.body.runs.find(({ id }) => id === 'failed-run').title, /^See <data>\/claude\/.*…$/);
+  assert.match(picture.body.documents[0].text, /See <data>[\\/]\S+[\\/]settings\.json, ~\/notes\.txt and shop\/a\.ts with \*\*\* and api_key=\*\*\*$/m);
+  assert.match(picture.body.runs.find(({ id }) => id === 'failed-run').title, /^See <data>[\\/]claude[\\/].*…$/);
   const key = readFileSync(join(data, 'daemon.key')), kept = readFileSync(join(data, 'secrets.json'), 'utf8');
   const tokens = [...kept.matchAll(/"((?:xdv_|xdm_)?[A-Za-z0-9_-]{32,})"/g)].map(match => match[1]).filter(text => text !== token);
+  // In a body, a path of Windows has each of its backslashes twice.
+  const holds = (raw, value) => raw.includes(value) || raw.includes(JSON.stringify(value).slice(1, -1));
   for (const { raw, name, text } of site.requests) {
-    for (const [what, value] of Object.entries({ ...secret, folder, data, home: homedir(), project: path, 'daemon.key': key.toString('hex'), 'daemon.key in base64': key.toString('base64') })) assert.ok(!raw.includes(value), `${name} holds ${what}: ${text.slice(0, 400)}`);
+    for (const [what, value] of Object.entries({ ...secret, folder, data, home: homedir(), project: path, 'daemon.key': key.toString('hex'), 'daemon.key in base64': key.toString('base64') })) assert.ok(!holds(raw, value), `${name} holds ${what}: ${text.slice(0, 400)}`);
     for (const value of tokens) assert.ok(!raw.includes(value), `${name} holds a secret of the daemon`);
     assert.ok(!text.includes(token), `${name} holds the token of the machine outside its header`);
   }
