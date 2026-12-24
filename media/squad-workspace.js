@@ -224,6 +224,9 @@ function mountSquadWorkspace(vscode) {
     const mcp = state.mcp;
     const busy = Boolean(pending);
     const usable = Boolean(mcp?.ready);
+    // Where this host shows its dialogs: the texts name VS Code, and the daemon's page says it is the page itself.
+    const here = state.hostName ?? 'VS Code';
+    byId('mcp-confirmIn').querySelector('option[value="vscode"]').textContent = state.hostName ? 'This page' : 'VS Code';
     byId('mcp-status').textContent = !mcp ? '' : mcp.running ? 'Running' : 'Stopped';
     byId('mcp-status').classList.toggle('on', Boolean(mcp?.running));
     byId('mcp-summary').textContent = !mcp ? 'xDev AI MCP is not available in this window.'
@@ -252,7 +255,7 @@ function mountSquadWorkspace(vscode) {
       const select = byId(`mcp-${key}`);
       if (mcp && document.activeElement !== select) select.value = mcp[key];
       select.disabled = busy || !mcp;
-      byId(`mcp-${key}-hint`).textContent = mcpHints[key][select.value] ?? '';
+      byId(`mcp-${key}-hint`).textContent = (mcpHints[key][select.value] ?? '').replaceAll('VS Code', here);
     }
     byId('mcp-autoStart').checked = Boolean(mcp?.autoStart);
     byId('mcp-autoStart').disabled = busy || !mcp;

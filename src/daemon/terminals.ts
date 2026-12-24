@@ -11,7 +11,8 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import type { TerminalClosed } from '../host';
+import type { HostTerminals, TerminalClosed, TerminalHandle } from '../host';
+import { emitter } from '../host-event';
 import { terminalIdVariable } from '../terminal-restore';
 import { writePrivateFile } from './private-file';
 import { ensurePtyHost, PtyTerminals, type PtyControlEvent, type PtyControlRequests, type PtyHostClient } from './pty-client';
@@ -132,10 +133,29 @@ export class DaemonTerminals {
     return this.client?.connected ? this.client.port : undefined;
   }
 
-  /** The `HostTerminals` adapter over the pty host, for the core (phase 2). */
-  get host(): PtyTerminals | undefined {
-    return this.terminals;
-  }
+  private readonly openedEvent = emitter<TerminalHandle>();
+  private readonly closedEvent = emitter<TerminalClosed>();
+
+  /** The terminals of the pty host for the core of a project. It can be taken before the pty host runs; `open` then says why it cannot. */
+  readonly host: HostTerminals = {
+    open: options => {
+      if (!this.terminals || !this.client?.connected) throw new TerminalsError(503, `The terminals are not available${this.problem ? `: ${this.problem}` : '.'}`);
+      return this.terminals.open(options);
+    },
+    list: () => this.terminals?.list() ?? [],
+    find: id => this.terminals?.find(id),
+    envOf: id => this.terminals?.envOf(id),
+    closeWhere: match => this.terminals?.closeWhere(match) ?? 0,
+    show: (id, preserveFocus) => {
+      this.terminals?.show(id, preserveFocus);
+      if (!preserveFocus) this.onShow?.(id);
+    },
+    sendText: (id, text) => this.terminals?.sendText(id, text),
+    onDidOpen: this.openedEvent.event,
+    onDidClose: this.closedEvent.event
+  };
+  /** Brings a terminal to the front of the page; the daemon sets it. */
+  onShow: ((terminal: string) => void) | undefined;
 
   async list(): Promise<{ terminals: PublicTerminalInfo[]; records: TerminalRecord[] }> {
     const { terminals } = await this.request('list', {});
@@ -267,6 +287,7 @@ export class DaemonTerminals {
       if (this.terminals) await this.terminals.sync(client);
       else {
         this.terminals = new PtyTerminals(client);
+        this.terminals.onDidOpen(handle => this.openedEvent.fire(handle));
         this.terminals.onDidClose(closed => this.closed(closed));
         await this.terminals.sync();
       }
@@ -315,6 +336,7 @@ export class DaemonTerminals {
 
   private closed({ handle, exit }: TerminalClosed): void {
     this.onEvent?.({ type: 'terminal.closed', terminal: handle.id, exit });
+    this.closedEvent.fire({ handle, exit });
     if (exit.reason === 'shutdown') return;
     const before = this.records.length;
     this.records = this.records.filter(record => record.id !== handle.id);

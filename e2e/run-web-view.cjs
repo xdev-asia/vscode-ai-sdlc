@@ -1,0 +1,157 @@
+// The Squad view and the Board of the daemon's page in a real browser: `node e2e/run-web-view.cjs [--shots <folder>]` after `npm run build`.
+// jsdom loads no frame, so what only a browser decides is checked here: the sandbox and its CSP let the scripts, the styles and the bridge
+// of a view run, and keep the rest out. It drives Chrome or Chromium (CHROME, or one on the PATH) over its debugging port, with a profile,
+// a data folder and a project of its own, and lets it reach nothing but 127.0.0.1.
+const assert = require('node:assert/strict');
+const { execFileSync, spawn } = require('node:child_process');
+const { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join, resolve } = require('node:path');
+const { WebSocket } = require('ws');
+const { codeFor } = require('./web-harness.cjs');
+const { startDaemon } = require('../dist/daemon/main.js');
+
+const shots = process.argv.includes('--shots') ? resolve(process.argv[process.argv.indexOf('--shots') + 1]) : undefined;
+
+function findBrowser() {
+  if (process.env.CHROME) return process.env.CHROME;
+  for (const name of ['google-chrome', 'chromium', 'chromium-browser', 'google-chrome-stable']) {
+    try { return execFileSync('which', [name], { encoding: 'utf8' }).trim(); } catch { /* the next one */ }
+  }
+  throw new Error('No Chrome or Chromium was found. Set CHROME to its path.');
+}
+
+async function until(find, what, ms = 15_000) {
+  for (const end = Date.now() + ms; ;) {
+    const found = await find();
+    if (found) return found;
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await new Promise(done => setTimeout(done, 50));
+  }
+}
+
+/** The debugging protocol of the browser: one socket, a session for the page and one for each frame of its own process. */
+async function connect(address) {
+  const socket = new WebSocket(address, { perMessageDeflate: false });
+  await new Promise((done, failed) => { socket.once('open', done); socket.once('error', failed); });
+  let last = 0;
+  const waiting = new Map(), listeners = [];
+  socket.on('message', data => {
+    const message = JSON.parse(String(data));
+    if (message.id) {
+      const { done, failed } = waiting.get(message.id);
+      waiting.delete(message.id);
+      if (message.error) failed(new Error(message.error.message)); else done(message.result);
+    } else for (const listener of listeners) listener(message);
+  });
+  return {
+    on: listener => listeners.push(listener),
+    send: (method, params = {}, sessionId) => new Promise((done, failed) => { const id = ++last; waiting.set(id, { done, failed }); socket.send(JSON.stringify({ id, method, params, sessionId })); }),
+    close: () => socket.close()
+  };
+}
+
+async function main() {
+  const root = mkdtempSync(join(tmpdir(), 'xdev-web-view-'));
+  const data = join(root, 'data'), project = join(root, 'shop');
+  for (const folder of [data, project, join(root, 'home')]) mkdirSync(folder);
+  if (shots) mkdirSync(shots, { recursive: true });
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=e2e', '-c', 'user.email=e2e@example.com', ...args], { cwd: project, stdio: 'ignore' });
+  writeFileSync(join(project, 'README.md'), '# Shop\n');
+  git('init', '-b', 'main'); git('add', '.'); git('commit', '-m', 'start');
+  const daemon = await startDaemon({ data, port: 0, log: () => {}, ptyHost: false });
+  let browser, cdp, shot = async () => {};
+  try {
+    await daemon.projects.add({ path: project });
+    await daemon.projects.trust({ path: project, trusted: true });
+    browser = spawn(findBrowser(), [
+      '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${join(root, 'profile')}`, '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+      '--disable-component-update', '--disable-sync', '--disable-extensions', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--window-size=1280,900', 'about:blank'
+    ], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, HOME: join(root, 'home') } });
+    let errors = '';
+    browser.stderr.on('data', chunk => { errors += chunk; });
+    const [, address] = await until(() => /DevTools listening on (ws:\S+)/.exec(errors), 'the browser').catch(error => { throw new Error(`${error.message}\n${errors}`); });
+    cdp = await connect(address);
+    const problems = [], frames = [];
+    const watch = session => Promise.all([cdp.send('Runtime.enable', {}, session), cdp.send('Log.enable', {}, session), cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, session)]);
+    cdp.on(({ method, params }) => {
+      if (method === 'Runtime.exceptionThrown') problems.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
+      // This daemon runs without a pty host, so its Terminals page gets a 503; and the page has no favicon.
+      const known = /\/(favicon\.ico|api\/terminals)$/.test(params?.entry?.url ?? '');
+      if (method === 'Log.entryAdded' && params.entry.level === 'error' && !known) problems.push(`${params.entry.text} ${params.entry.url ?? ''}`);
+      if (method === 'Target.attachedToTarget' && params.targetInfo.type === 'iframe') { frames.push(params.sessionId); void watch(params.sessionId); }
+    });
+    const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+    const { sessionId: page } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+    await watch(page);
+    await cdp.send('Page.enable', {}, page);
+    const run = async (expression, session = page) => {
+      const { result, exceptionDetails } = await cdp.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true }, session);
+      if (exceptionDetails) throw new Error(`${expression}: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`);
+      return result.value;
+    };
+    /** The session of the frame of a view: a sandboxed frame is a target of its own, attached before it has its address. */
+    const frameOf = view => until(async () => {
+      for (const session of frames) if (await run('location.pathname', session).catch(() => '') === `/view/${view}`) return session;
+    }, `the frame of ${view}`);
+    const press = label => until(() => run(`(() => { const button = [...document.querySelectorAll('button')].find(item => item.textContent.trim() === ${JSON.stringify(label)}); button?.click(); return Boolean(button); })()`), `the button ${label}`);
+    shot = async name => {
+      if (!shots) return;
+      await new Promise(done => setTimeout(done, 300));
+      writeFileSync(join(shots, `${name}.png`), Buffer.from((await cdp.send('Page.captureScreenshot', { format: 'png' }, page)).data, 'base64'));
+    };
+
+    await cdp.send('Page.navigate', { url: `http://127.0.0.1:${daemon.port}/#code=${await codeFor(daemon.port, readFileSync(join(data, 'daemon.key')))}` }, page);
+    await press('Squad');
+    const squad = await frameOf('squad');
+    await until(() => run(`document.getElementById('chat-status')?.textContent && !/Loading/.test(document.getElementById('chat-status').textContent)`, squad), 'the state in the Squad view');
+
+    assert.equal(await run('origin', squad), 'null', 'the frame has no origin');
+    assert.equal(await run('document.documentElement.dataset.theme', squad), 'dark');
+    assert.equal(await run('getComputedStyle(document.body).backgroundColor', squad), 'rgb(21, 22, 26)', 'the theme sheet is used');
+    await shot('squad-dark');
+
+    // A tab of the view, and a button whose action opens a dialog of the page.
+    await run(`document.getElementById('show-mcp').click()`, squad);
+    await until(() => run(`document.getElementById('show-mcp').getAttribute('aria-pressed') === 'true'`, squad), 'the MCP tab');
+    assert.match(await run(`document.getElementById('mcp-confirmIn-hint').textContent`, squad), /A dialog in this page asks you/);
+    await shot('squad-mcp-dark');
+    const core = await daemon.cores.open(project);
+    const answer = core.host.ui.notify('warning', 'Merge the branch into main?', { modal: true, detail: 'xdev/shop-1 has 3 commits.', buttons: ['Merge'] });
+    await until(() => run(`Boolean(document.querySelector('[role="alertdialog"]'))`), 'the dialog');
+    await shot('dialog-dark');
+    await press('Merge');
+    assert.equal(await answer, 'Merge');
+
+    await run(`document.querySelector('[aria-label="Light"], [title="Light"]').click()`);
+    await until(() => run(`getComputedStyle(document.body).backgroundColor === 'rgb(246, 247, 249)'`, squad), 'the light theme in the frame');
+    await run(`document.getElementById('show-chat').click()`, squad);
+    await shot('squad-light');
+
+    await press('Board');
+    const board = await frameOf('board');
+    await until(() => run(`document.querySelectorAll('.column').length > 3 && !document.body.classList.contains('pending')`, board), 'the columns');
+    await shot('board-light');
+    await core.host.ui.showDiff({ content: '# Shop\n\nOld text\n' }, { content: '# Shop\n\nNew text\nand more\n' }, 'README.md (branch)');
+    await until(() => run(`/\\+ New text/.test(document.querySelector('[role="dialog"] pre')?.textContent)`), 'the diff');
+    await shot('diff-light');
+
+    assert.deepEqual(problems, [], 'no error in the console of the page or a frame');
+    // What a script in the frame must not reach; last, because the browser writes each refusal to the log as an error.
+    assert.equal(await run('(() => { try { return String(parent.document); } catch (error) { return error.name; } })()', squad), 'SecurityError');
+    assert.equal(await run('(() => { try { return String(sessionStorage); } catch (error) { return error.name; } })()', squad), 'SecurityError');
+    assert.equal(await run(`fetch('/api/projects').then(() => 'reached', () => 'blocked')`, squad), 'blocked');
+    assert.equal(await run(`new Promise(done => { try { const socket = new WebSocket('ws://127.0.0.1:${daemon.port}/ws'); socket.onopen = () => done('reached'); socket.onerror = () => done('blocked'); } catch { done('blocked'); } })`, squad), 'blocked');
+    console.log('The Squad view and the Board work in a browser frame.');
+  } catch (error) {
+    await shot('failed').catch(() => undefined);
+    throw error;
+  } finally {
+    cdp?.close();
+    if (browser && browser.exitCode === null) { const gone = new Promise(done => browser.once('exit', done)); browser.kill(); await gone; }
+    await daemon.stop();
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}
+
+main().catch(error => { console.error(error); process.exitCode = 1; });

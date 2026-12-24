@@ -10,7 +10,8 @@ import { readFileSync, statSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocket } from 'ws';
-import type { HostDisposable, HostEvent, HostTerminals, TerminalClosed, TerminalEnv, TerminalExitReason, TerminalHandle, TerminalOptions } from '../host';
+import type { HostTerminals, TerminalClosed, TerminalEnv, TerminalExitReason, TerminalHandle, TerminalOptions } from '../host';
+import { emitter } from '../host-event';
 import { slotOf, type LiveTerminal } from '../quota-slots';
 import type { ClosedInfo, OpenRequest, TerminalInfo } from './pty-host';
 import {
@@ -306,17 +307,6 @@ export async function ensurePtyHost(options: { dataFolder: string; key: Buffer; 
   }
   const started = await startPtyHost({ dataFolder: options.dataFolder, script: options.script, args: options.args });
   return PtyHostClient.connect({ port: started.port, key: options.key, daemonPort: options.daemonPort, timeoutMs: options.timeoutMs });
-}
-
-function emitter<T>(): { event: HostEvent<T>; fire(value: T): void } {
-  const listeners = new Set<(value: T) => void>();
-  return {
-    event: listener => {
-      listeners.add(listener);
-      return { dispose: () => listeners.delete(listener) } satisfies HostDisposable;
-    },
-    fire: value => { for (const listener of [...listeners]) listener(value); }
-  };
 }
 
 /**

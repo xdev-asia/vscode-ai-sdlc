@@ -42,14 +42,18 @@ export interface HostFolder {
   name: string;
   /** The folder's path on this computer. */
   path: string;
-  /** The folder's uri as a string, the form `workspaceIdentity` hashes. */
+  /** The folder's uri as a string, the form `HostWorkspace.identity` has. */
   uri: string;
+  /** Whether it is a folder on this computer (a `file` uri); another one has no path that git or a program could use. */
+  local: boolean;
 }
 
 export interface HostWorkspace {
   folders(): readonly HostFolder[];
   /** The `.code-workspace` file's uri string, when the workspace has one. */
   workspaceFile(): string | undefined;
+  /** What the host calls the workspace; undefined with none open. */
+  name(): string | undefined;
   /** The key the workspace is known by: the workspace file's uri when it is a file, else the first folder's. */
   identity(): string | undefined;
   trusted(): boolean;
@@ -133,9 +137,16 @@ export interface NotifyOptions {
 }
 
 export interface PickItem {
+  /** The name of a codicon before the label; a host without them leaves it out. */
+  icon?: string;
   label: string;
   description?: string;
   detail?: string;
+}
+
+/** An item of a list to pick several from; `picked` is picked when the list opens. */
+export interface PickManyItem extends PickItem {
+  picked?: boolean;
 }
 
 export interface PickOptions {
@@ -143,13 +154,101 @@ export interface PickOptions {
   placeHolder?: string;
   matchOnDescription?: boolean;
   matchOnDetail?: boolean;
+  /** Stays open when the focus moves away (`ignoreFocusOut` in VS Code). */
+  keepOpen?: boolean;
 }
 
-/** The notify and pick part of `HostUi`; input, progress, openExternal, openFile, showDiff, and copy come later. */
+export interface InputOptions {
+  title?: string;
+  prompt?: string;
+  value?: string;
+  placeHolder?: string;
+  password?: boolean;
+  /** Stays open when the focus moves away (`ignoreFocusOut` in VS Code). */
+  keepOpen?: boolean;
+  /** The reason a value does not fit, `undefined` when it does. The dialog stays open until one fits or the person cancels. */
+  validate?(value: string): string | undefined;
+}
+
+export interface ProgressOptions {
+  title: string;
+  cancellable?: boolean;
+}
+
+/** One side of a diff: a file on this computer, or a text. */
+export type DiffSide = { path: string } | { content: string };
+
+export interface OpenFileOptions {
+  /** 1 is the first line. */
+  line?: number;
+  /** Shown in a tab that the next preview replaces. */
+  preview?: boolean;
+  /** Beside what is shown now. */
+  beside?: boolean;
+}
+
+export interface TextOptions {
+  language?: 'markdown' | 'diff' | 'plaintext';
+  /** A name for the text. VS Code shows an unsaved document, which has none. */
+  title?: string;
+  preview?: boolean;
+  beside?: boolean;
+}
+
+export interface FilePickOptions {
+  title?: string;
+  openLabel?: string;
+  /** Picks a folder instead of a file. */
+  folders?: boolean;
+  /** File endings by the name of their group. */
+  filters?: Record<string, string[]>;
+}
+
 export interface HostUi {
   /** Resolves to the button pressed, or `undefined` when dismissed. */
   notify(level: NotifyLevel, text: string, options?: NotifyOptions): PromiseLike<string | undefined>;
   pick<T extends PickItem>(items: readonly T[], options?: PickOptions): PromiseLike<T | undefined>;
+  /** The items picked, `undefined` when cancelled. */
+  pickMany<T extends PickManyItem>(items: readonly T[], options?: PickOptions): PromiseLike<T[] | undefined>;
+  /** Resolves to the text, or `undefined` when cancelled. */
+  input(options: InputOptions): PromiseLike<string | undefined>;
+  /** Runs `task` while a notice shows the title and what `report` last said; cancelling aborts the signal. The task runs whether or not anyone sees the notice. */
+  progress<T>(options: ProgressOptions, task: (signal: AbortSignal, report: (message: string) => void) => PromiseLike<T>): PromiseLike<T>;
+  /** Resolves to false when the host could not open it. */
+  openExternal(url: string): PromiseLike<boolean>;
+  openFile(path: string, options?: OpenFileOptions): PromiseLike<void>;
+  /** Shows a text that is in no file: a report, a run's diff, a transcript, a teammate's draft. */
+  showText(content: string, options?: TextOptions): PromiseLike<void>;
+  showDiff(left: DiffSide, right: DiffSide, title: string): PromiseLike<void>;
+  copy(text: string): PromiseLike<void>;
+  /** The path of the file or folder the person picks, `undefined` when cancelled. */
+  pickFile(options: FilePickOptions): PromiseLike<string | undefined>;
+}
+
+export interface HostSecrets {
+  get(key: string): PromiseLike<string | undefined>;
+  store(key: string, value: string): PromiseLike<void>;
+  delete(key: string): PromiseLike<void>;
+  readonly onDidChange: HostEvent<{ key: string }>;
+}
+
+/**
+ * Moves the person to another part of the host, or into another xDev AI feature (the phase 2 plan, part 1.2). Each host answers in
+ * its own way: no method takes a VS Code command id, so the core never names one. A host that has no such part refuses with the reason.
+ */
+export interface HostCommands {
+  /** The settings that match `query`, or the settings file of the workspace. */
+  openSettings(target: { query: string } | { file: 'workspace' }): PromiseLike<void>;
+  showAuditLog(): PromiseLike<void>;
+  /** Opens a folder on its own: a new window of VS Code, or the editor the daemon's settings name. */
+  openFolder(path: string): PromiseLike<void>;
+  addAccount(): PromiseLike<void>;
+  /** An AI terminal of the account, or of the one the person picks. */
+  openTerminal(profileId?: string): PromiseLike<void>;
+  checkUsage(profileId: string): PromiseLike<void>;
+  knowledge(action: 'update' | 'choose'): PromiseLike<void>;
+  /** VS Code only: its page of chat customizations. Resolves to false when this VS Code has none. */
+  nativeCustomizations?(page: 'tools' | 'skills'): PromiseLike<boolean>;
 }
 
 export interface Host {
@@ -159,4 +258,6 @@ export interface Host {
   readonly paths: HostPaths;
   readonly terminals: HostTerminals;
   readonly ui: HostUi;
+  readonly secrets: HostSecrets;
+  readonly commands: HostCommands;
 }

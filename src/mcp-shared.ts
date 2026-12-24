@@ -10,6 +10,7 @@ import type { AuditEntry } from './audit';
 import type { Provider } from './core';
 import type { McpTool } from './mcp-transport';
 import type { Overview } from './overview';
+import type { Host } from './host';
 import type { ItemResult } from './squad-approve-all';
 import type { PoolMode, SquadChat } from './squad-chat';
 import { maskServicesSetting } from './squad-services';
@@ -47,8 +48,13 @@ export interface ApiProfileRequest {
   baseUrl?: string;
 }
 
-/** What the account tools need from VS Code. Tests pass a stub. */
+/** The parts of the host (src/host.ts) the tools use themselves: a setting, and a question to the person. */
+export type McpPorts = Pick<Host, 'settings' | 'ui'>;
+
+/** What the account tools need from the host. Tests pass a stub. */
 export interface AccountHost {
+  /** Where its dialogs are, for the texts a client reads. Absent means VS Code. */
+  hostName?: string;
   level(): AccountControlLevel;
   usage?(id: string): AccountUsage | undefined;
   refreshUsage?(): Promise<void>;
@@ -159,7 +165,8 @@ export function tool(
   };
 }
 
-export const declined = { done: false, reason: 'The user declined in VS Code. Do not retry unless the user asks again.' };
+/** What a client is told after a no at the host. `hostName` is where the person said it: VS Code unless the host says otherwise. */
+const declinedIn = (hostName = 'VS Code') => ({ done: false, reason: `The user declined in ${hostName}. Do not retry unless the user asks again.` });
 
 export function iso(time: number | undefined): string | undefined {
   return time ? new Date(time).toISOString() : undefined;
@@ -192,9 +199,9 @@ function describeTerminal(profile: TerminalProfile, usage: AccountUsage | undefi
  */
 export function mcpContext(
   squad: SquadChat, accounts: Accounts, profiles: TerminalProfiles, host: AccountHost | undefined,
-  /** The `vscode` that mcp.ts was loaded with. A group takes it from here, not from an import of its own, so that it uses the same one. */
-  vscode: typeof import('vscode')
+  ports: McpPorts | undefined
 ) {
+  const declined = declinedIn(host?.hostName);
   const level = () => host?.level() ?? 'read';
   const squadLevel = () => host?.squadLevel?.() ?? 'off';
   const status = () => {
@@ -348,7 +355,7 @@ export function mcpContext(
     };
   };
   return {
-    squad, accounts, profiles, host, vscode, level, squadLevel, status, workflowTool, findTerminal, describe, list, needs, requireManage,
+    squad, accounts, profiles, host, ports, declined, level, squadLevel, status, workflowTool, findTerminal, describe, list, needs, requireManage,
     auditArgs, manageTool, confirm, afterYes, transcriptView, pending, viaClient, closeConfirmation, defer
   };
 }
@@ -372,7 +379,7 @@ export function confirmTool(ctx: McpContext): McpTool {
     if (entry.superseded) return { done: false, reason: entry.superseded };
     if (entry.declined) {
       closeConfirmation(id, entry);
-      return { ...declinedByUser, reason: 'The user declined in VS Code. Do not retry unless the user asks again.' };
+      return { ...declinedByUser, reason: ctx.declined.reason };
     }
     if (approve !== true && !entry.result) {
       closeConfirmation(id, entry);

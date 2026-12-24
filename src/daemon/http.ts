@@ -4,17 +4,17 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { join } from 'node:path';
 import { AccountsError, type DaemonAccounts } from './accounts';
 import { Challenges, FailureLimit, isToken, OneTimeCodes, proof, redact, sameProof, type Sessions } from './auth';
-import { viewHtml } from './placeholder';
 import { ProjectsError, type DaemonProjects } from './projects';
 import { SettingsError, type DaemonSettings } from './settings';
 import { TerminalsError, type DaemonTerminals } from './terminals';
+import { viewThemePath } from './view-bridge';
+import { viewNames, viewPage } from './views';
 import { shellHtml, webAssets } from './web-shell';
 import { attachSocketServer, type SocketServer } from './ws';
 
 /** Spec parts 3.3 and 3.10: the daemon's HTTP server for the shell, and the local endpoints of `xdev-ai`. */
 
 export const bodyLimit = 2 * 1024 * 1024;
-export const viewNames = ['squad', 'board', 'overview', 'chat'];
 
 /**
  * Who may call a route:
@@ -216,6 +216,15 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
       },
     },
     {
+      // Built with the page, and served under /media/: the CSP of a view frame takes styles from there only.
+      method: 'GET', path: viewThemePath, access: 'static',
+      async handle(_q, r) {
+        let body: Buffer;
+        try { body = await readFile(join(context.webFolder ?? join(__dirname, 'web'), 'view-theme.css')); } catch { throw new HttpError(404, 'Not found.'); }
+        send(r, 200, body, mediaTypes['.css']);
+      },
+    },
+    {
       method: 'GET', path: /^\/media\/([A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*(\.js|\.css|\.png|\.svg))$/, access: 'static',
       async handle(_q, r, match) {
         const name = match![1], ext = match![3];
@@ -229,7 +238,7 @@ export function createDaemonServer(context: DaemonContext): DaemonServer {
       handle(_q, r, match) {
         if (!viewNames.includes(match![1])) throw new HttpError(404, 'Not found.');
         const nonce = randomBytes(16).toString('base64');
-        send(r, 200, viewHtml(match![1], nonce), 'text/html; charset=utf-8', { 'Content-Security-Policy': viewCsp(context.port, nonce) });
+        send(r, 200, viewPage(match![1], context.port, nonce), 'text/html; charset=utf-8', { 'Content-Security-Policy': viewCsp(context.port, nonce) });
       },
     },
     {

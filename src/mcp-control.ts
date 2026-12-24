@@ -41,6 +41,8 @@ export interface McpControl {
   restart(): Promise<void>;
   set(key: unknown, value: unknown): Promise<void>;
   copyConfiguration(): Promise<void>;
+  /** Makes a new token after a yes: clients with the old one lose access until they get the new configuration. */
+  rotateToken(): Promise<void>;
   /**
    * Asks what clients may do, fixes the port, starts the server, and writes the folder's .mcp.json. With several
    * workspace folders it asks which one first, unless `folder` (a path or a folder name) says. Refuses a `folder`

@@ -1845,6 +1845,7 @@
     "test:host": "npm run build && node e2e/run.cjs && node e2e/run.cjs commands && node e2e/run.cjs busy && node e2e/run.cjs sdlc && node e2e/run.cjs views && node e2e/run.cjs restore && node e2e/run.cjs workspace-key",
     "vscode:prepublish": "npm run build",
     "prepack": "npm run build",
+    "test:browser": "npm run build && node e2e/run-web-view.cjs",
     "test:load": "node e2e/run-daemon-load.cjs",
     "pack:web": "node scripts/pack-web.cjs",
     "desktop:stage": "node scripts/desktop-stage.cjs",

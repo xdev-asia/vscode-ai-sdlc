@@ -3,6 +3,7 @@ const { readFileSync } = require('node:fs');
 const { join, sep } = require('node:path');
 const Module = require('node:module');
 const { test } = require('node:test');
+const { setupFindingItems } = require('../dist/squad-controller.js');
 
 /** The Squad view in a window with no folder: which commands it registers, and what the command of the check shows. */
 function registerWith(t, shown = []) {
@@ -32,12 +33,12 @@ function registerWith(t, shown = []) {
   });
   // The compiled modules keep the `vscode` they were loaded with, so each test loads them again.
   for (const key of Object.keys(require.cache)) if (key.includes(`${sep}dist${sep}`)) delete require.cache[key];
-  const view = require('../dist/squad-view.js');
-  view.registerSquad({
+  const { registerSquad } = require('../dist/squad-view.js');
+  registerSquad({
     subscriptions: [], workspaceState: { get() {} }, globalStorageUri: { fsPath: '/tmp/xdev-test' },
     secrets: { onDidChange() { return disposable; } }
   }, {}, {}, () => disposable);
-  return { handlers, registered, view };
+  return { handlers, registered };
 }
 
 test('xdevAi.checkSetup is declared in package.json and registered once', t => {
@@ -58,17 +59,17 @@ test('Check Setup in a window without a repository says so', async t => {
   assert.match(shown[0][1], /git repository/);
 });
 
-test('the list of Check Setup has a short label, the repository as description, and the whole sentence as detail', t => {
-  const { view } = registerWith(t);
+test('the list of Check Setup has a short label, the repository as description, and the whole sentence as detail', () => {
   const text = 'Runs in api cannot be checked: no verify command is set in xdevAi.sdlc.verifyCommands or xdevAi.sdlc.repositoryVerifyCommands.';
-  const items = view.quickPickItems([
+  const items = setupFindingItems([
     { level: 'stop', code: 'shell', text: 'Git Bash could not start.' },
     { level: 'note', code: 'no-verify', text, repo: 'api' },
     { level: 'warn', code: 'same-account', text: 'Review runs on the same account.', task: 2 },
     { level: 'warn', code: 'service', text: 'The service is not used.', repo: '.' },
     { level: 'note', code: 'git-bash-holder', text: 'The Git Bash process could not start.' }
   ]);
-  assert.deepEqual(items.map(item => item.label), ['$(error) Shell cannot start', '$(info) No checks', '$(warning) Same account', '$(warning) Service', '$(info) Git Bash holder']);
+  assert.deepEqual(items.map(item => item.label), ['Shell cannot start', 'No checks', 'Same account', 'Service', 'Git Bash holder']);
+  assert.deepEqual(items.map(item => item.icon), ['error', 'info', 'warning', 'warning', 'info']);
   assert.deepEqual(items.map(item => item.description), [undefined, 'api', 'Task 2', 'workspace folder', undefined]);
   assert.equal(items[1].detail, text, 'the part that says what to set is not cut');
 });

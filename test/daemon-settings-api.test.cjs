@@ -91,7 +91,7 @@ describe('GET /api/settings', () => {
       const configuration = JSON.parse(readFileSync(join(__dirname, '..', 'package.json'), 'utf8')).contributes.configuration;
       const expected = (Array.isArray(configuration) ? configuration : [configuration]).flatMap(section => Object.keys(section.properties)).filter(key => key.startsWith('xdevAi.'));
       assert.ok(expected.length > 60);
-      assert.deepEqual(listed.json.settings.map(setting => setting.key), [...expected, 'xdevAi.web.terminalPort'], 'every key, in the order of package.json, then the daemon\'s own');
+      assert.deepEqual(listed.json.settings.map(setting => setting.key), [...expected, 'xdevAi.web.terminalPort', 'xdevAi.web.editorCommand'], 'every key, in the order of package.json, then the daemon\'s own');
 
       assert.deepEqual(byKey(listed, machine), {
         key: machine, scope: 'machine', type: 'string', default: '', locked: true,

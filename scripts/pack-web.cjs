@@ -81,10 +81,11 @@ function readme(version) {
   return `# @xdev-asia/ai-web
 
 xDev AI as a web page on your own computer, without VS Code: a small local daemon (a Node.js process) and a page in your browser with
-Terminals for Claude Code, Codex and Gemini CLI, Accounts with their quota, Projects with trust, and Settings.
+Squad and its Board, Terminals for Claude Code, Codex and Gemini CLI, Accounts with their quota, Projects with trust, and Settings.
 
-**Preview (${version}).** This is phase 1 of the standalone version: terminals, accounts, projects and settings. The Squad, Kanban and chat
-views of the VS Code extension are not in it yet.
+**Preview (${version}).** This is phase 2 of the standalone version: terminals, accounts, projects, settings, Squad with its SDLC workflow, and the
+MCP server. Of the VS Code extension it does not have yet: the project overview, API profiles and their chat, the knowledge repository, Notion,
+Spec Kit, the link to the operations web, the audit log page, and the question that agrees to a project's own commands (below).
 
 ## Use
 
@@ -104,6 +105,24 @@ With no command this starts the daemon when none runs and opens the page in your
 | \`import-settings <file>\` | Copy the \`xdevAi.*\` keys of a VS Code user \`settings.json\`; asks y/N for each key that names a program, or that MCP, observe or knowledge use |
 
 Every command takes \`--data <folder>\`; any other option is refused with the usage. \`xdev-ai --version\` prints the version. To install the command: \`npm install -g @xdev-asia/ai-web\`, then run \`xdev-ai\`.
+
+## Squad and MCP
+
+Add the project's folder in **Projects** and trust it, then choose it at the top of **Squad**. The view and the Board are those of the extension, with the
+same state when both use one data folder; a run that VS Code works on shows here as running elsewhere, and the other way round. In a project that is
+not trusted you can look at both, and Squad starts nothing; taking the trust back stops what runs there and closes its questions.
+A step goes on with every page closed, until the daemon stops; a step started in VS Code ends with its window.
+
+- **Questions come up on the page**, on every page that is open; the first answer counts. With no page open a question that changes something is refused,
+  and a confirmation that an MCP client waits for stays until a page opens.
+- **MCP.** Each trusted project has its own MCP server with its own token while \`xdevAi.mcp.autoStart\` is on or you start it in the **MCP** tab. The terminals of
+  the project get \`XDEV_AI_MCP_URL\` and \`XDEV_AI_MCP_TOKEN\`. "VS Code" in \`xdevAi.mcp.confirmIn\` means this page here. The projects share the setting of the fixed port, so
+  only the first server that starts has it: a client you start yourself finds the server of another project through the variables, not through the port.
+- **Open a run's folder.** Set \`xdevAi.web.editorCommand\` to a program such as \`code\`; without it the folder is only named.
+- **Commands from the project's own settings do not run yet.** Service, worktree set-up and check commands in the project's \`.vscode/settings.json\` or workspace file
+  need your agreement on this computer, and this page cannot ask for it yet: a step does not start where set-up or service commands wait, and the checks of a run fail
+  without running. An agreement given in VS Code does not count here. Commands in your own settings (**Settings**, level User) run without it, in a project
+  that has none of its own.
 
 ## On a server
 
@@ -166,7 +185,7 @@ async function buildPackage({ out = defaultOut } = {}) {
   await writeFile(join(out, 'THIRD-PARTY-NOTICES.txt'), `${notices.join('\n\n---\n\n')}\n\nThe page (dist/daemon/web/app.js) bundles the code listed in dist/daemon/web/app.js.LICENSE.txt.\n`);
 
   await mkdir(join(out, 'dist', 'daemon', 'web'), { recursive: true });
-  for (const name of ['app.js', 'app.css', 'app.js.LICENSE.txt']) await cp(join(dist, 'daemon', 'web', name), join(out, 'dist', 'daemon', 'web', name));
+  for (const name of ['app.js', 'app.css', 'view-theme.css', 'app.js.LICENSE.txt']) await cp(join(dist, 'daemon', 'web', name), join(out, 'dist', 'daemon', 'web', name));
   await cp(join(root, 'media'), join(out, 'media'), { recursive: true });
   await cp(join(root, 'LICENSE'), join(out, 'LICENSE'));
   await writeFile(join(out, 'README.md'), readme(rootPackage.version));

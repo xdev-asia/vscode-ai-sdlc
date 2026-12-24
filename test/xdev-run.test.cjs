@@ -396,18 +396,13 @@ test('review 5a: a Review step with filterOutput gets no xdev-run folder on PATH
   assert.ok(!seen.allowed.includes('xdev-run'));
 });
 
-test('review 5b: filterTestOutput is declared (boolean, default false, window) and workerSettings reads it into filterOutput', t => {
+test('review 5b: filterTestOutput is declared (boolean, default false, window) and workerSettings reads it into filterOutput', () => {
   const property = require('../package.json').contributes.configuration.properties['xdevAi.squad.filterTestOutput'];
   assert.deepEqual([property.type, property.default, property.scope], ['boolean', false, 'window']);
-  const Module = require('node:module');
-  const original = Module._load;
+  const { stubHost } = require('./stub-host.cjs');
+  const { squadSettings } = require('../dist/squad-settings.js');
   const config = {};
-  t.mock.method(Module, '_load', function (name, ...args) {
-    return name === 'vscode'
-      ? { workspace: { getConfiguration: () => ({ get: key => config[key] }), isTrusted: false, workspaceFolders: undefined, onDidChangeConfiguration: () => ({ dispose() {} }) }, window: {}, env: {} }
-      : original.call(this, name, ...args);
-  });
-  const { workerSettings } = require('../dist/squad-settings.js');
+  const workerSettings = role => squadSettings(stubHost({ settings: { 'xdevAi.squad.filterTestOutput': config.filterTestOutput }, trusted: false })).workerSettings(role);
   assert.equal(workerSettings('Implement').filterOutput, undefined, 'unset: off');
   config.filterTestOutput = false;
   assert.equal(workerSettings('Implement').filterOutput, undefined);

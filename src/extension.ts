@@ -13,7 +13,7 @@ import { registerRemoteReview } from './remote-review-command';
 import { registerSpecKit } from './spec-kit-command';
 import { registerNotion } from './notion-command';
 import { watchStaleWindow } from './stale-window';
-import { registerXdevMcp } from './mcp';
+import { registerXdevMcp } from './mcp-vscode';
 import { registerObserve } from './observe-command';
 import { registerOverview } from './overview-command';
 import { AuditLog } from './audit';

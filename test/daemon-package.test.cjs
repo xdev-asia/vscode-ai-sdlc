@@ -93,19 +93,20 @@ describe('the @xdev-asia/ai-web package', () => {
     assert.match(readFileSync(join(packed, 'dist', 'daemon', 'cli.js'), 'utf8'), /^#!\/usr\/bin\/env node\n/);
     const allowed = new Set([...builtinModules, ...builtinModules.map(name => `node:${name}`), '@lydell/node-pty', 'node-pty', 'bufferutil', 'utf-8-validate']);
     for (const file of ['dist/daemon/cli.js', 'dist/daemon/main.js', 'dist/daemon/pty-host-main.js', 'dist/workspace-key.js']) {
+      // A `require` inside a text is not one the file runs: ajv holds some, for the code it can write out.
       const source = readFileSync(join(packed, file), 'utf8');
-      for (const [, name] of source.matchAll(/\brequire\("([^"]+)"\)/g)) assert.ok(allowed.has(name), `${file} requires ${name}, which the package does not hold`);
+      for (const [, name] of source.matchAll(/(?<!['`])\brequire\("([^"]+)"\)/g)) assert.ok(allowed.has(name), `${file} requires ${name}, which the package does not hold`);
     }
   });
 
   test('npm pack takes the page, the media, the licenses and the notices of what is bundled, and nothing else', () => {
     const files = npmPack(packed, { dryRun: true }).files.map(file => file.path.replace(/\\/g, '/'));
     for (const file of ['package.json', 'README.md', 'LICENSE', 'THIRD-PARTY-NOTICES.txt', 'dist/daemon/cli.js', 'dist/daemon/main.js', 'dist/daemon/pty-host-main.js',
-      'dist/daemon/web/app.js', 'dist/daemon/web/app.css', 'dist/daemon/web/app.js.LICENSE.txt', 'dist/workspace-key.js', 'media/claude-quota.cjs', 'media/squad.js']) {
+      'dist/daemon/web/app.js', 'dist/daemon/web/app.css', 'dist/daemon/web/view-theme.css', 'dist/daemon/web/app.js.LICENSE.txt', 'dist/workspace-key.js', 'media/claude-quota.cjs', 'media/squad.js']) {
       assert.ok(files.includes(file), `${file} is in the package`);
     }
     assert.deepEqual(files.filter(file => !/^(dist|media)\//.test(file)).sort(), ['LICENSE', 'README.md', 'THIRD-PARTY-NOTICES.txt', 'package.json']);
-    assert.deepEqual(files.filter(file => file.startsWith('dist/')).filter(file => !/^dist\/(daemon\/(cli|main|pty-host-main)\.js|daemon\/web\/app\.(js|css|js\.LICENSE\.txt)|workspace-key\.js)$/.test(file)), []);
+    assert.deepEqual(files.filter(file => file.startsWith('dist/')).filter(file => !/^dist\/(daemon\/(cli|main|pty-host-main)\.js|daemon\/web\/(app\.(js|css|js\.LICENSE\.txt)|view-theme\.css)|workspace-key\.js)$/.test(file)), []);
     const size = npmPack(packed, { dryRun: true });
     console.log(`@xdev-asia/ai-web: ${size.size} bytes packed, ${size.unpackedSize} unpacked, ${size.entryCount} files`);
     const notices = readFileSync(join(packed, 'THIRD-PARTY-NOTICES.txt'), 'utf8');
@@ -159,7 +160,7 @@ describe('the @xdev-asia/ai-web package', () => {
       const configuration = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).contributes.configuration;
       const expected = (Array.isArray(configuration) ? configuration : [configuration]).flatMap(section => Object.keys(section.properties));
       assert.ok(expected.length > 50);
-      assert.deepEqual(settings.json.settings.map(setting => setting.key).sort(), [...expected, 'xdevAi.web.terminalPort'].sort(), 'the setting schemas come from the package.json of the package, and the daemon adds its own');
+      assert.deepEqual(settings.json.settings.map(setting => setting.key).sort(), [...expected, 'xdevAi.web.terminalPort', 'xdevAi.web.editorCommand'].sort(), 'the setting schemas come from the package.json of the package, and the daemon adds its own');
       const status = await run(process.execPath, [cli, 'status', '--data', data], { cwd: folder, timeout: 60_000 });
       assert.match(status.stdout, /runs at http:\/\/127\.0\.0\.1:\d+\//);
     });

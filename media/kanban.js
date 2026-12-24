@@ -310,7 +310,7 @@
   $('#approve-all').addEventListener('click', event => {
     if (event.currentTarget.disabled) return;
     event.currentTarget.disabled = true;
-    say('Approve all: waiting for your answer in VS Code…');
+    say('Approve all: waiting for your answer…');
     document.body.classList.add('pending');
     vscode.postMessage({ type: 'approveAll' });
   });

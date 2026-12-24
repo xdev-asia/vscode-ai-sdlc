@@ -187,8 +187,8 @@ export function insertChangelog(existing: string, entry: string): string {
   return [...lines.slice(0, first), block, '', ...lines.slice(first)].join('\n');
 }
 
-/** Where the yes to a gate was given: VS Code at this computer, an MCP client, or the operations web. */
-export type GateFrom = 'vscode' | 'mcp' | 'web';
+/** Where the yes to a gate was given: VS Code at this computer, the page of the daemon, an MCP client, or the operations web. */
+export type GateFrom = 'vscode' | 'page' | 'mcp' | 'web';
 
 /** One yes on a run: its plan was approved, or one of its repositories was merged, pushed, or deployed. */
 export interface RunGate {
@@ -478,7 +478,7 @@ function evidenceMarkdown(data: Evidence, workflow: Workflow, sha256: string): s
   const who = (gate: EvidenceGate) => automatic(gate) ? 'Squad (automatic)'
     : gate.what === 'stage' && !gate.from ? gate.noPerson ? 'a person, name not recorded' : cell(gate.by ?? '')
       : !gate.from ? 'not recorded' : gate.auto ? 'automatic (setting)' : gate.by ? cell(gate.by) : 'no name in git';
-  const where = (gate: EvidenceGate) => gate.from === 'vscode' ? 'VS Code' : gate.from === 'web' ? 'Operations web'
+  const where = (gate: EvidenceGate) => gate.from === 'vscode' ? 'VS Code' : gate.from === 'page' ? 'xDev AI page' : gate.from === 'web' ? 'Operations web'
     : gate.from === 'mcp' ? `MCP${gate.client ? ` (${cell(gate.client)})` : ''}` : automatic(gate) ? '—' : 'not recorded';
   const lines: string[] = [
     `# Evidence file${data.released ? '' : ' · Draft: not released'}`,

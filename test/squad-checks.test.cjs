@@ -787,18 +787,10 @@ test('A2 review: the chat normalises the escalation options as the settings read
 });
 
 test('A2 review: escalationOptions reads the settings, ignores what is not valid, and keeps at most 10 models', () => {
-  const Module = require('node:module');
-  const load = Module._load;
-  const noop = () => ({ dispose() {} });
+  const { stubHost } = require('./stub-host.cjs');
+  const { squadSettings } = require('../dist/squad-settings.js');
   let config = {};
-  const base = {
-    EventEmitter: class { constructor() { this.event = noop; } fire() {} dispose() {} },
-    workspace: { isTrusted: true, workspaceFolders: [], getConfiguration: () => ({ get: key => config[key] }), onDidChangeConfiguration: noop, onDidGrantWorkspaceTrust: noop, onDidChangeWorkspaceFolders: noop }
-  };
-  const vscode = new Proxy(base, { get: (target, key) => key in target ? target[key] : new Proxy(function () {}, { get: () => noop, apply: noop }) });
-  Module._load = function (name, ...args) { return name === 'vscode' ? vscode : load.call(this, name, ...args); };
-  let read;
-  try { read = require('../dist/squad-settings.js').escalationOptions; } finally { Module._load = load; }
+  const read = () => squadSettings(stubHost({ settings: Object.fromEntries(Object.entries(config).map(([key, value]) => [`xdevAi.squad.${key}`, value])) })).escalationOptions();
   assert.deepEqual(read(), { escalateOnRetry: 'off', escalationMaxEffort: 'high', escalationModels: [] });
   config = { escalateOnRetry: 'effort+model', escalationMaxEffort: 'XHIGH', escalationModels: ['haiku', 'a b', 7, ...Array.from({ length: 12 }, (_, index) => `m${index}`)] };
   const got = read();

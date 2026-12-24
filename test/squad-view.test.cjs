@@ -112,7 +112,8 @@ function squadWithRun(t, answer = () => undefined, settings = {}, { workflow, pl
     },
     lm: { registerTool: () => disposable },
     Uri: { joinPath: (...parts) => ({ path: parts.join('/') }) },
-    ViewColumn: { Active: 1, Beside: 2 }
+    ViewColumn: { Active: 1, Beside: 2 },
+    TerminalExitReason: { Unknown: 0, Shutdown: 1, Process: 2, User: 3, Extension: 4 }
   };
   const originalLoad = Module._load;
   t.mock.method(Module, '_load', function (name, ...args) {
@@ -139,7 +140,7 @@ function squadWithRun(t, answer = () => undefined, settings = {}, { workflow, pl
     });
     receive(message);
   });
-  return { chat, audit, dialogs, errors, infos, handlers, press, repo, root, sh, view: api.provider, api };
+  return { chat, audit, dialogs, errors, infos, handlers, press, repo, root, sh, view: api.provider.controller, api };
 }
 
 test('the button of the knowledge line runs its command, and the chat is not held while Choose waits for a pick', { timeout: 60_000 }, async t => {
@@ -282,7 +283,7 @@ test('Resume in terminal gives a Claude Code session the knowledge repository, a
 
   // The step of the session is done, so the end of the terminal compares the folder; another terminal's end does not.
   seen = 'second';
-  close({ name: 'another terminal' });
+  close({ name: 'another terminal', creationOptions: {} });
   assert.equal(closers.size, 1);
   close(terminal);
   const changed = `The knowledge repository changed while the Implement session resumed in a terminal was open. Workers must not change it: check kb with git status.`;
@@ -723,12 +724,11 @@ test('the board answers with a fallback text that fits the message when somethin
   squadWithRun(t);
   const { receiveBoardMessage } = require('../dist/squad-messages.js');
   const posted = [];
-  const panel = { webview: { postMessage: async message => { posted.push(message); return true; } } };
   const view = { postBoard() {}, async approveAll() { throw 'no'; }, async moveCard() { throw 'no'; }, async requestFromTeamCard() { throw 'no'; } };
   for (const [message, text] of [
     [{ type: 'approveAll' }, 'Could not approve all.'], [{ type: 'move', id: 'x', to: 'done' }, 'Could not move the task.'], [{ type: 'teamRequest', id: 'x' }, 'The board could not do that.']
   ]) {
-    await receiveBoardMessage(view, panel, message);
+    await receiveBoardMessage(view, reply => posted.push(reply), message);
     assert.equal(posted.at(-1).error, text, message.type);
   }
 });

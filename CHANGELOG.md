@@ -6,16 +6,22 @@
 
 - The desktop app shows a menu item "Version X is available: Download" when a newer desktop release exists on GitHub (checked at start and every 24 hours; nothing is installed by itself). Turn it off with `"checkUpdates": false` in `desktop.json`.
 - **The standalone daemon (preview) can be used on a server, through an SSH tunnel.** `xdev-ai open --print` prints the address with its one-time code instead of opening a browser; on Linux without a display `start` and `open` start no browser and say so. The new setting `xdevAi.web.terminalPort` (the daemon's own, 0 by default) keeps the port of the terminals, so that a tunnel can name it. `xdev-ai status` shows that port, the `ssh` command that reaches the daemon from another computer, why the terminals do not run, and a warning when other users may read the data folder.
+- **Squad, its Board and the SDLC workflow are in the page of the standalone daemon and the desktop app (preview).** Choose a trusted project at the top of **Squad**: a request, the plan, the workers, the review, and merge, push and deploy work as in VS Code, with the questions on the page. The state is that of the extension when both use one data folder. Not there yet: agreeing to the service, set-up and check commands of a project's own settings, so those commands do not run from the page.
+- **Each trusted project of the standalone daemon has its own MCP server and token.** The project's terminals get its address and token, and the page asks for the confirmations.
+- **`xdevAi.web.editorCommand`** (standalone daemon): the program that opens the folder of a run, such as `code`.
 - **The standalone daemon and the desktop app find xDev AI's data in code-server**, so accounts and runs are shared with the extension there.
 
 ### Changed
 
+- **Squad asks before more of what changes your repositories, settings or accounts**, in VS Code and on the page: approving a plan (the button and the board), combining runs, finishing a run, syncing the team board, changing an MCP setting, saving a project setting, and saving skills while they are written to the account folders.
+- **The evidence file names a yes given on the page of the standalone daemon as “xDev AI page”.**
 - **On a computer with both VS Code and code-server, the standalone daemon asks which data folder to use** (`--data`), and the desktop app shows its dialog, as with several editors before.
 - **On a computer with code-server's data folder only, the standalone daemon now uses that one** instead of its own. If it was used with its own folder before, it says so and names the `--data` that goes on with it.
 - **A new data folder of the standalone daemon can be read by its owner only.** One that exists keeps its mode.
 
 ### Fixed
 
+- **The question of Discard Changes on a finished run reads right again:** it ended with “A new local commit records view.”
 - **A relative `--data` of the standalone daemon works for the terminals too.** They did not start, because the terminal host looked for that folder in the home folder.
 - **`xdev-ai stop --terminals` ends the terminal host also right after a start, or while another `stop` is under way.** It could fail, or find nothing, and leave that program running.
 

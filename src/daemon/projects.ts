@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { parse, type ParseError } from 'jsonc-parser';
 import { isTrusted, trustFile } from './accounts';
 import { writePrivateFile } from './private-file';
+import { emitter } from '../host-event';
 
 export const projectsFile = 'projects.json';
 
@@ -100,6 +101,9 @@ export function workspaceFolders(file: string): string[] {
 export class DaemonProjects {
   private readonly projects: string;
   private readonly trustPath: string;
+  private readonly changes = emitter<void>();
+  /** A project was added or removed, or the trust of a folder changed: it can change the trust of another project inside that folder. */
+  readonly onDidChange = this.changes.event;
 
   constructor(private readonly options: DaemonProjectsOptions) {
     this.projects = join(options.dataFolder, projectsFile);
@@ -118,6 +122,7 @@ export class DaemonProjects {
     if (!paths.some(known => samePath(known, path))) {
       if (paths.length >= projectLimit) throw new ProjectsError(400, `At most ${projectLimit} projects.`);
       this.writeProjects([...paths, path]);
+      this.changes.fire();
     }
     const all = this.paths();
     return { project: await this.view(all.find(known => samePath(known, path)) ?? path), warnings: await this.warnings(all) };
@@ -135,6 +140,7 @@ export class DaemonProjects {
       const next = value.folders.filter(entry => typeof entry !== 'string' || !folders.some(folder => samePath(entry, folder)));
       if (next.length !== value.folders.length) writePrivateFile(this.trustPath, JSON.stringify({ ...value, folders: next }, null, 2));
     }
+    this.changes.fire();
     return { removed: true };
   }
 
@@ -166,7 +172,18 @@ export class DaemonProjects {
       ? [...known, ...folders.filter(folder => !known.some(entry => typeof entry === 'string' && samePath(entry, folder)))]
       : known.filter(entry => typeof entry !== 'string' || !folders.some(folder => samePath(entry, folder)));
     if (existsSync(this.trustPath) || next.length) writePrivateFile(this.trustPath, JSON.stringify({ ...value, folders: next }, null, 2));
+    this.changes.fire();
     return { project: await this.view(path) };
+  }
+
+  /** Whether every one of these folders is trusted now, and there is at least one. */
+  trusted(folders: readonly string[]): boolean {
+    return folders.length > 0 && folders.every(folder => isTrusted(this.options.dataFolder, folder));
+  }
+
+  /** Whether the path is still a project the person added. */
+  has(path: string): boolean {
+    return this.paths().some(known => samePath(known, path));
   }
 
   /** The folders a project trusts for itself: its own path, or the folders of its workspace file. */
@@ -236,7 +253,7 @@ export class DaemonProjects {
     const name = basename(path) || path;
     if (!kind) return { path, name, kind: workspaceFile.test(path) ? 'workspace' : 'folder', folders: [], trusted: false, missing: true };
     const folders = kind === 'folder' ? [path] : workspaceFolders(path);
-    return { path, name, kind, folders, trusted: folders.length > 0 && folders.every(folder => isTrusted(this.options.dataFolder, folder)), missing: false };
+    return { path, name, kind, folders, trusted: this.trusted(folders), missing: false };
   }
 
   /** Part 3.8: a folder reached by two paths gets two workspace keys, so the page says so. */

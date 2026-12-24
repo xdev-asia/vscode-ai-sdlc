@@ -89,12 +89,18 @@ function SettingEditor({ view, level, onChange }: { view: SettingView; level: Se
 
 /** Settings at the user level and the chosen project's workspace level (spec part 3.7). */
 /** `signInAgain` is `sessionTexts(userAgent).signInAgain`: the command in a browser, the app menu in the desktop app. */
-export function SettingsPage({ onSignOut, signInAgain }: { onSignOut: (everywhere: boolean) => Promise<void>; signInAgain: string }): ReactNode {
+export function SettingsPage({ onSignOut, signInAgain, startQuery = '', startProject = '' }: {
+  onSignOut: (everywhere: boolean) => Promise<void>;
+  signInAgain: string;
+  /** What the settings are filtered by, and whose they are, when the daemon sent the person here. */
+  startQuery?: string;
+  startProject?: string;
+}): ReactNode {
   const api = useApi();
   const projects = useLoad(() => api.get<ProjectsAnswer>('/api/projects'), []);
-  const [project, setProject] = useState('');
+  const [project, setProject] = useState(startProject);
   const [level, setLevel] = useState<SettingLevelName>('user');
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(startQuery);
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   const { state, reload, set } = useLoad(
     () => api.get<SettingsAnswer>(`/api/settings${project ? `?project=${encodeURIComponent(project)}` : ''}`), [project]

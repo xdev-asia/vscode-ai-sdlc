@@ -14,6 +14,7 @@ import { applyEdits, modify, parse, type ParseError } from 'jsonc-parser';
 import { makeDataFolder } from './paths';
 import { checkSettingValue, lockedSetting, type SettingSchema } from '../mcp-settings';
 import { memoryFolderKey, memoryFolderUserLevelRefusal } from '../memory-folder';
+import { emitter } from '../host-event';
 
 export const userSettingsFile = 'settings.json';
 
@@ -68,6 +69,9 @@ export function readScopes(packageJson = join(__dirname, '..', '..', 'package.js
 /** The setting that fixes the port of the terminal streams (docs/specs/2026-12-22-standalone-server-design.md, part 2). */
 export const terminalPortKey = 'xdevAi.web.terminalPort';
 
+/** The setting that names the program `Open folder` starts, with the folder as its last argument. */
+export const editorCommandKey = 'xdevAi.web.editorCommand';
+
 /** Settings of the daemon alone. They are not in package.json, so VS Code does not list settings that mean nothing there. */
 const daemonSettings: [string, SettingInfo][] = [
   [terminalPortKey, {
@@ -75,6 +79,13 @@ const daemonSettings: [string, SettingInfo][] = [
     schema: {
       type: 'integer', minimum: 0, maximum: 65_535,
       description: 'The port of the terminal streams on 127.0.0.1. 0 takes a free one at each start of the terminal host. Set it to reach this daemon through an SSH tunnel. Used after `xdev-ai stop --terminals` and `xdev-ai start`.'
+    }
+  }],
+  [editorCommandKey, {
+    scope: 'machine', default: '',
+    schema: {
+      type: 'string',
+      description: 'The program that opens the folder of a run on this computer, such as `code` or `cursor`: a name on the PATH or an absolute path, without arguments. The folder is its only argument. Empty: folders are not opened.'
     }
   }]
 ];
@@ -117,7 +128,28 @@ export interface DaemonSettingsOptions {
   packageJson?: string;
 }
 
+/** An object over another one, as VS Code joins the levels of a setting: a key of the upper level wins, and the others stay. */
+function joined(under: unknown, over: unknown): unknown {
+  if (over === undefined) return under;
+  if (!isObject(under) || !isObject(over)) return over;
+  const result: Record<string, unknown> = { ...under };
+  for (const [key, value] of Object.entries(over)) result[key] = Object.hasOwn(under, key) ? joined(under[key], value) : value;
+  return result;
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+
+export interface DaemonSettingChange {
+  key: string;
+  level: SettingLevel;
+  /** The project whose workspace level changed: a folder, or a `.code-workspace` file. */
+  project?: string;
+}
+
 export class DaemonSettings {
+  private readonly changes = emitter<DaemonSettingChange>();
+  /** A setting written through this object. A file edited by hand is read at the next `get`, without an event. */
+  readonly onDidChange = this.changes.event;
   private readonly scopes: Map<string, SettingInfo>;
   private readonly file: string;
 
@@ -126,10 +158,13 @@ export class DaemonSettings {
     this.scopes = new Map([...readScopes(options.packageJson), ...daemonSettings]);
   }
 
-  /** The workspace value if the setting may have one, else the user value, else the default; `undefined` when none is set. */
+  /**
+   * The workspace value if the setting may have one, else the user value, else the default; `undefined` when none is set. The levels of
+   * an object are joined key by key, as VS Code does.
+   */
   get<T = unknown>(key: string, project?: string): T | undefined {
     const { workspace, user, default: fallback } = this.inspect(key, project);
-    return (workspace !== undefined ? workspace : user !== undefined ? user : fallback) as T | undefined;
+    return joined(joined(fallback, user), workspace) as T | undefined;
   }
 
   /**
@@ -233,11 +268,20 @@ export class DaemonSettings {
   async set(key: string, value: unknown, level: SettingLevel = 'user', project?: string): Promise<void> {
     if (!validSettingKey(key)) throw new SettingsError(400, 'Only xdevAi.* settings can be written.');
     if (level === 'user' && key === memoryFolderKey && value !== undefined) throw new SettingsError(400, memoryFolderUserLevelRefusal);
-    if (level === 'user') return this.write(this.file, [key], value);
-    if (!project) throw new SettingsError(400, 'The workspace level needs a project.');
-    if (!this.workspaceAllowed(key)) throw new SettingsError(400, `${key} is read from the user level only.`);
-    if (isWorkspaceFile(project)) return this.write(project, ['settings', key], value, true);
-    return this.write(join(project, '.vscode', 'settings.json'), [key], value, true);
+    if (level === 'user') this.write(this.file, [key], value);
+    else {
+      if (!project) throw new SettingsError(400, 'The workspace level needs a project.');
+      if (!this.workspaceAllowed(key)) throw new SettingsError(400, `${key} is read from the user level only.`);
+      if (isWorkspaceFile(project)) this.write(project, ['settings', key], value, true);
+      else this.write(join(project, '.vscode', 'settings.json'), [key], value, true);
+    }
+    this.changes.fire({ key, level, ...(level === 'workspace' ? { project } : {}) });
+  }
+
+  /** The schemas of the settings of package.json, for the settings tools of MCP. The daemon's own settings are the person's alone. */
+  schemas(): Record<string, SettingSchema> {
+    const own = new Set(daemonSettings.map(([key]) => key));
+    return Object.fromEntries([...this.scopes].filter(([key]) => !own.has(key)).map(([key, { schema }]) => [key, schema]));
   }
 
   /** Whether the setting may be set in a workspace: package.json lists it and its scope is not `machine` or `application`. */
