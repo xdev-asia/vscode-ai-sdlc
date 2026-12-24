@@ -33,6 +33,11 @@ export interface HostSettings {
   get<T>(key: string, defaultValue: T): T;
   /** `folder` is a folder's uri string (HostFolder.uri); without it the workspace level is read. */
   inspect<T = unknown>(key: string, folder?: string): InspectedValue<T> | undefined;
+  /**
+   * Runs `read`, which does not wait for anything, with every setting of one moment. A host that opens the settings file at each call
+   * has it: a value read before a pull and its levels read after it would make the project's value look like the person's own.
+   */
+  together?<T>(read: () => T): T;
   /** `folder` is required for the `folder` level. */
   update(key: string, value: unknown, level: SettingLevel, folder?: string): PromiseLike<void>;
   readonly onDidChange: HostEvent<SettingsChange>;
@@ -134,6 +139,8 @@ export interface NotifyOptions {
   modal?: boolean;
   /** More text under the message. Shown with `modal`; a host may drop it for another message. */
   detail?: string;
+  /** Aborted when the message is no longer true: a host that keeps notices on the screen takes it away. VS Code hides them by itself. */
+  over?: AbortSignal;
 }
 
 export interface PickItem {

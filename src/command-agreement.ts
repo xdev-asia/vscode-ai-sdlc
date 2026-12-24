@@ -1,6 +1,6 @@
 import { createHash, createHmac } from 'node:crypto';
 import { posix, win32 } from 'node:path';
-import { entryText, readService, serviceEntry } from './squad-services';
+import { entryText, readService, serviceEntry, visible } from './squad-services';
 
 /**
  * The agreement of a person at this computer to the commands that xDev AI runs by itself (S9,
@@ -231,7 +231,7 @@ export function partsText(parts: readonly AgreementPart[]): string {
 
 /** The title of the question for one repository. */
 export function agreementTitle(repo: string, kind: CommandKind = 'services'): string {
-  return `Let xDev AI run the ${commandsNoun(kind)} of ${repositoryLabel(repo)}?`;
+  return `Let xDev AI run the ${commandsNoun(kind)} of ${visible(repositoryLabel(repo))}?`;
 }
 
 export const agreementEnd = 'xDev AI runs these commands on this computer at each step of a run and for its checks, and again without a question until they change.';
@@ -262,7 +262,7 @@ export function agreementText(repo: string, terms: AgreedService, agreed: Agreed
   }
   return {
     title: agreementTitle(repo),
-    detail: `They come from ${source}, which the repository can carry.\n\n${lines.join('\n')}\n\n${agreementEnd}`
+    detail: `They come from ${visible(source)}, which the repository can carry.\n\n${lines.map(visible).join('\n')}\n\n${agreementEnd}`
   };
 }
 
@@ -320,7 +320,7 @@ export const settingAgreementSentence = 'Your yes is also this computer\'s agree
 /** One line of a confirmation of xdev_settings_set is cut at 200 characters (`quoted` in squad-services.ts). */
 const lineLimit = 200;
 const plainName = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const whole = (item: unknown) => typeof item !== 'string' && typeof item !== 'number' ? true : JSON.stringify(String(item)).length <= lineLimit;
+const whole = (item: unknown) => typeof item !== 'string' && typeof item !== 'number' ? true : visible(JSON.stringify(String(item))).length <= lineLimit;
 
 /**
  * Whether the confirmation of xdev_settings_set shows every part of a services value whole: no repository key, command
@@ -356,7 +356,7 @@ export interface WrittenFolder { repo: string; key: string; folder: string }
  * to (part 1). A repository whose folder is not shown is not agreed to.
  */
 export function folderLines(folders: readonly WrittenFolder[]): string[] {
-  return folders.map(item => `${JSON.stringify(item.key)} folder: ${item.folder}`);
+  return folders.map(item => visible(`${JSON.stringify(item.key)} folder: ${item.folder}`));
 }
 
 /** The longest text of a question an MCP client is shown whole (`detail` of a confirmation in src/mcp.ts). */
@@ -427,4 +427,6 @@ export interface SquadCommandAgreement {
   withdrawal(): Promise<{ title: string; detail: string; agreed: AgreementOf[] }>;
   /** Clears every agreement of this workspace. */
   withdraw(via: 'user' | 'mcp'): Promise<AgreementOf[]>;
+  /** Asks the person here: for each entry that waits, one question after the other, or whether every agreement is taken back. */
+  ask(question: 'review' | 'withdraw'): Promise<void>;
 }

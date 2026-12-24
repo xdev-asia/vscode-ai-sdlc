@@ -2,6 +2,7 @@ import { roles, noteLimit, taskLimit, taskStatuses } from './squad';
 import { chatPromptLimit } from './squad-chat';
 import { skillDescriptionLimit, skillInstructionsLimit, skillNameLimit, squadTools } from './squad-customizations';
 import { memoryTextLimit } from './squad-memory';
+import { reviewTitle } from './command-agreement';
 import { workflowBriefLimit, workflowOutputLimit, workflowStages } from './workflow';
 
 /**
@@ -249,6 +250,12 @@ export function squadPage({ cspSource, nonce, script, chatScript, workspaceScrip
       <div class="workspace-heading"><h2 id="project-name">Project</h2><button type="button" id="project-edit">Edit project settings</button></div>
       <p class="subtle">Squad roles, runs, memory, and these settings belong to this project. Values set in the project's <code>.vscode/settings.json</code> are marked “project”; the rest come from your user settings or defaults.</p>
       <dl id="project-settings" class="project-settings"></dl>
+    </section>
+    <section class="detail">
+      <div class="workspace-heading"><h2>Commands of this project</h2><button type="button" id="project-review">${reviewTitle}</button></div>
+      <p class="subtle">Squad runs the check, worktree set-up and service commands of a project by itself. Those that come from the project's own settings run on this computer only after you read them and agree; a change asks again.</p>
+      <ul id="project-commands" class="workspace-list"></ul>
+      <div class="actions"><button type="button" id="project-withdraw">Withdraw agreement…</button></div>
     </section>
     <section class="detail">
       <div class="workspace-heading"><h2>MCP servers for workers</h2><button type="button" id="project-open-mcp">Open the MCP tab</button></div>

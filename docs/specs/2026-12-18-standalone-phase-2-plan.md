@@ -709,8 +709,5 @@ What was built follows the parts above, except:
 | 8.2 | The question about a plan says who approves its steps | The frame sends it with the approval |
 | 8.1 | `workspace.approve` does not ask: approving Release commits the changelog in the worktrees of the runs, and comments on the issue only when that setting is on; it does not merge or push | Read in the code, as 8.2 asked |
 
-**Found while building, not part of phase 2.** The service, worktree set-up and check commands of a project's own settings (`.vscode/settings.json`, the workspace file) need an
-agreement that `command-agreement-command.ts` asks for and keeps; the design ports that file in phase 3. Until then the daemon reads every such command as not agreed to, and nothing on the
-page or over its MCP server can agree: `xdev_squad_agree_commands` answers that it is not available. A step does not start where service or set-up commands wait, and the checks of a run
-fail without running, so the Verify stage of such a project cannot pass from the page. Commands at the user level need no agreement.
-Run in the daemon: a project with set-up and check commands of its own reads both as `needed`, and a user-level check list reads as `own`. What a step and the checks do then was read in `squad-run.ts` and `command-agreement.ts`, not run in the daemon.
+**Found while building, not part of phase 2.** The commands of a project's own settings need an agreement that only `command-agreement-command.ts` asked for, so none of them ran in the daemon.
+Built after W1 by [its own plan](2026-12-23-page-command-agreement-plan.md).

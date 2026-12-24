@@ -63,9 +63,11 @@ function hostSettings({ project, settings }: DaemonHostParts): HostSettings & Ho
     get<T>(key: string, defaultValue?: T) {
       return (settings.get<T>(key, scope()) ?? defaultValue) as T;
     },
+    together: read => settings.together(read),
     inspect<T>(key: string, folder?: string) {
       const { default: defaultValue, user, workspace } = settings.inspect(key, scope());
-      const own = folder === undefined ? undefined : folderScope(folder);
+      // With several folders VS Code reads a folder's own file only for the settings that each folder may set.
+      const own = folder === undefined || (project.kind === 'workspace' && !settings.perFolder(key)) ? undefined : folderScope(folder);
       return {
         defaultValue: defaultValue as T | undefined, userValue: user as T | undefined, workspaceValue: workspace as T | undefined,
         workspaceFolderValue: (own === undefined ? undefined : settings.inspect(key, own).workspace) as T | undefined

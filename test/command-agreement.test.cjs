@@ -267,3 +267,25 @@ test('xdev_settings_set agrees to what the written value gives each repository, 
   assert.equal(listShownWhole({ api: ['pytest'], [`k${'k'.repeat(250)}`]: ['x'] }), false);
   assert.equal(listShownWhole(null), false);
 });
+
+test('a character that hides or turns the text of a command is written out in the question; what is kept has it as it is', () => {
+  const { listAgreementText } = require('../dist/command-agreement-lists.js');
+  const command = 'npm test\u202e # \u200bharmless\u2028next';
+  const list = { root: '/work\u202e/app', commands: [command] };
+  const asked = listAgreementText('checks', 'api\u202e', list, { root: '/work/app', commands: ['npm\u2066 test'] }, 'the workspace settings');
+  assert.match(asked.detail, /npm test\\u\{202e\} # \\u\{200b\}harmless\\u\{2028\}next/);
+  assert.match(asked.detail, /was:.*npm\\u\{2066\} test/s);
+  const entry = agreementText('api', { root: '/work/app', start: command, env: { 'A\u202eB': 'x' } }, undefined);
+  for (const text of [asked.title, asked.detail, entry.detail]) assert.doesNotMatch(text, /[\u200b\u2028\u202e\u2066]/);
+  assert.equal(list.commands[0], command);
+  // The confirmation of xdev_settings_set writes them out too, and a line that is cut because of it is no agreement.
+  const { commandBlock } = require('../dist/squad-services.js');
+  const { listShownWhole } = require('../dist/command-agreement.js');
+  assert.match(commandBlock('xdevAi.sdlc.verifyCommands', [command]).text, /npm test\\u\{202e\} #/);
+  assert.equal(listShownWhole([command]), true);
+  const long = `npm test ${'\u200b'.repeat(40)}x`;
+  assert.match(commandBlock('xdevAi.sdlc.verifyCommands', [long]).text, /…/);
+  assert.equal(listShownWhole([long]), false);
+  // Tabs, accents and other scripts are text.
+  assert.match(listAgreementText('checks', 'api', { root: '/work/dự án', commands: ['echo\t"日本"'] }, undefined, 'x').detail, /dự án[^]*echo\t"日本"/);
+});

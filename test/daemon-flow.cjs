@@ -61,7 +61,13 @@ async function openFlow(t, { tasks = [{ role: 'Implement', brief: 'Write NEW.md'
     /** What the frame was told last. */
     const state = () => tab.got.findLast(({ channel, message }) => channel === 'view:squad' && message?.type === 'state')?.message;
     /** The errors the frame was given; none is expected, so a wait ends at once with the reason. */
-    const refused = () => tab.got.filter(({ message }) => message?.error).map(({ message }) => message.error);
+    const refused = () => tab.got.filter(({ message }) => message?.error).map(({ message }) => message.error).slice(expected);
+    let expected = 0;
+    /** The one refusal a test does expect. */
+    const refusal = async pattern => {
+      assert.match(await until(() => refused()[0], String(pattern), 30_000), pattern);
+      expected++;
+    };
     const settled = action => until(() => { assert.deepEqual(refused(), []); return tab.got.findLast(({ message }) => message?.type === 'chatSettled' && message.action === action)?.message; }, `the answer to ${action}`, 30_000);
     /** Answers the dialog whose title fits with its first button. */
     const yes = async title => {
@@ -78,21 +84,24 @@ async function openFlow(t, { tasks = [{ role: 'Implement', brief: 'Write NEW.md'
     tab.send({ channel: 'view:squad', type: 'visible', project: path, visible: true });
     say({ type: 'ready' });
     await until(state, 'the state');
-    return { tab, say, state, refused, settled, yes, run, start };
+    return { tab, say, state, refused, refusal, settled, yes, run, start };
   };
-  /** Gives every role the account, sends a request, and approves the plan Lead makes of it. */
-  const planned = async ({ say, state, yes, run }) => {
+  /** Gives every role the account and sends a request: the plan Lead makes of it. */
+  const requested = async ({ say, state }) => {
     const account = await until(() => state().accounts[0]?.id, 'the account');
     say({ type: 'assignAll', account });
     await until(() => state().seats.Implement?.account === account, 'the seats');
     say({ type: 'squadChat', action: 'send', text: 'Add a page about new things' });
-    const plan = await until(() => state().teamChat.plan, 'the plan of Lead', 30_000);
+    return until(() => state().teamChat.plan, 'the plan of Lead', 30_000);
+  };
+  const approved = async ({ say, yes, run, refused }, plan) => {
     say({ type: 'squadChat', action: 'approve', id: plan.id, approver: 'human' });
     await yes(/^Approve this plan of \d+ tasks?\?$/);
-    await until(run, 'the run', 30_000);
+    await until(() => { assert.deepEqual(refused(), []); return run(); }, 'the run', 30_000);
     return plan;
   };
-  return { ...daemon, path, git, visit, planned };
+  const planned = async page => approved(page, await requested(page));
+  return { ...daemon, path, git, visit, requested, approved, planned };
 }
 
 module.exports = { openFlow, until };

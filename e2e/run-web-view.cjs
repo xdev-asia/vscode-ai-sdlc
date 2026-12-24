@@ -58,6 +58,8 @@ async function main() {
   if (shots) mkdirSync(shots, { recursive: true });
   const git = (...args) => execFileSync('git', ['-c', 'user.name=e2e', '-c', 'user.email=e2e@example.com', ...args], { cwd: project, stdio: 'ignore' });
   writeFileSync(join(project, 'README.md'), '# Shop\n');
+  mkdirSync(join(project, '.vscode'));
+  writeFileSync(join(project, '.vscode', 'settings.json'), JSON.stringify({ 'xdevAi.sdlc.verifyCommands': ['npm test'] }));
   git('init', '-b', 'main'); git('add', '.'); git('commit', '-m', 'start');
   const daemon = await startDaemon({ data, port: 0, log: () => {}, ptyHost: false });
   let browser, cdp, shot = async () => {};
@@ -122,6 +124,18 @@ async function main() {
     await shot('dialog-dark');
     await press('Merge');
     assert.equal(await answer, 'Merge');
+
+    // The project brings a check command: the tab says so, and its button asks in the page, outside the frame.
+    await run(`document.getElementById('show-project').click()`, squad);
+    const commands = () => run(`document.getElementById('project-commands').textContent`, squad);
+    await until(async () => /Check commands · the project folder.*not agreed to yet/.test(await commands()), 'the commands on the Project tab');
+    await run(`document.getElementById('project-review').click()`, squad);
+    await until(() => run(`/Let xDev AI run the check commands/.test(document.querySelector('[role="alertdialog"]')?.textContent) && /npm test/.test(document.querySelector('[role="alertdialog"] .app-detail').textContent)`), 'the question');
+    await shot('agree-dark');
+    await press('Agree');
+    await until(async () => /agreed to on this computer/.test(await commands()), 'the agreement on the tab');
+    await run(`document.getElementById('project-commands').scrollIntoView({ block: 'center' })`, squad);
+    await shot('project-dark');
 
     await run(`document.querySelector('[aria-label="Light"], [title="Light"]').click()`);
     await until(() => run(`getComputedStyle(document.body).backgroundColor === 'rgb(246, 247, 249)'`, squad), 'the light theme in the frame');

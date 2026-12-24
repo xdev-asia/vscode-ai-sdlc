@@ -6,6 +6,7 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { stubHost } = require('./stub-host.cjs');
+const { createCommandAgreement } = require('../dist/command-agreement-ask.js');
 const { createXdevMcp } = require('../dist/mcp.js');
 const { SquadController } = require('../dist/squad-controller.js');
 const { receiveBoardMessage, receiveViewMessage } = require('../dist/squad-messages.js');
@@ -31,7 +32,7 @@ const table = {
     free: ['report', 'stop', 'copy', 'dismissGone', 'openArtifact', 'openArtifactLink', 'manageMcp', 'nativeTools', 'nativeSkills']
   },
   mcp: { asks: ['setup', 'set', 'rotate'], inside: [], free: ['start', 'stop', 'restart', 'copy', 'audit'] },
-  project: { asks: ['saveSetting', 'applyPreset', 'addMcp', 'removeMcp', 'cleanStorage'], inside: [], free: ['editSettings', 'openMcpFile', 'checkStorage'] },
+  project: { asks: ['saveSetting', 'applyPreset', 'addMcp', 'removeMcp', 'cleanStorage', 'reviewCommands', 'withdrawCommands'], inside: [], free: ['editSettings', 'openMcpFile', 'checkStorage'] },
   role: { asks: [], inside: [], free: ['save', 'handoff', 'copy', 'terminal', 'usage', 'run', 'stop'] },
   board: { asks: ['move', 'teamRequest', 'teamStage', 'teamSync', 'approveAll'], inside: [], free: ['ready', 'open', 'watch', 'unwatch', 'teamSettings'] }
 };
@@ -87,6 +88,14 @@ const team = ({ change }) => ({
     docOf: () => ({ member: { id: 'sam', name: 'Sam' }, plan: { tasks: [] }, workflow: { stage: 'Design', draft: 'x' } })
   }
 });
+/** A check command in the settings of the project, with the agreement to it that a daemon or a window keeps; `agreed` agrees to it first. */
+const projectCommands = agreed => async ({ host, did, controller: { teamChat } }) => {
+  await host.settings.update('xdevAi.sdlc.verifyCommands', ['npm test'], 'workspace');
+  createCommandAgreement(host, teamChat, { record: (_by, action) => { did.push([action]); } });
+  if (!agreed) return;
+  const [item] = await teamChat.commandAgreement.pending();
+  await teamChat.commandAgreement.agree(item.commands, item.repo, item.terms, 'user');
+};
 /** What each message that asks changes after a yes. `yes` are the answers that agree; a function gets the options of the question. */
 const agree = (_level, _text, options) => options?.buttons?.[0];
 const cases = {
@@ -123,6 +132,8 @@ const cases = {
     saveSetting: { message: { key: 'xdevAi.squad.baseBranch', value: 'main' }, does: 'settings.update', refusal: /Not saved/ },
     applyPreset: { message: {}, members: { setupPresetChanges: async () => ({ intro: 'x', changes: [{ key: 'xdevAi.squad.baseBranch', label: 'Base', from: '', to: 'main' }] }) }, does: 'settings.update' },
     addMcp: { message: {}, files: { '.mcp.json': JSON.stringify({ mcpServers: { db: { command: 'db' } } }) }, yes: { pick: items => items[0], input: () => 'query', pickMany: items => items.slice(0, 1) }, does: 'settings.update' },
+    reviewCommands: { message: {}, before: projectCommands(false), does: 'commands_agree' },
+    withdrawCommands: { message: {}, before: projectCommands(true), does: 'commands_withdraw' },
     removeMcp: { message: { name: 'db' }, members: ({ change }) => ({ projectMcpGrants: () => ({}), removeMcpGrant: change('settings.mcp') }), does: 'settings.mcp' },
     cleanStorage: {
       message: {}, yes: { pickMany: items => items, notify: agree }, does: 'cleanRun',

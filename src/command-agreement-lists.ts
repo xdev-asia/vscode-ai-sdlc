@@ -2,6 +2,7 @@ import {
   agreementTitle, checksSetting, kindSetting, repositoryChecksSetting, samePath, setupSetting,
   type AgreedCommands, type AgreementPart, type AgreementState, type CommandKind, type InspectedSetting
 } from './command-agreement';
+import { visible } from './squad-services';
 import { inOtherFolder, listKey, repositoryKeys, repositoryLists, verifyPlanFor, type VerifySource } from './squad-verify';
 import { readCommands } from './squad-worker';
 
@@ -248,6 +249,6 @@ export function listAgreementText(
   if (agreed && changed.includes('commands')) lines.push(...block('  was:', agreed.commands));
   return {
     title: agreementTitle(repo, kind),
-    detail: `They come from ${source}, which the repository can carry.\n\n${lines.join('\n')}\n\n${ends[kind]}`
+    detail: `They come from ${visible(source)}, which the repository can carry.\n\n${lines.map(visible).join('\n')}\n\n${ends[kind]}`
   };
 }

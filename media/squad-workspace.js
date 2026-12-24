@@ -620,6 +620,17 @@ function mountSquadWorkspace(vscode) {
       return [term, detail];
     }));
 
+    const kinds = { services: 'Service commands', setup: 'Worktree set-up commands', checks: 'Check commands' };
+    const agreedTo = { needed: 'not agreed to yet, so none of them runs', agreed: 'agreed to on this computer' };
+    byId('project-commands').replaceChildren(...(project.commands ?? []).map(item => {
+      const row = element('li');
+      row.append(element('span', `${kinds[item.commands]} · ${item.repo === '.' ? 'the project folder' : item.repo}`),
+        element('small', `${agreedTo[item.state] ?? `changed since you agreed (${(item.changed ?? []).join(', ')}), so none of them runs`} · from ${item.from}`, item.state === 'agreed' ? '' : 'problem'));
+      return row;
+    }));
+    if (!project.commands?.length) byId('project-commands').append(element('li', project.trusted ? 'No command of this project needs your agreement.' : 'Trust this project first: none of its commands runs until then.', 'subtle'));
+    for (const id of ['project-review', 'project-withdraw']) byId(id).disabled = Boolean(pending) || !project.trusted;
+
     const list = byId('project-mcp');
     if (!project.trusted) list.replaceChildren(element('li', 'Trust this workspace to give workers MCP servers.', 'subtle'));
     else if (!project.mcp.length) {
@@ -785,7 +796,8 @@ function mountSquadWorkspace(vscode) {
     send('saveSetting', { key: control.dataset.key, value }, 'project', 'project');
   });
   byId('setup-preset').addEventListener('click', () => send('applyPreset', {}, 'project', 'project'));
-  for (const [id, action] of [['project-edit', 'editSettings'], ['project-check', 'checkStorage'], ['project-clean', 'cleanStorage']]) {
+  for (const [id, action] of [['project-edit', 'editSettings'], ['project-check', 'checkStorage'], ['project-clean', 'cleanStorage'],
+    ['project-review', 'reviewCommands'], ['project-withdraw', 'withdrawCommands']]) {
     byId(id).addEventListener('click', () => send(action, {}, 'project', 'project'));
   }
   for (const [id, action] of [['project-add-mcp', 'addMcp'], ['project-mcp-file', 'openMcpFile']]) {
