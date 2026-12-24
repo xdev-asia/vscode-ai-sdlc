@@ -66,7 +66,7 @@ const sentBy = requests => [...new Set(requests.flatMap(({ name, query, body }) 
 function written() {
   const listed = [];
   let request;
-  for (const line of readFileSync(join(__dirname, '..', 'docs', 'operations-web-fields.md'), 'utf8').split('\n')) {
+  for (const line of readFileSync(join(__dirname, '..', 'docs', 'operations-web-fields.md'), 'utf8').replace(/\r\n/g, '\n').split('\n')) {
     request = /^## `((?:GET|POST) \/[\w/-]+)`$/.exec(line)?.[1] ?? (line.startsWith('## ') ? undefined : request);
     const field = request && /^\| `([^`]+)` \| \S/.exec(line)?.[1];
     if (field) listed.push(`${request} ${field}`);
@@ -174,7 +174,7 @@ test('check 10: every field that is sent is on the written list, and every line 
 });
 
 test('check 10: the written list has every field the types of what is sent can have, and every request the source makes', { timeout: 60_000 }, () => {
-  const listed = written(), text = readFileSync(join(__dirname, '..', 'docs', 'operations-web-fields.md'), 'utf8');
+  const listed = written(), text = readFileSync(join(__dirname, '..', 'docs', 'operations-web-fields.md'), 'utf8').replace(/\r\n/g, '\n');
   for (const [request, file, name, path] of [
     ['POST /api/ingest', 'observe.ts', 'ObservePayload', ''], ['POST /api/machine/knowledge', 'knowledge.ts', 'KnowledgeIndex', 'knowledge'],
     ['POST /api/machine/library', 'squad-memory.ts', 'MemoryNote', 'memory.upsert[]']

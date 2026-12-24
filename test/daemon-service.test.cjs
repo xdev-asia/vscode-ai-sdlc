@@ -14,6 +14,8 @@ const { readUnit, unitText } = require('../dist/daemon/service.js');
 
 const main = join(__dirname, '..', 'dist', 'daemon', 'main.js');
 const linuxOnly = { skip: process.platform !== 'linux' && 'systemd is on Linux only' };
+/** A played computer has the paths of the real one, and those of Windows cannot go into a unit. */
+const notWindows = { skip: process.platform === 'win32' && 'a unit takes no path of Windows' };
 
 /**
  * A computer with systemd, played: `calls` are the commands that were run, `linger` whether the person's services run without a sign-in.
@@ -139,7 +141,7 @@ describe('the unit', () => {
     assert.doesNotMatch(checked.stderr, /xdev-ai\.service/);
     rmSync(home, { recursive: true, force: true });
   });
-  test('8: PATH and the network variables go along; one with a password is named and is not in the unit', async () => {
+  test('8: PATH and the network variables go along; one with a password is named and is not in the unit', notWindows, async () => {
     const pc = computer();
     pc.host.env = {
       PATH: '/opt/tools/bin:/usr/bin', HTTPS_PROXY: 'http://linh:geheim@proxy:3128', no_proxy: 'localhost,.corp', NODE_EXTRA_CA_CERTS: '/etc/corp.pem', ANTHROPIC_API_KEY: 'sk-ant-1',
@@ -157,7 +159,7 @@ describe('the unit', () => {
   });
 });
 
-describe('xdev-ai service install', () => {
+describe('xdev-ai service install', notWindows, () => {
   test('review 6: whatever stands before an @ in the address of a proxy stays out of the unit, and out of --dry-run', async () => {
     for (const value of ['http://u:geheim,@proxy', 'http://u:geheim/@proxy', 'geheim@proxy:1']) {
       const pc = computer(), out = io(pc);
@@ -288,11 +290,10 @@ describe('xdev-ai service install', () => {
     assert.ok(pc.envs.every(env => env.XDG_RUNTIME_DIR === '/run/other'));
     await pc.close();
   });
-  test('9: npx, a computer without systemd, and another system are refused, and nothing is written', async () => {
+  test('9: npx and a computer without systemd are refused, and nothing is written', async () => {
     for (const [change, says] of [
       [{ host: { main: '/home/linh/.npm/_npx/0a1b/node_modules/@xdev-asia/ai-web/dist/daemon/main.js' } }, /npm install -g @xdev-asia\/ai-web/],
-      [{ systemd: false }, /systemd/], [{ manager: false }, /service manager/],
-      [{ host: { platform: 'darwin' } }, /Linux/]
+      [{ systemd: false }, /systemd/], [{ manager: false }, /service manager/]
     ]) {
       const pc = computer(change), out = io(pc, yes([]));
       assert.equal(await runCli(['service', 'install', '--data', pc.data], out), 1, String(says));
@@ -324,26 +325,6 @@ describe('xdev-ai service install', () => {
     pc.fail = '--user enable';
     assert.equal(await runCli(['service', 'install', '--port', '9000', '--data', pc.data], io(pc)), 1);
     assert.equal(readFileSync(pc.unit, 'utf8'), before);
-    await pc.close();
-  });
-  test('service without install or remove, and an option it does not take, print the usage', async () => {
-    const pc = computer();
-    for (const argv of [['service'], ['service', 'start'], ['service', 'remove', '--data', 'x'], ['service', 'install', '--no-open'], ['service', 'install', 'now']]) {
-      const out = io(pc);
-      assert.equal(await runCli(argv, out), 2, argv.join(' '));
-      assert.match(out.stderr, /Usage: xdev-ai[\s\S]*service install/);
-    }
-    assert.deepEqual(pc.calls, []);
-    await pc.close();
-  });
-  test('a port that is no port is refused', async () => {
-    const pc = computer();
-    for (const port of ['0', '70000', 'x', '1.5']) {
-      const out = io(pc);
-      assert.equal(await runCli(['service', 'install', '--port', port, '--data', pc.data], out), 2, port);
-      assert.match(out.stderr, /port/);
-    }
-    assert.ok(!existsSync(pc.unit));
     await pc.close();
   });
 });
@@ -424,7 +405,7 @@ describe('a command where the service is no part of it', linuxOnly, () => {
   });
 });
 
-describe('xdev-ai service remove and status', () => {
+describe('xdev-ai service remove and status', notWindows, () => {
   test('review 1: with a daemon that runs, the unit stays until the computer stops, so that no terminal ends with the next stop', async () => {
     const pc = computer(), passing = join(pc.home, 'run', 'systemd', 'user', 'xdev-ai.service');
     pc.host.env = { PATH: '/usr/bin', XDG_RUNTIME_DIR: join(pc.home, 'run') };
@@ -545,6 +526,39 @@ describe('xdev-ai service remove and status', () => {
       await daemon.stop();
       await pc.close();
     }
+  });
+});
+
+describe('xdev-ai service on every system', () => {
+  test('9: a system that is not Linux is refused, and nothing is written', async () => {
+    for (const platform of ['win32', 'darwin']) {
+      const pc = computer({ host: { platform } }), out = io(pc, yes([]));
+      assert.equal(await runCli(['service', 'install', '--data', pc.data], out), 1, platform);
+      assert.match(out.stderr, /on Linux only/);
+      assert.deepEqual(pc.calls, []);
+      assert.ok(!existsSync(join(pc.home, '.config')));
+      await pc.close();
+    }
+  });
+  test('service without install or remove, and an option it does not take, print the usage', async () => {
+    const pc = computer();
+    for (const argv of [['service'], ['service', 'start'], ['service', 'remove', '--data', 'x'], ['service', 'install', '--no-open'], ['service', 'install', 'now']]) {
+      const out = io(pc);
+      assert.equal(await runCli(argv, out), 2, argv.join(' '));
+      assert.match(out.stderr, /Usage: xdev-ai[\s\S]*service install/);
+    }
+    assert.deepEqual(pc.calls, []);
+    await pc.close();
+  });
+  test('a port that is no port is refused', async () => {
+    const pc = computer();
+    for (const port of ['0', '70000', 'x', '1.5']) {
+      const out = io(pc);
+      assert.equal(await runCli(['service', 'install', '--port', port, '--data', pc.data], out), 2, port);
+      assert.match(out.stderr, /port/);
+    }
+    assert.ok(!existsSync(pc.unit));
+    await pc.close();
   });
   test('on another system status says nothing of the service', async () => {
     const pc = computer({ host: { platform: 'darwin' } }), out = io(pc);

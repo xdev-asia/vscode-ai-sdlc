@@ -90,7 +90,7 @@ async function site(t) {
     ops.close();
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
   await ops.createUser({ username: 'admin', name: 'Admin', role: 'Admin', password });
   let cookie = '';
