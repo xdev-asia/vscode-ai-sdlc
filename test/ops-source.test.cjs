@@ -1,6 +1,6 @@
 // Pictures of several windows of one computer: docs/specs/2026-12-23-folder-projects-design.md, part 6 and its checks 9 and 10, and choices 22, 23 and 31 of its plan.
 const assert = require('node:assert/strict');
-const { mkdtempSync, rmSync } = require('node:fs');
+const fs = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test } = require('node:test');
@@ -20,10 +20,10 @@ const picture = (source, runs, workflow, extra = {}) => ({
 });
 
 function site(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'xdev-source-')), clock = { now: Date.parse('2026-12-23T08:00:00Z') };
+  const dir = fs.mkdtempSync(join(tmpdir(), 'xdev-source-')), clock = { now: Date.parse('2026-12-23T08:00:00Z') };
   const open = () => ({ store: new Store(dir, { now: () => clock.now }), push: new Push(dir, { now: () => clock.now }) });
   const kept = { clock, ...open() };
-  t.after(() => { kept.store.close(); kept.push.close(); rmSync(dir, { recursive: true, force: true }); });
+  t.after(() => { kept.store.close(); kept.push.close(); fs.rmSync(dir, { recursive: true, force: true }); });
   return Object.assign(kept, {
     send(machine, body) {
       const payload = readPayload(body, clock.now);
@@ -192,6 +192,20 @@ test('a run is in one project: sent under another one, it moves there with its l
   send(daemon, other, [used(3, { status: 'done', state: 'done', finishedAt: new Date(s.clock.now).toISOString() })]);
   send(code, p, [used(3, { status: 'done', state: 'done', finishedAt: new Date(s.clock.now).toISOString() })]);
   assert.equal([...s.store.daily.values()].filter(row => row.m === 'linh' && row.p !== 'c'.repeat(16)).reduce((sum, row) => sum + row.runs, 0), 1);
+});
+
+test('a run whose log cannot be moved stays in its project, and the next picture moves both', t => {
+  const s = site(t), other = 'b'.repeat(16), working = run('run-1', { state: 'working', steps: [{ role: 'Implement', status: 'running', attempts: 1, costUsd: 2, tokens: 10, ms: 60_000, account: 'Max' }] });
+  const send = (project, extra) => s.store.ingest(code, readPayload({ ...picture(one, [working], undefined, extra), project: { id: project, name: project } }, s.clock.now));
+  send(p, { live: [{ run: 'run-1', step: 0, role: 'Implement', since: s.clock.now, counts: {}, items: [{ n: 1, kind: 'read', text: 'src/a.ts', time: s.clock.now }] }] });
+  const full = t.mock.method(fs, 'renameSync', () => { throw Object.assign(new Error('ENOSPC: no space left on device, rename'), { code: 'ENOSPC' }); });
+  assert.throws(() => send(other), { code: 'ENOSPC' });
+  full.mock.restore();
+  assert.deepEqual([...s.store.runs.keys()], [`${p}/linh/run-1`]);
+  send(other);
+  assert.deepEqual([[...s.store.runs.keys()], s.store.logLines(`${other}/linh/run-1`).map(item => item.x)], [[`${other}/linh/run-1`], ['Implement · bước 1', 'src/a.ts']]);
+  const costs = [...s.store.daily.values()].flatMap(row => [...row.groups.values()]).map(sum => sum.cost);
+  assert.equal(costs.reduce((sum, cost) => sum + cost, 0), 2, 'what it used counts once');
 });
 
 test('what no window reports for thirty days is over: a workspace that is gone never says so', t => {

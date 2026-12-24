@@ -537,9 +537,10 @@ class Store {
     for (const project of this.projects.values()) {
       const from = `${project.id}/${m}/${id}`, run = project.id !== p && project.w === w ? this.runs.get(from) : undefined;
       if (!run) continue;
+      // The log first: when it cannot be moved, nothing has changed yet.
+      if (existsSync(this.logFile(from))) moveFile(this.logFile(from), this.logFile(key));
       this.runs.delete(from);
       this.tails.delete(from);
-      if (existsSync(this.logFile(from))) moveFile(this.logFile(from), this.logFile(key));
       return run;
     }
     return undefined;
