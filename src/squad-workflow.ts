@@ -18,7 +18,7 @@ import {
   type EvidenceFile, type GateFrom, type RunGate, type StageKind, type StageRecord, type TraceRun, type VerifyCheck, type Workflow
 } from './workflow';
 import type { SquadChat } from './squad-chat';
-import { draftBegins, draftSaved, drivenBy, ownerSettles, stageReady, thenReady, whileOn, whyPerson } from './squad-auto';
+import { draftBegins, draftSaved, drivenBy, ownerSettles, requirementsSettled, stageReady, thenReady, whileOn, whyPerson } from './squad-auto';
 import { chatPromptLimit, formatCost, runName, shorten, type RunRecord, type StartedRun, type Thread } from './squad-types';
 import { dataNote, readOnlyGitNote, textOnly } from './squad-prompts';
 
@@ -170,6 +170,7 @@ export async function approveStage(
   const output = workflowText(input, workflowOutputLimit, 'a stage result');
   const current = chat.currentStage(chat.read(), id, step);
   const linked = chat.linkedRuns(current.workflow);
+  const settles = !options.auto && ownerSettles(chat, current.workflow), goes = whileOn(chat);
   const why = options.auto && whyPerson(chat, current.workflow);
   if (why) throw new Error(why);
   if (current.stage.kind === 'plan' && current.workflow.planId && chat.read().plan?.id === current.workflow.planId) {
@@ -237,6 +238,7 @@ export async function approveStage(
     }
   });
   if (options.auto) chat.host?.audit?.('auto_approve', true, { kind: 'stage', workflowId: current.workflow.id, stage: current.stage.name });
+  if (settles) requirementsSettled(chat, current.workflow.id, goes);
   if (current.stage.kind === 'release') {
     const workflow = chat.read().workflow;
     if (workflow?.id === current.workflow.id) await chat.commentOnIssue(workflow.id, 'release', releaseComment(workflow, chat.traceRuns(workflow)));

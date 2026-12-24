@@ -159,3 +159,78 @@ test('5: the requests of Design and Plan hold the decisions, also with a long de
   assert.match(prompt, /yes, the number alone\./);
   assert.match(prompt, /Our own servers/);
 });
+
+const oneQuestion = questions.slice(0, questions.indexOf('\nQ-2'));
+/** The mode with a draft that waits, whose one question has a recommended answer. */
+async function waiting(options = {}) {
+  const api = await open({ answer: request => options.also?.(request) ?? asking([], oneQuestion)(request), ...options });
+  await api.draft();
+  return { ...api, yes: async (its = {}) => { await api.chat.approveStage(api.workflow().id, 0, api.workflow().draft, undefined, its); await api.quiet(); } };
+}
+
+test('6: after the yes the work goes on to a Release draft that waits, and nothing was merged, pushed or released', limit, async () => {
+  for (const its of [{}, { from: 'page' }, { from: 'web', by: 'web: Linh' }, { by: 'team: Linh' }, { from: 'mcp' }]) {
+    const { chat, yes, stage, workflow, auto, changelogs, texts } = await waiting();
+    await yes(its);
+    assert.equal(stage(), 'Release', `${JSON.stringify(its)}\n${texts().join('\n')}`);
+    assert.match(workflow().draft, /# Release/);
+    const [run] = chat.snapshot().runs;
+    assert.equal(run.status, 'done');
+    assert.ok(run.trees.every(tree => !tree.merged && !tree.pushed));
+    assert.deepEqual(changelogs, []);
+    assert.deepEqual(workflow().log.map(({ stage: name, person, auto: automatic }) => [name, person, automatic]), [
+      ['Requirements', its.by ?? 'Sam Tran', undefined], ['Design', undefined, true], ['Plan', undefined, undefined], ['Build', undefined, undefined], ['Verify', undefined, true]]);
+    assert.deepEqual(auto().map(entry => entry.stage ?? entry.kind), ['Design', 'plan', 'Verify']);
+  }
+});
+
+test('6: a yes in an approve-all batch starts the work too', limit, async () => {
+  const api = await waiting(), { call } = tools(api, { answer: true });
+  const list = await call('squad_pending_approvals');
+  await call('squad_approve_all', { snapshot: list.snapshot, refs: list.items.map(item => item.ref), count: list.count, kinds: list.kinds });
+  await api.quiet();
+  assert.equal(api.stage(), 'Release', api.texts().join('\n'));
+});
+
+test('6: a yes starts nothing in a workflow that a client drives, in the other modes, and for a later stage', limit, async () => {
+  const client = await open({ answer: asking([], oneQuestion) });
+  await client.draft({ client: true });
+  await client.chat.approveStage(client.workflow().id, 0, client.workflow().draft);
+  await client.quiet();
+  assert.equal(client.stage(), 'Design');
+  assert.equal(client.requests.length, 1);
+  for (const autoApprove of ['all', 'off']) {
+    const other = await open({ settings: { autoApprove } });
+    await other.chat.approveStage(other.workflow().id, 0, 'REQ-1: x');
+    await other.quiet();
+    assert.deepEqual([other.stage(), other.requests.length], ['Design', 0], autoApprove);
+  }
+  const doubt = { status: 'blocked', summary: 'Which one?', question: 'Which one?', files_changed: [], tests: '', memory: [] };
+  const later = await waiting({ also: request => request.stage === 'Design' ? report(doubt) : undefined });
+  await later.yes();
+  assert.equal(later.stage(), 'Design');
+  await later.chat.approveStage(later.workflow().id, 1, 'My design');
+  await later.quiet();
+  assert.equal(later.stage(), 'Plan');
+});
+
+test('10: each of these ends it: a failing check, no check, a blocked step, Stop, and the switch turned off', limit, async () => {
+  const failing = await waiting({ host: { check: async () => ({ code: 1, output: 'not ok 1', ms: 5 }) } });
+  await failing.yes();
+  assert.equal(failing.stage(), 'Verify');
+  const none = await waiting({ host: { verifyCommands: () => [] } });
+  await none.yes();
+  assert.equal(none.stage(), 'Verify');
+  assert.match(none.texts().join('\n'), /paused: Set the checks to run/);
+  const step = await waiting({ also: request => request.mode === 'work' ? report({ status: 'blocked', summary: 'Which port?', question: 'Which port?', files_changed: [], tests: '', memory: [] }) : undefined });
+  await step.yes();
+  assert.deepEqual([step.stage(), step.chat.snapshot().runs[0].steps[0].status], ['Build', 'blocked']);
+  let api;
+  const stopped = api = await waiting({ also: request => { if (request.stage === 'Design') void api.chat.cancel(); return undefined; } });
+  await stopped.yes();
+  assert.equal(stopped.stage(), 'Design');
+  const off = api = await waiting({ also: request => { if (request.stage === 'Design') api.settings.autoApprove = 'off'; return undefined; } });
+  await off.yes();
+  assert.equal(off.stage(), 'Design');
+  assert.ok(off.workflow().draft, 'the draft it was writing is there to read');
+});

@@ -17,7 +17,7 @@ interface Goes {
 interface Going {
   /** The stages that go on now in this window. */
   work?: Promise<void>;
-  /** Build ended while the stages were going on, after they last read the workflow. */
+  /** Build ended, or the person approved the requirements, while the stages were going on, after they last read the workflow. */
   again?: { id: string; goes: Goes };
   /** The drafts that ended in this window and wait, by workflow and stage. The stages go on from no other draft. */
   readonly drafts: Set<string>;
@@ -126,6 +126,14 @@ export async function buildDone(chat: SquadChat, id: string, stop: AbortSignal):
   else goOn(chat, id, goes);
 }
 
+/** A person approved the requirements in product owner mode: the team works from here. `goes` is of the moment before the yes was kept. */
+export function requirementsSettled(chat: SquadChat, id: string, goes: Goes): void {
+  const going = of(chat);
+  if (!goes() || chat.read().workflow?.client) return;
+  if (going.work) going.again = { id, goes };
+  else goOn(chat, id, goes);
+}
+
 /** Resolves when the stages that go on now have stopped. For the tests. */
 export async function settled(chat: SquadChat): Promise<void> {
   while (of(chat).work) await of(chat).work;
@@ -147,7 +155,8 @@ function goOn(chat: SquadChat, id: string, goes: Goes, ready?: number): void {
 async function stages(chat: SquadChat, id: string, ready: number | undefined, goes: Goes): Promise<void> {
   for (;;) {
     await chat.idle();
-    of(chat).again = undefined;
+    // A round for a draft can end without a look at what follows, so what waits for that look is kept.
+    if (ready === undefined) of(chat).again = undefined;
     const { workflow, plan } = chat.read(), stage = workflowStage(workflow);
     if (!goes() || !workflow || !stage || workflow.id !== id) return;
     const step = workflow.approved.length;
