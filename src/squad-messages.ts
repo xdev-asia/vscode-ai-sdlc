@@ -371,7 +371,10 @@ async function updateWorkflowOrCustomizations(view: MessageView, message: Record
   const { id, step } = message;
   switch (message.action) {
     case 'start': return squad.startWorkflow(message.brief, message.issue);
-    case 'approve': return squad.approveStage(id, step, message.output);
+    case 'approve': return squad.approveStage(id, step, message.output, undefined, { answers: message.answers });
+    case 'sendBack':
+      await squad.sendBack(id, step, { draft: message.output, answers: message.answers, comment: message.comment });
+      return;
     case 'override': {
       const checks = squad.snapshot().workflow?.checks ?? [];
       const failed = checks.filter(check => !check.ok).length;
@@ -391,9 +394,10 @@ async function updateWorkflowOrCustomizations(view: MessageView, message: Record
     case 'autoApprove': return setAutoApprove(view.host, squad, message.on === true);
     case 'copy': {
       await squad.memory.reload();
-      const { instruction, brief, approved, skills } = squad.stageRequest(id, step);
+      const { instruction, brief, approved, decisions = [], skills } = squad.stageRequest(id, step);
       const text = [instruction, `Project brief\n${brief}`,
         ...approved.map(result => `${result.stage} · approved\n${result.result}`),
+        ...(decisions.length ? [`Settled with the user\n${decisions.map(({ question, answer }) => `- ${question} → ${answer}`).join('\n')}`] : []),
         ...skills.map(skill => `${skill.name}\n${skill.instructions}`)].join('\n\n');
       return ui.copy(text);
     }

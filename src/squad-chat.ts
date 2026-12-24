@@ -36,8 +36,8 @@ import {
 } from './squad-types';
 import { dataNote, knowledgeChanged, knowledgeUnchecked, knowledgeWithheld, readOnlyGitNote, roleInstructions, textOnly, workerText } from './squad-prompts';
 import {
-  approveStage, commentOnIssue, currentStage, draftStage, evidenceFileOf, keepEvidence, linkedRuns, onDidRelease, planStage, resetWorkflow, stageBy, stageRequest, startStage,
-  startWorkflow, startWorkflowFromSpec, submitStageDraft, traceRuns, verifyStage, withIssue, workflowReportOf
+  approveStage, commentOnIssue, currentStage, draftStage, evidenceFileOf, keepEvidence, linkedRuns, onDidRelease, planStage, resetWorkflow, sendBack, stageBy, stageRequest, startStage,
+  type EarlierDraft, startWorkflow, startWorkflowFromSpec, submitStageDraft, traceRuns, verifyStage, withIssue, workflowReportOf
 } from './squad-workflow';
 import {
   approve, assignPool, checkJobs, checkSetup, discard, holderState, parsePlan, poolCandidates, poolProfiles, recordPlan, requirePlan, setupFor, setupOf, startSetup,
@@ -1103,12 +1103,13 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
   startWorkflow(input: unknown, issueInput?: unknown, options?: { client?: boolean }): Promise<void> { return startWorkflow(this, input, issueInput, options); }
   startWorkflowFromSpec(source: SpecSource | string, input?: unknown, options?: { client?: boolean }): Promise<void> { return startWorkflowFromSpec(this, source, input, options); }
   submitStageDraft(id: unknown, step: unknown, input: unknown): Promise<void> { return submitStageDraft(this, id, step, input); }
-  approveStage(id: unknown, step: unknown, input: unknown, approval?: { draft: string; signal: AbortSignal }, options?: { override?: boolean; by?: string; from?: GateFrom; via?: StageRecord['via']; auto?: boolean }): Promise<void> { return approveStage(this, id, step, input, approval, options); }
+  approveStage(id: unknown, step: unknown, input: unknown, approval?: { draft: string; signal: AbortSignal }, options?: { override?: boolean; by?: string; from?: GateFrom; via?: StageRecord['via']; auto?: boolean; answers?: unknown }): Promise<void> { return approveStage(this, id, step, input, approval, options); }
   /** @internal */ commentOnIssue(workflowId: string, kind: 'release' | 'mergeRequest', body: string): Promise<void> { return commentOnIssue(this, workflowId, kind, body); }
   resetWorkflow(id: unknown): Promise<void> { return resetWorkflow(this, id); }
-  stageRequest(id: unknown, step: unknown): { instruction: string; brief: string; approved: { stage: string; result: string }[]; skills: Pick<Skill, 'name' | 'instructions'>[]; memory?: string[]; requirements?: { id: string; text: string }[]; runs?: TraceRun[]; checks?: VerifyCheck[] } { return stageRequest(this, id, step); }
-  draftStage(id: unknown, step: unknown, signal?: AbortSignal, options?: { client?: boolean }): Promise<StartedRun> { return draftStage(this, id, step, signal, options); }
-  /** @internal */ startStage(id: unknown, step: unknown, signal?: AbortSignal): Promise<StartedRun> { return startStage(this, id, step, signal); }
+  sendBack(id: unknown, step: unknown, said?: { draft?: unknown; answers?: unknown; comment?: unknown }): Promise<StartedRun> { return sendBack(this, id, step, said); }
+  stageRequest(id: unknown, step: unknown, earlier?: EarlierDraft): { instruction: string; brief: string; approved: { stage: string; result: string }[]; decisions?: { question: string; answer: string }[]; earlier?: EarlierDraft; skills: Pick<Skill, 'name' | 'instructions'>[]; memory?: string[]; requirements?: { id: string; text: string }[]; runs?: TraceRun[]; checks?: VerifyCheck[] } { return stageRequest(this, id, step, earlier); }
+  draftStage(id: unknown, step: unknown, signal?: AbortSignal, options?: { client?: boolean; earlier?: EarlierDraft }): Promise<StartedRun> { return draftStage(this, id, step, signal, options); }
+  /** @internal */ startStage(id: unknown, step: unknown, signal?: AbortSignal, earlier?: EarlierDraft): Promise<StartedRun> { return startStage(this, id, step, signal, earlier); }
   planStage(id: unknown, step: unknown, signal?: AbortSignal): Promise<StartedRun> { return planStage(this, id, step, signal); }
   verifyStage(id: unknown, step: unknown, signal?: AbortSignal): Promise<StartedRun> { return verifyStage(this, id, step, signal); }
   onDidRelease(listener: (workflowId: string) => void): { dispose(): void } { return onDidRelease(this, listener); }

@@ -14,13 +14,29 @@ import { parseWorkerOutput, withTrailers } from './squad-worker';
 import { closingReference, issueBrief, requirementsDraft, type IssueRef } from './sdlc-issues';
 import { parseSpec, specBrief, specPathOf, specRequirementsDraft, type SpecSource } from './spec-kit';
 import {
-  evidenceFile, evidenceName, parseRequirements, releaseComment, stagesOf, verifyReport, workflowBriefLimit, workflowOutputLimit, workflowReport, workflowStage, workflowText,
+  decisionLines, evidenceFile, evidenceName, parseRequirements, releaseComment, sendBackLimit, settleQuestions, stagesOf, verifyReport, workflowBriefLimit, workflowOutputLimit, workflowReport, workflowStage, workflowText,
   type EvidenceFile, type GateFrom, type RunGate, type StageKind, type StageRecord, type TraceRun, type VerifyCheck, type Workflow
 } from './workflow';
 import type { SquadChat } from './squad-chat';
-import { draftBegins, draftSaved, drivenBy, stageReady, thenReady, whileOn, whyPerson } from './squad-auto';
+import { draftBegins, draftSaved, drivenBy, ownerSettles, stageReady, thenReady, whileOn, whyPerson } from './squad-auto';
 import { chatPromptLimit, formatCost, runName, shorten, type RunRecord, type StartedRun, type Thread } from './squad-types';
 import { dataNote, readOnlyGitNote, textOnly } from './squad-prompts';
+
+/** What Lead writes as Requirements in product owner mode, where the person settles what is built and nothing after it. */
+const ownerRequirements = [
+  'Write the requirements for the person who had the idea, not for a developer: plain words, no file names and no code. The document has four parts.',
+  '1. What will be different for the user, in two or three sentences.',
+  '2. The requirements as numbered lines "REQ-1: …", each with testable acceptance criteria.',
+  '3. What is out of scope.',
+  '4. At most five questions whose answer changes what is built, each on a line "Q-1: …" with a line "Recommended: …" under it that holds the answer you would take. Leave that line out only when you cannot recommend an answer.',
+  'Write "REQ-1:", "Q-1:" and "Recommended:" as they are here, in every language. Ask nothing that the repository or the brief answers. A question goes into the document: it is no reason to stop.'
+].join(' ');
+
+/** The draft that goes back to Lead, with what the person said about it. */
+export interface EarlierDraft {
+  draft: string;
+  comment?: string;
+}
 
 /**
  * Who approved a stage, and where, read as for a gate of a run, with the workspace's first folder as the
@@ -144,10 +160,11 @@ export async function submitStageDraft(chat: SquadChat, id: unknown, step: unkno
  * Release writes the entry to CHANGELOG.md in every worktree of the workflow's runs and commits it.
  * The stage keeps who said yes and where (`from`, VS Code unless the caller says otherwise), as a gate of a run does.
  * `auto` is a yes of the setting xdevAi.squad.autoApprove: no person is named. It never approves Release.
+ * `answers` holds what the person answered to the questions of the requirements, by their ids (product owner mode).
  */
 export async function approveStage(
   chat: SquadChat, id: unknown, step: unknown, input: unknown, approval?: { draft: string; signal: AbortSignal },
-  options: { override?: boolean; by?: string; from?: GateFrom; via?: StageRecord['via']; auto?: boolean } = {}
+  options: { override?: boolean; by?: string; from?: GateFrom; via?: StageRecord['via']; auto?: boolean; answers?: unknown } = {}
 ): Promise<void> {
   chat.requireIdle();
   const output = workflowText(input, workflowOutputLimit, 'a stage result');
@@ -192,6 +209,10 @@ export async function approveStage(
     approval?.signal.throwIfAborted();
     if (approval && workflow.draft !== approval.draft) throw new Error('The stage draft has changed.');
     if (stage.kind === 'text' && stage.name === 'Requirements' && workflow.version === 2) workflow.requirements = parseRequirements(output);
+    if (ownerSettles(chat, workflow)) {
+      const decisions = settleQuestions(output, options.answers, workflow.decisions);
+      if (decisions.length) workflow.decisions = decisions;
+    }
     if (stage.kind === 'plan') workflow.planning = undefined;
     for (const [runId, trees] of commits) {
       const record = state.runs?.find(candidate => candidate.id === runId);
@@ -256,10 +277,35 @@ export function resetWorkflow(chat: SquadChat, id: unknown): Promise<void> {
   });
 }
 
-export function stageRequest(chat: SquadChat, id: unknown, step: unknown): {
+/**
+ * The person sends the requirements back instead of approving them (product owner mode): Lead writes them again from the earlier draft,
+ * the answers and the comment. The earlier draft stays until the new one is there.
+ */
+export async function sendBack(chat: SquadChat, id: unknown, step: unknown, { draft, answers, comment }: { draft?: unknown; answers?: unknown; comment?: unknown } = {}): Promise<StartedRun> {
+  chat.requireIdle();
+  const { workflow } = chat.currentStage(chat.read(), id, step);
+  if (!workflow.draft) throw new Error('There is no draft to send back.');
+  if (!ownerSettles(chat, workflow)) throw new Error('Only the requirements can be sent back, in product owner mode.');
+  const earlier = draft === undefined ? workflow.draft : workflowText(draft, workflowOutputLimit, 'the requirements');
+  const said = typeof comment === 'string' && comment.trim() ? workflowText(comment, sendBackLimit, 'a comment') : undefined;
+  const decisions = settleQuestions(earlier, answers, workflow.decisions, true);
+  if (!said && earlier === workflow.draft && JSON.stringify(decisions) === JSON.stringify(workflow.decisions ?? [])) {
+    throw new Error('Answer a question or say what to change, then send the requirements back.');
+  }
+  await chat.write(state => {
+    const current = chat.currentStage(state, id, step).workflow;
+    current.draft = earlier;
+    if (decisions.length) current.decisions = decisions;
+  });
+  return chat.draftStage(id, step, undefined, { earlier: { draft: earlier, ...(said ? { comment: said } : {}) } });
+}
+
+export function stageRequest(chat: SquadChat, id: unknown, step: unknown, earlier?: EarlierDraft): {
   instruction: string;
   brief: string;
   approved: { stage: string; result: string }[];
+  decisions?: { question: string; answer: string }[];
+  earlier?: EarlierDraft;
   skills: Pick<Skill, 'name' | 'instructions'>[];
   memory?: string[];
   requirements?: { id: string; text: string }[];
@@ -270,12 +316,19 @@ export function stageRequest(chat: SquadChat, id: unknown, step: unknown): {
   const memory = chat.memoryFor({ role: stage.role, task: workflow.brief });
   const stages = stagesOf(workflow);
   const runs = stage.kind === 'release' ? chat.traceRuns(workflow) : [];
+  const decisions = stage.kind === 'text' ? workflow.decisions?.map(({ question, answer }) => ({ question, answer })) : undefined;
   return {
-    instruction: stage.instruction,
+    instruction: [
+      ownerSettles(chat, workflow) ? ownerRequirements : stage.instruction,
+      ...(earlier ? ['"earlier" holds your last draft, which the person sent back, with their comment if they gave one. Write the whole document again.'] : []),
+      ...(decisions?.length ? ['"decisions" holds what is settled: follow it, and do not ask it again.'] : [])
+    ].join(' '),
     brief: workflow.brief,
     approved: workflow.approved.map((result, index) => ({
       stage: stages[index].name, result: shorten(result, 2_000)
     })),
+    ...(decisions?.length ? { decisions } : {}),
+    ...(earlier ? { earlier } : {}),
     skills: chat.customizations.activeSkills(),
     ...(memory.length ? { memory } : {}),
     ...(workflow.requirements?.length ? { requirements: workflow.requirements } : {}),
@@ -288,10 +341,10 @@ export function stageRequest(chat: SquadChat, id: unknown, step: unknown): {
  * Does the work of the current stage (`startStage`), and with auto approve on approves what comes of it. `client` is an MCP client or an
  * agent of the chat that asks for each stage itself; for a person the next stages follow.
  */
-export async function draftStage(chat: SquadChat, id: unknown, step: unknown, signal?: AbortSignal, { client = false } = {}): Promise<StartedRun> {
+export async function draftStage(chat: SquadChat, id: unknown, step: unknown, signal?: AbortSignal, { client = false, earlier }: { client?: boolean; earlier?: EarlierDraft } = {}): Promise<StartedRun> {
   const goes = whileOn(chat), undo = await drivenBy(chat, id, client);
   try {
-    return thenReady(chat, await chat.startStage(id, step, signal), id as string, step as number, client, goes);
+    return thenReady(chat, await chat.startStage(id, step, signal, earlier), id as string, step as number, client, goes);
   } catch (error) {
     await undo();
     throw error;
@@ -302,7 +355,7 @@ export async function draftStage(chat: SquadChat, id: unknown, step: unknown, si
  * Drafts the current stage. A text or Release stage is drafted by its role's API profile or Claude Code
  * account; Plan asks Lead for a Squad plan; Verify runs the checks. Build has no draft.
  */
-export async function startStage(chat: SquadChat, id: unknown, step: unknown, signal?: AbortSignal): Promise<StartedRun> {
+export async function startStage(chat: SquadChat, id: unknown, step: unknown, signal?: AbortSignal, earlier?: EarlierDraft): Promise<StartedRun> {
   chat.requireIdle();
   const { workflow, stage } = chat.currentStage(chat.read(), id, step);
   draftBegins(chat, id, step);
@@ -310,7 +363,7 @@ export async function startStage(chat: SquadChat, id: unknown, step: unknown, si
   if (stage.kind === 'verify') return chat.verifyStage(id, step, signal);
   if (stage.kind === 'build') throw new Error(stageHint('build'));
   await chat.memory.reload();
-  const request = chat.stageRequest(id, step);
+  const request = chat.stageRequest(id, step, earlier);
   const agent = chat.agentFor(stage.role, await chat.directory());
   if (!agent && stage.kind === 'release') {
     await chat.write(state => {
@@ -324,7 +377,7 @@ export async function startStage(chat: SquadChat, id: unknown, step: unknown, si
     chat.currentStage(state, id, step);
     if (state.plan) throw new Error('Approve or discard the pending Squad plan before drafting a stage.');
     chat.workflowIssue = undefined;
-    state.entries.push({ author: 'You', to: stage.role, text: `Draft the SDLC ${stage.name} stage.` });
+    state.entries.push({ author: 'You', to: stage.role, text: earlier ? `Write the ${stage.name} again.${earlier.comment ? ` ${earlier.comment}` : ''}` : `Draft the SDLC ${stage.name} stage.` });
   }, async run => {
     let answer: string;
     let cost = 0;
@@ -334,7 +387,7 @@ export async function startStage(chat: SquadChat, id: unknown, step: unknown, si
       const stdout = await chat.work({
         executable: await chat.host!.executable(agent.profile.provider), profile: agent.profile, cwd: chat.host!.folder()!, role: stage.role,
         mode: 'ask', prompt: JSON.stringify(request),
-        system: `You are ${stage.role} in xDev Squad, drafting the ${stage.name} stage of an SDLC workflow. ${stage.instruction} You may read the repository (read-only) to make the document concrete; do not change files. Return status "done", a one-line "summary", and the complete stage document in Markdown as one artifact named "${stage.name}" of kind "markdown".${dataNote} Reply in the user's language.${readOnlyGitNote(agent.profile)}`,
+        system: `You are ${stage.role} in xDev Squad, drafting the ${stage.name} stage of an SDLC workflow. ${request.instruction} You may read the repository (read-only) to make the document concrete; do not change files. Return status "done", a one-line "summary", and the complete stage document in Markdown as one artifact named "${stage.name}" of kind "markdown".${dataNote} Reply in the user's language.${readOnlyGitNote(agent.profile)}`,
         settings: chat.host!.settings(stage.role), signal: run.signal, onActivity: chat.track(run, stage.role, agent.name)
       });
       const result = parseWorkerOutput(stdout);
@@ -345,9 +398,9 @@ export async function startStage(chat: SquadChat, id: unknown, step: unknown, si
       cost = result.costUsd;
     } else {
       // A text answer has no status to say that it is only a question.
-      const asks = chat.options().autoApprove ? ' When you cannot write it without an answer from the user, reply with one line that starts with "QUESTION:" and nothing else.' : '';
+      const asks = chat.options().autoApprove && !ownerSettles(chat, workflow) ? ' When you cannot write it without an answer from the user, reply with one line that starts with "QUESTION:" and nothing else.' : '';
       answer = await chatApi(agent.account, [
-        { role: 'system', content: `You are ${stage.role}, drafting the ${stage.name} stage. ${stage.instruction} ${textOnly} Use the provided project brief, approved results, and workspace skill instructions. Reply in the user's language.${asks}` },
+        { role: 'system', content: `You are ${stage.role}, drafting the ${stage.name} stage. ${request.instruction} ${textOnly} Use the provided project brief, approved results, and workspace skill instructions. Reply in the user's language.${asks}` },
         { role: 'user', content: JSON.stringify(request) }
       ], { signal: run.signal });
       const question = asks && /^\W*QUESTION\W*:\s*(.*)/i.exec(answer);
@@ -380,6 +433,8 @@ export async function planStage(chat: SquadChat, id: unknown, step: unknown, sig
     'Start each task brief with the requirement ids it covers, such as "REQ-1, REQ-2:". Include Implement, Review, and Tests tasks unless the design says otherwise. Each brief states its acceptance criteria.',
     `Project brief:\n${shorten(workflow.brief, 1_500)}`,
     requirements && `Requirements:\n${shorten(requirements, 2_500)}`,
+    // Before the design, whose end is what a prompt that is too long loses.
+    workflow.decisions?.length && `Settled with the user, so the tasks follow it:\n${decisionLines(workflow.decisions, 2_000)}`,
     section('Design') && `Design:\n${shorten(section('Design')!, 3_000)}`
   ].filter(Boolean).join('\n\n'), chatPromptLimit);
   await chat.write(state => {

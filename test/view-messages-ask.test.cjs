@@ -28,7 +28,7 @@ const table = {
   },
   workspace: {
     asks: ['override', 'reset', 'saveSkill', 'removeSkill', 'syncFolder', 'syncProfiles', 'removeMemory', 'removeArtifact', 'addArtifact', 'autoApprove'],
-    inside: ['start', 'approve', 'draft', 'plan', 'verify', 'addMemory', 'pinMemory', 'editMemory', 'moveMemory', 'setTool'],
+    inside: ['start', 'approve', 'sendBack', 'draft', 'plan', 'verify', 'addMemory', 'pinMemory', 'editMemory', 'moveMemory', 'setTool'],
     free: ['report', 'stop', 'copy', 'dismissGone', 'openArtifact', 'openArtifactLink', 'manageMcp', 'nativeTools', 'nativeSkills']
   },
   mcp: { asks: ['setup', 'set', 'rotate'], inside: [], free: ['start', 'stop', 'restart', 'copy', 'audit'] },
