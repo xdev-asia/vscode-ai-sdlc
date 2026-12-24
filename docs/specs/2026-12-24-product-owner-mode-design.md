@@ -1,6 +1,6 @@
 # Product owner mode design
 
-Status: proposed, waits for the reviewer. The reviewer asked for it on 2026-12-23: they give the idea and settle it, and the agents carry it out as one team. No code before this is approved.
+Status: approved by the reviewer on 2026-12-24, with the recommended answer to each of the four questions at its end. The reviewer asked for it on 2026-12-23: they give the idea and settle it, and the agents carry it out as one team. The code plan is `docs/specs/2026-12-24-product-owner-mode-plan.md`.
 
 Read from `main` at `834370c`. A claim about current behaviour cites `file:line`. **[Inference]** marks what was not read in the code or tried.
 
