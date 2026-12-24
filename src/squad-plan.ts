@@ -253,6 +253,11 @@ export async function assignPool(chat: SquadChat, jobs: Job[], pool: TerminalPro
   return { jobs: assigned, cursor: options.accountPool === 'roundRobin' ? (cursor + next) % pool.length : undefined };
 }
 
+/** Keeps what was wrong with the plan the Plan stage asked for, in product owner mode: Lead is told, and the person when it does not help. */
+export function planFault(chat: SquadChat, state: Thread, fault: string): void {
+  if (chat.options().requirementsWait && state.workflow?.planning) state.workflow.planReply = { fault };
+}
+
 export function recordPlan(
   chat: SquadChat, role: Role, agent: Agent, prompt: string, plan: ReturnType<typeof parsePlan>, fallback: string, run: ActiveRun, cost = 0,
   planned: { repos?: string[]; code?: string; lead?: LeadSession; keepLead?: boolean; cursor?: number; tokens?: number; usage?: TokenCounts; template?: string } = {}
@@ -261,6 +266,7 @@ export function recordPlan(
   return chat.write(state => {
     if (planned.keepLead) state.lead = planned.lead;
     if (planned.cursor !== undefined) state.poolCursor = planned.cursor;
+    if (cost > 0 && state.workflow?.planning) state.workflow.draftUsd = (state.workflow.draftUsd ?? 0) + cost;
     state.entries.push(chat.reply(role, agent, plan?.reply ?? fallback, cost, planned.tokens, planned.usage));
     if (plan?.jobs.length) {
       const repos = planned.repos;
@@ -272,8 +278,10 @@ export function recordPlan(
       linkPlan(state);
     }
     if (!plan || plan.invalid) {
-      state.entries.push({ author: 'Squad', text: 'Lead did not return a valid plan. Ask again to generate tasks.' });
-    }
+      const why = plan?.invalid ?? 'It was no JSON object with a "reply" and a list of "tasks".';
+      planFault(chat, state, why);
+      state.entries.push({ author: 'Squad', text: chat.options().requirementsWait ? `Lead did not return a valid plan. ${why}` : 'Lead did not return a valid plan. Ask again to generate tasks.' });
+    } else if (!plan.jobs.length && state.workflow?.planning && chat.options().requirementsWait) state.workflow.planReply = { asks: shorten(plan.reply, 2_000) };
   }, run);
 }
 
@@ -581,9 +589,10 @@ function planResult(plan: Plan, jobs: readonly Job[]): string {
   ].join('\n');
 }
 
+/** `invalid` says what is wrong with a plan that cannot be used, in a sentence Lead and the person can read. */
 export function parsePlan(
   answer: string, workers: ReadonlyMap<WorkerRole, Agent>, repositories: readonly string[] = []
-): { reply: string; jobs: Job[]; invalid?: boolean; parallel?: boolean } | undefined {
+): { reply: string; jobs: Job[]; invalid?: string; parallel?: boolean } | undefined {
   let value: unknown;
   const text = answer.trim();
   try {
@@ -597,8 +606,9 @@ export function parsePlan(
   // Independent tasks, each in its own run: a role may then take several of them.
   const parallel = (value as { parallel?: unknown }).parallel === true && tasks.length > 1;
   const jobs: Job[] = [];
+  const wrong = (invalid: string) => ({ reply, jobs: [], invalid });
   for (const task of tasks) {
-    if (!task || !isRole(task.role) || task.role === 'Lead') return { reply, jobs: [], invalid: true };
+    if (!task || !isRole(task.role) || task.role === 'Lead') return wrong(`“${String(task?.role ?? '').slice(0, 40)}” is no worker role; the roles are ${[...workers.keys()].join(', ')}.`);
     const role = task.role;
     const agent = workers.get(role);
     const brief = typeof task.brief === 'string' ? task.brief.trim() : '';
@@ -607,7 +617,11 @@ export function parsePlan(
       : repositories.length === 1 ? repositories[0]
         : typeof task.repo === 'string' && repositories.includes(task.repo.trim().replace(/\/+$/, '')) ? task.repo.trim().replace(/\/+$/, '') : undefined;
     const duplicate = !parallel && jobs.some(job => job.role === role && (repositories.length < 2 || (repo !== undefined && job.repo === repo)));
-    if (!agent || !brief || brief.length > 4_000 || duplicate || jobs.length >= 8) return { reply, jobs: [], invalid: true };
+    if (!agent) return wrong(`${role} has no account, so no task can go to it.`);
+    if (!brief) return wrong(`A task of ${role} has no brief.`);
+    if (brief.length > 4_000) return wrong(`The brief of a task of ${role} is longer than 4,000 characters.`);
+    if (duplicate) return wrong(`${role} is used more than once${repositories.length > 1 ? ' in one repository' : ''}, which only parallel tasks may do.`);
+    if (jobs.length >= 8) return wrong('It has more than eight tasks.');
     // Lead may pick a cheaper or stronger model per task; a value that is not a model name is dropped.
     // The aliases Lead is told about are Claude Code models; a Codex worker keeps its own.
     const model = agent.kind === 'claude' && agent.profile.provider === 'claude' ? workerModel(task.model) : undefined;

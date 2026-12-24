@@ -19,7 +19,7 @@ import {
 } from './workflow';
 import type { SquadChat } from './squad-chat';
 import { draftBegins, draftSaved, drivenBy, ownerSettles, requirementsSettled, stageReady, thenReady, whileOn, whyPerson } from './squad-auto';
-import { chatPromptLimit, formatCost, runName, shorten, type RunRecord, type StartedRun, type Thread } from './squad-types';
+import { chatPromptLimit, formatCost, runName, shorten, type RunRecord, type SquadChatEntry, type StartedRun, type Thread } from './squad-types';
 import { dataNote, readOnlyGitNote, textOnly } from './squad-prompts';
 
 /** What Lead writes as Requirements in product owner mode, where the person settles what is built and nothing after it. */
@@ -413,7 +413,9 @@ export async function startStage(chat: SquadChat, id: unknown, step: unknown, si
     if (!draft) throw new Error('The AI returned an empty draft.');
     await chat.write(state => {
       run.signal.throwIfAborted();
-      keepDraft(chat.currentStage(state, id, step).workflow, draft, doubt);
+      const current = chat.currentStage(state, id, step).workflow;
+      keepDraft(current, draft, doubt);
+      if (cost > 0) current.draftUsd = (current.draftUsd ?? 0) + cost;
       state.entries.push(chat.reply(stage.role, agent, draft, cost));
     }, run);
     draftSaved(chat, id, step);
@@ -421,7 +423,10 @@ export async function startStage(chat: SquadChat, id: unknown, step: unknown, si
   return chat.withIssue(run, workflow);
 }
 
-/** Asks Lead for a Squad plan built from the approved requirements and design. The plan is linked to the workflow. */
+/**
+ * Asks Lead for a Squad plan built from the approved requirements and design. The plan is linked to the workflow. In product owner mode
+ * a plan that cannot be used is asked for once more, with what was wrong.
+ */
 export async function planStage(chat: SquadChat, id: unknown, step: unknown, signal?: AbortSignal): Promise<StartedRun> {
   chat.requireIdle();
   const { workflow, stage } = chat.currentStage(chat.read(), id, step);
@@ -430,6 +435,7 @@ export async function planStage(chat: SquadChat, id: unknown, step: unknown, sig
   const stages = stagesOf(workflow);
   const section = (name: string) => workflow.approved[stages.findIndex(candidate => candidate.name === name)];
   const requirements = workflow.requirements?.map(item => `${item.id}: ${item.text}`).join('\n') || section('Requirements') || '';
+  // `shorten` adds a line of its own.
   const prompt = shorten([
     'SDLC workflow · Plan stage. Turn the approved requirements and design into tasks for the workers.',
     'Start each task brief with the requirement ids it covers, such as "REQ-1, REQ-2:". Include Implement, Review, and Tests tasks unless the design says otherwise. Each brief states its acceptance criteria.',
@@ -438,20 +444,41 @@ export async function planStage(chat: SquadChat, id: unknown, step: unknown, sig
     // Before the design, whose end is what a prompt that is too long loses.
     workflow.decisions?.length && `Settled with the user, so the tasks follow it:\n${decisionLines(workflow.decisions, 2_000)}`,
     section('Design') && `Design:\n${shorten(section('Design')!, 3_000)}`
-  ].filter(Boolean).join('\n\n'), chatPromptLimit);
+  ].filter(Boolean).join('\n\n'), chatPromptLimit - 20);
   await chat.write(state => {
     const current = chat.currentStage(state, id, step).workflow;
     chat.workflowIssue = undefined;
     current.planning = true;
     current.planId = undefined;
+    delete current.planReply;
   });
+  const goes = whileOn(chat), before = workflow.draftUsd ?? 0;
   try {
-    return chat.withIssue(await chat.send(prompt, signal), workflow);
+    const started = await chat.send(prompt, signal);
+    return chat.withIssue({ finished: started.finished.then(entries => planAgain(chat, workflow, prompt, before, entries, goes, signal)) }, workflow);
   } catch (error) {
     await chat.write(state => {
       if (state.workflow?.id === workflow.id) state.workflow.planning = undefined;
     }).catch(() => undefined);
     throw error;
+  }
+}
+
+/** The second request of product owner mode, when Lead's plan could not be used and the switch, Stop and xdevAi.squad.stepMaxUsd allow it. */
+async function planAgain(chat: SquadChat, { id }: Workflow, prompt: string, before: number, entries: SquadChatEntry[], goes: () => boolean, signal?: AbortSignal): Promise<SquadChatEntry[]> {
+  const { workflow, plan } = chat.read(), reply = workflow?.planReply;
+  if (!goes() || !chat.options().requirementsWait || workflow?.id !== id || !workflow.planning || plan || !reply || !('fault' in reply)) return entries;
+  const cap = chat.options().stepMaxUsd, budget = chat.host?.settings('Lead').budgetUsd ?? 0, spent = (workflow.draftUsd ?? 0) - before;
+  const say = async (text: string) => {
+    await chat.write(state => { state.entries.push({ author: 'Squad', text }); }).catch(() => undefined);
+    return [...entries, { author: 'Squad' as const, text }];
+  };
+  if (cap > 0 && !(budget > 0 && spent + budget <= cap)) return say(`Lead is not asked again: one more answer could pass xdevAi.squad.stepMaxUsd ($${cap.toFixed(2)}).`);
+  const note = `\n\nYour last plan could not be used: ${reply.fault} Answer with the whole plan again.`;
+  try {
+    return [...entries, ...await (await chat.send(shorten(prompt, chatPromptLimit - note.length - 20) + note, signal)).finished];
+  } catch (error) {
+    return say(`Lead could not be asked again: ${error instanceof Error ? error.message : 'unknown error'}`);
   }
 }
 
@@ -691,9 +718,9 @@ function evidenceReasons(state: string, reasons: readonly string[]): string[] {
   return state === 'failed' ? [`${reasons.length} verify command${reasons.length === 1 ? '' : 's'} failed.`] : reasons.map(redactSecrets);
 }
 
-/** The AI reviews of a run. Failed checks are kept as a gate too, and are none. */
+/** The AI reviews of a run. Failed checks and a review that failed are kept as a gate too, and are none. */
 export function reviewsOf(record: RunRecord): { count: number; sameAccount: number } {
-  const gates = record.steps.flatMap(step => step.gate && step.gate.by !== 'Checks' ? [step.gate] : []);
+  const gates = record.steps.flatMap(step => [...step.reviews ?? [], ...step.gate ? [step.gate] : []]).filter(gate => gate.by !== 'Checks' && !gate.failed);
   return { count: gates.length, sameAccount: gates.filter(gate => gate.sameAccount).length };
 }
 

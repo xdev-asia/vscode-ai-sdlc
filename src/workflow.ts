@@ -122,6 +122,10 @@ export interface Workflow {
   decisions?: Decision[];
   /** Lead was asked to plan for this workflow; the next plan it proposes is linked. */
   planning?: boolean;
+  /** Why Lead's last answer to the Plan stage gave no plan (product owner mode): its question, or what was wrong with the plan. */
+  planReply?: { asks: string } | { fault: string };
+  /** What the drafts and the plans of this workflow have cost, in USD, as far as their CLI said. The runs keep their own. */
+  draftUsd?: number;
   /** The Squad plan proposed for this workflow and waiting in Chat. */
   planId?: string;
   /** The Squad runs that build this workflow. */

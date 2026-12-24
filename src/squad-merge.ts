@@ -15,7 +15,7 @@ import { noRoomFrom } from './squad-plan';
 import { retryLine, retryRaise, retryRung } from './squad-worker';
 import { isDelivered } from './squad-templates';
 import {
-  addGate, claudeAgent, disposableRun, gitAnswer, insertSteps, inVsCode, keptRuns, runLimit, runName, setRuns, shorten, type CombinedRun, type GateOrigin, type RunRecord,
+  addGate, claudeAgent, disposableRun, gitAnswer, insertSteps, inVsCode, keptRuns, runLimit, runName, setRuns, shorten, type ActiveRun, type CombinedRun, type GateOrigin, type RunRecord,
   type RunStep, type RunTree, type StartedRun, type Thread, type WorkerHost
 } from './squad-types';
 
@@ -274,9 +274,10 @@ export async function discardFile(chat: SquadChat, id: unknown, file: unknown, r
 /**
  * Sends review feedback on the changes back to Implement as a new step in the same worktree.
  * A finished run becomes active again; its next commit lands on the same branch.
+ * `from`: the step of the run that works now (`active`) whose findings these are, instead of a person's words.
  */
-export async function requestChanges(chat: SquadChat, id: unknown, textInput: unknown, repo?: unknown, accountInput?: unknown): Promise<void> {
-  chat.requireRunIdle(id);
+export async function requestChanges(chat: SquadChat, id: unknown, textInput: unknown, repo?: unknown, accountInput?: unknown, from?: { role: string; active: ActiveRun }): Promise<void> {
+  if (!from) chat.requireRunIdle(id);
   const { record, tree } = chat.runTree(id, repo);
   if (typeof textInput !== 'string' || !textInput.trim() || textInput.length > 4_000) throw new Error('Describe the changes you want, up to 4,000 characters.');
   if (tree.merged) throw new Error(`${tree.branch} is already merged. Start a new request in chat instead.`);
@@ -315,7 +316,7 @@ export async function requestChanges(chat: SquadChat, id: unknown, textInput: un
   const level = escalating ? { effort: raise?.effort ?? escalating.effort, model: raise?.model ?? escalating.model } : {};
   await chat.updateRun(record.id, (saved, state) => {
     // A step of this run may have started while the accounts were read: it keeps its place, and the request is refused.
-    chat.requireRunIdle(record.id);
+    if (!from) chat.requireRunIdle(record.id);
     const step: RunStep = {
       role: 'Implement', brief, profile: agent.name, kind: 'claude', accountId: agent.id, revision: agent.revision,
       repo: tree.target, status: 'pending', feedback: true,
@@ -327,10 +328,10 @@ export async function requestChanges(chat: SquadChat, id: unknown, textInput: un
     const next = saved.status === 'active' ? chat.currentStep(saved) : -1;
     insertSteps(saved, next < 0 ? saved.steps.length : next, [step]);
     saved.status = 'active';
-    state.entries.push({ author: 'You', to: 'Implement', run: record.id, text: `Requested changes${(saved.trees?.length ?? 0) > 1 ? ` in ${repoName(tree.target)}` : ''}: ${textInput.trim()}` });
+    state.entries.push(from ? { author: 'Squad', run: record.id, text: `The review of ${from.role} asks for changes, so Implement gets what it found as one more step.` } : { author: 'You', to: 'Implement', run: record.id, text: `Requested changes${(saved.trees?.length ?? 0) > 1 ? ` in ${repoName(tree.target)}` : ''}: ${textInput.trim()}` });
     // A rung that raises nothing is said once: the feedback step after one that said it stays quiet.
     if (rung && !(rung.skipped && escalating?.ladderEnded)) state.entries.push({ author: 'Squad', run: record.id, text: retryLine(rung, 'Implement', 'The review-feedback step', options.escalationMaxEffort, 'the feedback in its brief') });
-  });
+  }, from?.active);
 }
 
 /**

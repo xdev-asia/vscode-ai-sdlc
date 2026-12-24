@@ -19,7 +19,7 @@ import type { PreflightFinding } from './squad-preflight';
 import type { TranscriptItem } from './squad-transcript';
 import { namedFirst } from './squad-codegraph';
 import {
-  cannotClose, editsFiles, escalationModes, parsePlanOutput, parseWorkerOutput, sameFolder, workerEffort, workerModel, type DroppedCommand, type WorkerActivity, type WorkerMode, type WorkerRequest
+  cannotClose, editsFiles, escalationModes, parsePlanOutput, PlanUnreadable, parseWorkerOutput, sameFolder, workerEffort, workerModel, type DroppedCommand, type WorkerActivity, type WorkerMode, type WorkerRequest
 } from './squad-worker';
 import type { FileChange, PushResult } from './squad-worktree';
 import { terminalProfileId, terminalProviders, type TerminalProfile, type TerminalProvider } from './terminal-profiles';
@@ -41,7 +41,7 @@ import {
 } from './squad-workflow';
 import {
   approve, assignPool, checkJobs, checkSetup, discard, holderState, parsePlan, poolCandidates, poolProfiles, recordPlan, requirePlan, setupFor, setupOf, startSetup,
-  submitPlan, untilStopped, watchSetup, forgetSetup
+  planFault, submitPlan, untilStopped, watchSetup, forgetSetup
 } from './squad-plan';
 import {
   activeRun, afterStep, briefFrom, checksFor, checkStep, closeRun, commitMessage, completeStep, currentStep, executeStep, finish, gateStep, noteProblem, requireNotChecking,
@@ -358,7 +358,13 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
         }
         run.signal.throwIfAborted();
         if (role === 'Lead') {
-          const report = parsePlanOutput(stdout);
+          let report: ReturnType<typeof parsePlanOutput>;
+          try {
+            report = parsePlanOutput(stdout);
+          } catch (error) {
+            if (error instanceof PlanUnreadable) await this.write(state => planFault(this, state, error.message), run);
+            throw error;
+          }
           const plan = parsePlan(JSON.stringify(report), workers, repositories);
           const next: LeadSession | undefined = keepLead && report.sessionId ? {
             sessionId: report.sessionId, profileId: agent.id, revision: agent.revision, turns: (resumed?.turns ?? 0) + 1, context: contextKey,
@@ -1088,7 +1094,7 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
   runTree(id: unknown, repo?: unknown): { record: RunRecord & { trees: RunTree[] }; tree: RunTree } { return runTree(this, id, repo); }
   changes(id: unknown): Promise<(FileChange & { repo: string })[]> { return changes(this, id); }
   discardFile(id: unknown, file: unknown, repo?: unknown): Promise<void> { return discardFile(this, id, file, repo); }
-  requestChanges(id: unknown, textInput: unknown, repo?: unknown, accountInput?: unknown): Promise<void> { return requestChanges(this, id, textInput, repo, accountInput); }
+  requestChanges(id: unknown, textInput: unknown, repo?: unknown, accountInput?: unknown, from?: { role: string; active: ActiveRun }): Promise<void> { return requestChanges(this, id, textInput, repo, accountInput, from); }
   /** @internal */ gateBy(origin: GateOrigin, folder: string | undefined, names?: Map<string, Promise<string | undefined>>): Promise<Pick<RunGate, 'by' | 'from' | 'client' | 'auto' | 'via'>> { return gateBy(this, origin, folder, names); }
   /** @internal */ repoFolder(id: string, repo: string): string | undefined { return repoFolder(this, id, repo); }
   recordPush(id: string, repo: string, result: PushResult, origin?: GateOrigin): Promise<void> { return recordPush(this, id, repo, result, origin); }

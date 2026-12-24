@@ -230,6 +230,8 @@ export interface StepFix {
   /** Which fix round of the step this is, from 1. */
   round: number;
   failed: { command: string; exit_code: number | null; output_tail: string }[];
+  /** What a review asks for, instead of failed checks: the one more try of product owner mode. */
+  review?: string;
 }
 
 /** One raise of a retry (xdevAi.squad.escalateOnRetry), recorded on the step: effort or model `from` one value `to` another. */
@@ -295,6 +297,8 @@ export interface StepGate {
   by: string;
   /** The account that did the step reviewed it, in a new session (product owner mode). */
   sameAccount?: boolean;
+  /** No review came of it: the reviewer failed, gave no verdict, or could not see all of the changes. It says nothing about the work. */
+  failed?: boolean;
   /** What this review cost, in USD, when a Claude Code reviewer reported it. */
   costUsd?: number;
   /** The tokens of this review, when the reviewer reported all four counts. */
@@ -308,6 +312,8 @@ export interface RunStep extends Job {
   summary?: string;
   files?: string[];
   gate?: StepGate;
+  /** The reviews before the last one that asked for changes, each followed by one more try (product owner mode). */
+  reviews?: StepGate[];
   /** Total time spent running the step, in milliseconds. */
   ms?: number;
   attempts?: number;
@@ -342,7 +348,7 @@ export interface RunStep extends Job {
   /** The verify commands after the step's last run (xdevAi.squad.stepChecks); cleared when the step runs again. */
   checks?: StepChecks;
   /** The failures a fix round that stopped (timeout, budget, crash) was working on, and its round: a continue of the step gets them again. */
-  fixPending?: { failed: StepFix['failed']; round: number };
+  fixPending?: { failed: StepFix['failed']; round: number; review?: string };
   /** Untracked files the step left in its worktree that its worker did not report and that were not there before it (at most 50). */
   unreported?: string[];
   /** Fix rounds the step had: runs that resumed its session with only the failed checks. They count in `attempts` too. */

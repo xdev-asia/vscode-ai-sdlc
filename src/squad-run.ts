@@ -234,6 +234,9 @@ export const fixTailLimit = 2_000;
 /** The most failed checks one fix round gets. */
 export const fixChecksLimit = 4;
 const fixNote = 'These checks failed after your change. Fix the cause in this worktree. Do not weaken or delete a test to make it pass unless the task says so. Report as before.';
+const reviewNote = 'The review asks for changes. Make them in this worktree, and keep what the review does not name. Report as before.';
+/** What a fix round tells the worker: the checks that failed, or what a review asks for. */
+const fixTask = (fix: StepFix) => fix.review === undefined ? { checks_failed: fix.failed, note: fixNote } : { review: fix.review, note: reviewNote };
 const noVerifyLine = 'No verify command is set, so the step is not checked before review.';
 
 /**
@@ -742,6 +745,39 @@ export async function stopServices(chat: SquadChat, id: string, run?: ActiveRun,
   }, run);
 }
 
+/**
+ * After a review that asks for changes, in product owner mode: one more try before the person is asked. A step that edits files runs
+ * again in its session with the reason (the fix is returned); what a step that only reads found goes to Implement as a feedback step,
+ * and the run goes on with it ('next'). Undefined when the step waits, and the chat says why when it could have had a try.
+ */
+async function nextTry(chat: SquadChat, id: string, index: number, run: ActiveRun, since: number): Promise<StepFix | 'next' | undefined> {
+  const record = chat.run(id)!, step = record.steps[index], { gate } = step;
+  if (!ownerRun(chat, record) || gate?.verdict !== 'changes' || gate.failed || step.feedback || step.reviews?.length || step.resolves) return undefined;
+  const wait = async (why: string) => {
+    await chat.updateRun(id, (_saved, state) => { state.entries.push({ author: 'Squad', run: id, text: `${step.role}: the review asks for changes. ${why} It waits for you.` }); }, run);
+    return undefined;
+  };
+  if (!editsFiles(step.role, 'work')) {
+    const tree = chat.treeFor(record, step), over = overStepCap(chat, record, { ...step, role: 'Implement', costUsd: 0, budgetUsd: undefined });
+    if (!tree || over) return wait(over ?? 'It has no worktree to change.');
+    try {
+      const findings = step.summary?.trim();
+      await chat.requestChanges(id, `${gate.reason.slice(0, 1_600)}${findings ? `\n\nWhat ${step.role} wrote:\n${findings.slice(0, 2_200)}` : ''}`, tree.target, undefined, { role: step.role, active: run });
+      return 'next';
+    } catch (error) {
+      run.signal.throwIfAborted();
+      return wait(error instanceof Error ? error.message : 'Its findings could not be handed over.');
+    }
+  }
+  const session = record.sessions.slice(since).reverse().find(item => item.step === index && item.profileId === step.accountId)?.sessionId;
+  const over = overStepCap(chat, record, step);
+  if (!session || over) return wait(over ?? 'Its run left no session to resume.');
+  await chat.updateRun(id, (_saved, state) => {
+    state.entries.push({ author: 'Squad', run: id, text: `${step.role}: the review asks for changes, so the step runs once more in its session. If the next review asks again, it waits for you.` });
+  }, run);
+  return { session, round: 1, failed: [], review: gate.reason };
+}
+
 export function updateRun(chat: SquadChat, id: string, change: (record: RunRecord, state: Thread) => void, run?: ActiveRun): Promise<void> {
   return chat.write(state => {
     const record = state.runs?.find(candidate => candidate.id === id);
@@ -814,7 +850,16 @@ export async function runStep(chat: SquadChat, id: unknown, briefInput?: unknown
       if (approver === 'human') break;
       const verdict = await chat.gateStep(record.id, current.index, run);
       // The switch may have been turned off while Lead read.
-      if (approver !== 'ai' || verdict !== 'pass' || approverOf(chat, record.id) !== 'ai') break;
+      if (approver !== 'ai' || !verdict || approverOf(chat, record.id) !== 'ai') break;
+      if (verdict !== 'pass') {
+        const again = await nextTry(chat, record.id, current.index, run, since);
+        if (!again) break;
+        if (again !== 'next') {
+          const moved = chat.run(record.id)?.steps[current.index];
+          current = { ...current, fix: again, raise: undefined, agent: moved ? chat.verify(moved, await chat.directory()) : current.agent };
+          continue;
+        }
+      }
       const saved = chat.run(record.id);
       const next = saved ? chat.currentStep(saved) : -1;
       if (!saved || next < 0) break;
@@ -853,7 +898,8 @@ function saySafe(chat: SquadChat, id: string, run: ActiveRun, text: string): voi
 
 /**
  * `fix`: a fix round after failed checks (xdevAi.squad.stepChecks 'fix'). The run resumes `fix.session` with only the
- * failures; the brief stays, and the round counts in `attempts` and `fixes`.
+ * failures; the brief stays, and the round counts in `attempts` and `fixes`. With `fix.review` it gets what a review asks for, and the
+ * round counts in `attempts` alone.
  * `raise`: the retry's new effort and/or model (xdevAi.squad.escalateOnRetry), kept on the step so a continue keeps the
  * level. A changed model does not resume `fix.session` ([Unverified] that --resume works with another --model): that round
  * starts a new session with the brief and the failures.
@@ -884,9 +930,10 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
     // A fix round keeps the brief: the failures are what it gets.
     Object.assign(current, { ...(fix ? {} : { ...keepPlanned(current, brief), brief }), status: 'running', gate: undefined, marked: undefined, checks: undefined, attempts: (current.attempts ?? 0) + 1 });
     if (fix) {
-      current.fixes = (current.fixes ?? 0) + 1;
+      if (fix.review === undefined) current.fixes = (current.fixes ?? 0) + 1;
+      else if (step.gate) current.reviews = [...(current.reviews ?? []), step.gate];
       // Kept until the step ends done: a stop in this round is continued with these failures.
-      current.fixPending = { failed: fix.failed, round: fix.round };
+      current.fixPending = { failed: fix.failed, round: fix.review === undefined ? fix.round : 0, ...(fix.review === undefined ? {} : { review: fix.review }) };
     } else if (!continuing) delete current.fixPending;
     if (raise) {
       // The level stays on the step: a continue after a stop, or a later round, starts from it.
@@ -1040,7 +1087,7 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
           request: record.request, task: brief, repository: target, other_repositories: others.length ? others : undefined,
           taken_over: takenOver,
           // A takeover has no session to resume, so it gets the failures, with the brief as its context.
-          checks_failed: fix && (stopped || newModel) ? fix.failed : undefined, note: fix && (stopped || newModel) ? fixNote : undefined,
+          ...(fix && (stopped || newModel) ? fixTask(fix) : {}),
           // The step was blocked on a question; this is the answer.
           your_question: step.answer ? step.question : undefined, answer: step.answer, merge: mergeNote || undefined,
           allowed_commands: commands, test_runner: testRunner,
@@ -1077,15 +1124,16 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
             try {
               stdout = await chat.work({
                 ...request, resume: resumeId,
-                // A fix round gets only the failed checks, the note, and the commands it may run.
-                prompt: JSON.stringify(fix ? { checks_failed: fix.failed, note: fixNote, allowed_commands: commands } : {
+                // A fix round gets only the failed checks or the review, the note, and the commands it may run.
+                prompt: JSON.stringify(fix ? { ...fixTask(fix), allowed_commands: commands } : {
                   ...(continuing
                     ? { task: brief, note: `Your previous run stopped (${continuing}). Continue your earlier session in this worktree and finish the task.` }
                     : step.answer
                       ? { answer: step.answer, note: 'This answers the question you reported as "blocked". Continue your earlier session in this worktree and finish the task.' }
                       : { task: brief, note: 'Continue your earlier session in this worktree.' }),
                   // A fix round that stopped: its failures are still what the step has to fix.
-                  checks_failed: continuing ? step.fixPending?.failed : undefined,
+                  checks_failed: continuing && step.fixPending?.failed.length ? step.fixPending.failed : undefined,
+                  review: continuing ? step.fixPending?.review : undefined,
                   merge: mergeNote || undefined,
                   allowed_commands: commands, test_runner: testRunner, environment_variables: environment,
                   changed_files: changed.length ? changed : undefined
@@ -1206,7 +1254,7 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
       const reported = documents.length ? `${told}\nArtifacts: ${documents.map(item => item.name).join(', ')}` : told;
       // The session a fix round resumes: the one the run named, else, as for a stopped run, the newest transcript of this
       // worktree under the account since the step started. Looked for only when a fix round could follow.
-      const sessionId = result.sessionId ?? (stepChecks === 'fix' && result.status === 'done' && editsFiles(step.role, 'work') && worker.profile.provider === 'claude'
+      const sessionId = result.sessionId ?? ((stepChecks === 'fix' || ownerRun(chat, record)) && result.status === 'done' && editsFiles(step.role, 'work') && worker.profile.provider === 'claude'
         ? await newestSession(worker.profile.configDir, tree.path, started).catch(() => undefined) : undefined);
       await chat.updateRun(id, (saved, state) => {
         saved.costUsd += result.costUsd;
@@ -1433,7 +1481,10 @@ export async function gateStep(chat: SquadChat, id: string, index: number, run: 
   }
   run.status = `Lead is reviewing ${step.role}…`;
   chat.changed();
-  const criteria = 'Pass only if the step did what its brief asked, consistently with the request, without obvious regressions or missing pieces. Otherwise answer changes and say what is missing. Reply in the user\'s language.';
+  // A Review step cannot repair what it found, so a verdict on the reviewer's work alone would let the fault through.
+  const found = step.role === 'Review' && ownerRun(chat, record)
+    ? 'This step is itself a review. Answer changes when it found something that has to be repaired before the release, and say what to repair. ' : '';
+  const criteria = found + 'Pass only if the step did what its brief asked, consistently with the request, without obvious regressions or missing pieces. Otherwise answer changes and say what is missing. Reply in the user\'s language.';
   const tree = chat.treeFor(record, step);
   let gate: StepGate;
   /** The Claude Code review that failed, with what it reported of its cost. */
@@ -1471,7 +1522,7 @@ export async function gateStep(chat: SquadChat, id: string, index: number, run: 
       }, run);
     } else if (changes?.truncated) {
       // A text reviewer sees only what it is sent, so it cannot answer for the part that was cut.
-      gate = { verdict: 'changes', reason: 'The changes are too large for a text-only reviewer to see in full. Review the step yourself.', by: reviewer.name };
+      gate = { verdict: 'changes', reason: 'The changes are too large for a text-only reviewer to see in full. Review the step yourself.', by: reviewer.name, failed: true };
     } else {
       const answer = await chatApi(reviewer.account, [
         { role: 'system', content: `You review one step of an xDev Squad run. ${textOnly} ${evidenceText} ${criteria} Return only a JSON object {"verdict": "pass" | "changes", "reason": string}.` },
@@ -1485,7 +1536,7 @@ export async function gateStep(chat: SquadChat, id: string, index: number, run: 
     // A review that failed after it ran (a budget or turn limit) still cost what it reports; that is added once, below.
     failedReview = error instanceof WorkerError ? error : undefined;
     gate = {
-      verdict: 'changes', reason: `The AI review failed: ${error instanceof Error ? error.message : 'unknown error'}`, by: reviewer.name,
+      verdict: 'changes', reason: `The AI review failed: ${error instanceof Error ? error.message : 'unknown error'}`, by: reviewer.name, failed: true,
       ...(failedReview?.costUsd ? { costUsd: failedReview.costUsd } : {}), ...(failedReview?.usage ? { usage: failedReview.usage } : {})
     };
   }
@@ -1896,7 +1947,7 @@ export async function closeRun(chat: SquadChat, id: string, status: 'done' | 'st
   await releaseDigests(chat, record);
 }
 
-function readGate(answer: string): { verdict: GateVerdict; reason: string } {
+function readGate(answer: string): Pick<StepGate, 'verdict' | 'reason' | 'failed'> {
   const text = answer.trim();
   try {
     const value = JSON.parse(/^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(text)?.[1] ?? text) as { verdict?: unknown; reason?: unknown };
@@ -1904,7 +1955,7 @@ function readGate(answer: string): { verdict: GateVerdict; reason: string } {
       return { verdict: value.verdict, reason: value.reason.trim().slice(0, 4_000) };
     }
   } catch {
-    // Treated as a request for changes below.
+    // No verdict: the step waits, as after a request for changes.
   }
-  return { verdict: 'changes', reason: 'The reviewer did not return a clear verdict.' };
+  return { verdict: 'changes', reason: 'The reviewer did not return a clear verdict.', failed: true };
 }
