@@ -18,10 +18,15 @@ function folderId(path: string): string | undefined {
  */
 export function watchFolder(folder: string, changed: (name?: string) => void): { dispose(): void } {
   let watcher: FSWatcher | undefined;
+  let above: FSWatcher | undefined;
   let at: string | undefined;
   let id: string | undefined;
   let disposed = false;
-  const close = () => { watcher?.close(); watcher = undefined; };
+  const close = () => {
+    watcher?.close();
+    above?.close();
+    watcher = above = undefined;
+  };
   /** The folder to watch now: `folder`, or the nearest one above it that exists. */
   const nearest = () => {
     let path = folder;
@@ -37,10 +42,16 @@ export function watchFolder(folder: string, changed: (name?: string) => void): {
       close();
       at = path;
       id = found;
+      const replaced = () => { if (folderId(path) !== found) seen(undefined); };
       try {
         watcher = watch(path, { persistent: false }, (_event, name) => seen(name ?? undefined));
         // A folder removed while it is watched is an error on Windows: go on from the one above it, never from the same one again.
-        watcher.on('error', () => { close(); if (folderId(path) !== found) seen(undefined); });
+        watcher.on('error', () => { close(); replaced(); });
+        // One that is renamed tells its own watcher nothing there; the folder above it does.
+        if (path === folder && dirname(path) !== path) {
+          above = watch(dirname(path), { persistent: false }, replaced);
+          above.on('error', () => { /* The folder's own watcher goes on. */ });
+        }
       } catch {
         return;
       }
