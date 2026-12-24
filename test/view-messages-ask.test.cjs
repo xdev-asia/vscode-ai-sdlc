@@ -155,7 +155,7 @@ const cases = {
 
 /** The labels of the switches of src/squad-messages.ts: what the core answers, by the type of the message. */
 function answered() {
-  const source = readFileSync(join(__dirname, '..', 'src', 'squad-messages.ts'), 'utf8');
+  const source = readFileSync(join(__dirname, '..', 'src', 'squad-messages.ts'), 'utf8').replace(/\r\n/g, '\n');
   const between = (from, to) => { const start = source.indexOf(from); assert.ok(start >= 0, from); return source.slice(start, source.indexOf(to, start + from.length)); };
   const labels = (text, depth) => [...text.matchAll(new RegExp(`^ {${depth}}case '(\\w+)'`, 'gm'))].map(match => match[1]);
   const view = between('export async function receiveViewMessage(', '\n}\n');
