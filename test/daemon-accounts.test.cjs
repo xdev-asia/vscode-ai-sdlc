@@ -344,6 +344,7 @@ describe('check 14: the Accounts API', () => {
       assert.equal(slot(opens[2]), undefined);
       assert.equal(t.daemon.terminals.host.envOf(opens[2].terminal.id).XDEV_AI_QUOTA_HOOK, undefined);
       assert.match(t.daemon.terminals.host.envOf(opens[0].terminal.id).XDEV_AI_QUOTA_HOOK, /claude-quota\.cjs$/);
+      assert.equal(t.daemon.terminals.host.envOf(opens[0].terminal.id).XDEV_AI_QUOTA_NODE, process.execPath, 'the Node of the daemon runs the hook where the PATH has none');
 
       // The cap is per account: another account has its own slots.
       assert.equal((await t.page.open({ account: other, action: 'open', cwd: t.work })).json.capture, true);

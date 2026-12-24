@@ -1,4 +1,5 @@
 import type { AccountUsage } from '../../account-usage';
+import { quotaRows } from '../../quota-rows';
 
 /**
  * The numbers behind a quota bar on the Accounts page. `used` is a percentage of the window (the extension's tree shows the
@@ -16,7 +17,7 @@ export interface QuotaBar {
   /** The text after the bar: `42% used`, or `Full` at 100. */
   valueText: string;
   full: boolean;
-  /** When the window resets, relative to `now`: `resets in 2 h 10 min`; empty when the reading has no reset time. */
+  /** When the window resets, relative to `now`: `resets in 2 h 10 min`; empty when the reading has no reset time. One that has reset says so. */
   reset: string;
 }
 
@@ -52,25 +53,20 @@ export function resetText(resetsAt: number | undefined, full: boolean, now: numb
   return `${full ? 'available again in' : 'resets in'} ${duration(left)}`;
 }
 
-function rank(label: string): number {
-  return label === '5h' ? 0 : label === '7d' ? 1 : 2;
-}
-
 export function quotaBars(usage: AccountUsage | undefined, now: number): QuotaView {
   if (!usage) return { state: 'none', bars: [] };
   const plan = usage.plan;
-  const bars = usage.windows
+  // A reading outlives its windows: one that has reset stays in view at 0%, as in the extension's tree.
+  const bars = quotaRows(usage.windows, usage.observedAt === undefined || usage.signedOut ? [] : undefined)
     .filter(window => Number.isFinite(window.used))
     .map(window => {
       const used = Math.min(100, Math.max(0, Number(window.used.toFixed(1))));
       const full = window.used >= 100;
       return {
         label: windowLabel(window.label), used, tone: quotaTone(window.used), full,
-        valueText: full ? 'Full' : `${used}% used`, reset: resetText(window.resetsAt, full, now), order: rank(window.label)
+        valueText: full ? 'Full' : `${used}% used`, reset: window.idle ? 'reset · starts with next use' : resetText(window.resetsAt, full, now)
       };
-    })
-    .sort((a, b) => a.order - b.order)
-    .map(({ order: _order, ...bar }) => bar);
+    });
   if (bars.length) return { state: 'ok', bars, ...(plan ? { plan } : {}) };
   if (usage.signedOut) return { state: 'signedOut', bars: [], ...(plan ? { plan } : {}) };
   if (usage.unavailable) return { state: 'unavailable', bars: [], ...(plan ? { plan } : {}) };

@@ -91,6 +91,15 @@ describe('quota bars (part 3.6)', () => {
     assert.equal(quotaBars({ windows: [{ label: '7d', used: 1, resetsAt: now - 1 }] }, now).bars[0].reset, 'reset');
   });
 
+  test('a window that a reading lacks has reset: it stays in view at 0%, as in the extension\'s tree', () => {
+    const idle = label => ({ label, used: 0, tone: 'ok', full: false, valueText: '0% used', reset: 'reset · starts with next use' });
+    const week = { label: '7d', used: 45, resetsAt: now + 45 * 60_000 };
+    assert.deepEqual(quotaBars({ observedAt: now - 6 * 3_600_000, windows: [week] }, now).bars,
+      [idle('5h'), { label: 'Week', used: 45, tone: 'ok', full: false, valueText: '45% used', reset: 'resets in 45 min' }]);
+    assert.deepEqual(quotaBars({ observedAt: now - 8 * 86_400_000, windows: [] }, now), { state: 'ok', bars: [idle('5h'), idle('Week')] });
+    assert.equal(quotaBars({ observedAt: now - 8 * 86_400_000, windows: [], signedOut: true }, now).state, 'signedOut');
+  });
+
   test('no reading, signed out, and unavailable are states of their own', () => {
     assert.equal(quotaBars(undefined, now).state, 'none');
     assert.equal(quotaBars({ windows: [] }, now).state, 'none');

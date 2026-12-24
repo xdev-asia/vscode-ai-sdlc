@@ -1,6 +1,7 @@
 // Spec check 6 of docs/specs/2026-12-12-standalone-web-design.md (Phase 0a): the shellPath, shellArgs, cwd, and env of an AI terminal.
 // `test/fixtures/terminal-launch-golden.json` was recorded from src/ai-terminal.ts BEFORE its launch options moved into
-// src/terminal-launch.ts (write it again only with UPDATE_GOLDEN=1, and say why). The cases run through registerAiTerminals with a
+// src/terminal-launch.ts (write it again only with UPDATE_GOLDEN=1, and say why). Written again on 2026-12-23, for XDEV_AI_QUOTA_NODE
+// and the status line command that uses it. The cases run through registerAiTerminals with a
 // stub `vscode`, as the extension does, on the platform each case names.
 const assert = require('node:assert/strict');
 const { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } = require('node:fs');
@@ -224,7 +225,7 @@ async function run(spec, dir, workdir, mcpEnv) {
 
 /** Replaces the machine-bound and random parts (folders, ids, slots) and the path separators. */
 function normalize(value, folders) {
-  const places = [[folders.profile, '<ACCOUNT>'], [folders.workdir, '<WORK>'], [folders.dir, '<TMP>'], [root, '<ROOT>']];
+  const places = [[folders.profile, '<ACCOUNT>'], [folders.workdir, '<WORK>'], [folders.dir, '<TMP>'], [root, '<ROOT>'], [process.execPath, '<NODE>']];
   const text = JSON.stringify(value, (_key, item) => {
     if (typeof item !== 'string') return item;
     let result = item;
@@ -271,7 +272,7 @@ test('terminalLaunch is pure: it loads without vscode and builds the options fro
     const { terminalLaunch, launchSettingsPath, launchSettingsContent } = require('../dist/terminal-launch.js');
     const claude = { provider: 'claude', name: 'Work', configDir: '/acc/claude/1' };
     const base = { profile: claude, action: 'open', platform: 'linux', cli: '/bin/claude', remote: false };
-    const capture = { slot: 'slot-1', hook: '/ext/media/claude-quota.cjs', settingsFile: '/ext/media/claude-quota-settings.json' };
+    const capture = { slot: 'slot-1', hook: '/ext/media/claude-quota.cjs', node: '/usr/share/code/code', settingsFile: '/ext/media/claude-quota-settings.json' };
 
     const plain = terminalLaunch(base);
     assert.deepEqual([plain.name, plain.shellPath, plain.shellArgs, plain.cwd], ['Claude Code · Work', '/bin/claude', [], undefined]);
@@ -281,8 +282,8 @@ test('terminalLaunch is pure: it loads without vscode and builds the options fro
     const open = terminalLaunch({ ...base, capture, mcpEnv: { XDEV_AI_MCP_TOKEN: 't' }, session: { args: ['--session-id', 's'], terminalId: 'tid' }, cwd: '/work' });
     assert.deepEqual(open.shellArgs, ['--settings', capture.settingsFile, '--session-id', 's']);
     assert.equal(open.cwd, '/work');
-    assert.deepEqual([open.env.XDEV_AI_QUOTA_SLOT, open.env.XDEV_AI_QUOTA_HOOK, open.env.XDEV_AI_MCP_TOKEN, open.env.XDEV_AI_TERMINAL_ID],
-      ['slot-1', capture.hook, 't', 'tid']);
+    assert.deepEqual([open.env.XDEV_AI_QUOTA_SLOT, open.env.XDEV_AI_QUOTA_HOOK, open.env.XDEV_AI_QUOTA_NODE, open.env.XDEV_AI_MCP_TOKEN, open.env.XDEV_AI_TERMINAL_ID],
+      ['slot-1', capture.hook, capture.node, 't', 'tid']);
     assert.equal(open.env.XDEV_AI_CLAUDE_QUOTA_SETTINGS, undefined);
 
     const signIn = terminalLaunch({ ...base, action: 'signIn', capture });

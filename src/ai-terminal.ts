@@ -5,7 +5,8 @@ import { dirname } from 'node:path';
 import * as vscode from 'vscode';
 import { exportAccounts, importAccounts, readAccountFile, validPassphrase } from './account-transfer';
 import { transferTermsNote } from './terms';
-import { canCaptureClaudeQuota, clearClaudeQuota, highestUse, planLabel, type AccountUsage, type UsageWindow } from './account-usage';
+import { canCaptureClaudeQuota, clearClaudeQuota, highestUse, planLabel, type AccountUsage } from './account-usage';
+import { quotaRows, type QuotaRow } from './quota-rows';
 import { QuotaSlots, holdSlot, liveSlots, quotaCaptureLimit, quotaSettingsFile, reserveCapture, terminalClosed, terminalOpened } from './quota-slots';
 import { workerBash } from './squad-worker';
 import type { Host, TerminalHandle, TerminalOptions } from './host';
@@ -112,27 +113,18 @@ class TerminalAccountItem extends vscode.TreeItem {
     this.collapsibleState = this.windows.length ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.None;
   }
 
-  readonly windows: UsageRow[];
+  readonly windows: QuotaRow[];
 }
 
 /**
  * Every Claude and Codex account shows its own 5h and weekly rows. A window missing from the latest sample has
  * reset (or not started yet), so it shows 0% until the next sample. A Codex Premium seat has no 5h window.
  */
-type UsageRow = UsageWindow & { idle?: boolean };
-
-function usageRows(profile: TerminalProfile, usage: AccountUsage | undefined): UsageRow[] {
+function usageRows(profile: TerminalProfile, usage: AccountUsage | undefined): QuotaRow[] {
   if (!usage || usage.signedOut || profile.provider === 'gemini') return [];
   const windows = usage.windows.filter(window => !window.resetsAt || window.resetsAt > Date.now());
   if (!windows.length && usage.observedAt === undefined && profile.provider === 'claude') return [];
-  const required = profile.provider === 'codex' && usage.seat === 'premium' ? ['7d'] : ['5h', '7d'];
-  const missing = required.filter(label => !windows.some(window => window.label === label));
-  return [...missing.map(label => ({ label, used: 0, idle: true })), ...windows]
-    .sort((a, b) => rank(a.label) - rank(b.label));
-}
-
-function rank(label: string): number {
-  return label === '5h' ? 0 : label === '7d' ? 1 : 2;
+  return quotaRows(windows, profile.provider === 'codex' && usage.seat === 'premium' ? ['7d'] : undefined);
 }
 
 function resetLabel(resetsAt: number): string {
@@ -142,7 +134,7 @@ function resetLabel(resetsAt: number): string {
 }
 
 class UsageWindowItem extends vscode.TreeItem {
-  constructor(accountId: string, window: UsageRow) {
+  constructor(accountId: string, window: QuotaRow) {
     super(window.label === '7d' ? 'Week' : window.label);
     this.id = `${accountId}:usage:${window.label}`;
     const used = Math.min(100, Math.max(0, window.used));
@@ -380,7 +372,8 @@ ${record.cwd ?? ''}`;
     // The slot goes back at once when the request was cancelled meanwhile or the rest throws; otherwise the terminal adopts it when it opens.
     return holdSlot(capture.slot, slot => quotaSlots.release(slot), () => Boolean(token?.isCancellationRequested), async () => {
       const quota = capture.capture && capture.slot ? {
-        slot: capture.slot, hook: host.paths.mediaFile('claude-quota.cjs'),
+        // This process runs as Node: VS Code's own program with ELECTRON_RUN_AS_NODE, which the status line command sets, or a Node of its own.
+        slot: capture.slot, hook: host.paths.mediaFile('claude-quota.cjs'), node: process.execPath,
         // quotaSettingsFile names a path under media/.
         settingsFile: host.paths.mediaFile(...quotaSettingsFile(process.platform, workerBash(process.env)).split('/').slice(1))
       } : undefined;

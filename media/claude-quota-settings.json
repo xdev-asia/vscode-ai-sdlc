@@ -1,6 +1,6 @@
 {
   "statusLine": {
     "type": "command",
-    "command": "d=\"$CLAUDE_CONFIG_DIR\"; if read -r t 2>/dev/null < \"$d/.xdev-quota.stamp\" && read -r x 2>/dev/null < \"$d/.xdev-quota.txt\" && [ -n \"$x\" ] && { n=$XDEV_AI_QUOTA_NOW; [[ $n =~ ^[0-9]{1,10}$ ]] || printf -v n '%(%s)T' -1; } && [[ $t =~ ^[0-9]{1,10}$ ]] && [ \"$t\" -gt \"$((n - 30))\" ] && [ \"$t\" -le \"$n\" ]; then printf %s \"$x\"; else node -e \"require(process.env.XDEV_AI_QUOTA_HOOK)\"; fi"
+    "command": "d=\"$CLAUDE_CONFIG_DIR\"; if read -r t 2>/dev/null < \"$d/.xdev-quota.stamp\" && read -r x 2>/dev/null < \"$d/.xdev-quota.txt\" && [ -n \"$x\" ] && { n=$XDEV_AI_QUOTA_NOW; [[ $n =~ ^[0-9]{1,10}$ ]] || printf -v n '%(%s)T' -1; } && [[ $t =~ ^[0-9]{1,10}$ ]] && [ \"$t\" -gt \"$((n - 30))\" ] && [ \"$t\" -le \"$n\" ]; then printf %s \"$x\"; else command -v node >/dev/null 2>&1 || node() { ELECTRON_RUN_AS_NODE=1 \"$XDEV_AI_QUOTA_NODE\" \"$@\"; }; node -e \"require(process.env.XDEV_AI_QUOTA_HOOK)\"; fi"
   }
 }

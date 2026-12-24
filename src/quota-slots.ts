@@ -152,10 +152,11 @@ export async function holdSlot<T>(
   }
 }
 
-/** The variables of a terminal that holds a slot. */
-export function captureEnvironment(input: { slot: string; hook: string; settingsFile: string; signIn: boolean; platform: string }): Record<string, string> {
+/** The variables of a terminal that holds a slot. The status line command runs the hook with `node` where the terminal's PATH has no Node.js. */
+export function captureEnvironment(input: { slot: string; hook: string; node: string; settingsFile: string; signIn: boolean; platform: string }): Record<string, string> {
   return {
     XDEV_AI_QUOTA_HOOK: input.hook,
+    XDEV_AI_QUOTA_NODE: input.node,
     [quotaSlotVariable]: input.slot,
     ...(input.signIn && input.platform !== 'win32' ? { XDEV_AI_CLAUDE_QUOTA_SETTINGS: input.settingsFile } : {})
   };
