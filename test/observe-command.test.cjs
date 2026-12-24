@@ -1643,6 +1643,29 @@ test('the commands workers may run are part of the plan\'s seal: a changed list 
   assert.notEqual(second, first);
 });
 
+test('a plan is offered once the check of its setup is in: a yes given while it runs would be refused when it ends', { timeout: 120_000 }, async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { machine, person } = await site(t);
+  const a = await machine('linh');
+  approvable(a);
+  a.squad.plan.preflight = 'running';
+  await a.connect(['approvals', 'plan', 'step']);
+  const linh = await person('linh');
+  const offers = async () => (await linh('/api/state')).data.offers;
+  assert.ok((await offers()).some(({ kind }) => kind === 'step'), 'the other offers do not wait');
+  assert.equal((await offers()).find(({ kind }) => kind === 'plan'), undefined);
+  // The end of the check alone is a reason to send: nobody waits a minute for the button.
+  a.squad.plan.preflight = [{ level: 'warn', code: 'x', text: 'No CodeGraph index.' }];
+  let plan;
+  for (let look = 0; look < 10 && !plan; look++) {
+    current = a;
+    t.mock.timers.tick(1_000);
+    await wait(15);
+    plan = (await offers()).find(({ kind }) => kind === 'plan');
+  }
+  assert.deepEqual(plan?.shown.findings, [{ level: 'warn', text: 'No CodeGraph index.' }]);
+});
+
 test('a yes on the web is carried out once by the machine that offered it, as its button in VS Code would, and anything else is refused', { timeout: 120_000 }, async t => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const { page, machine, person, answerWith } = await site(t);

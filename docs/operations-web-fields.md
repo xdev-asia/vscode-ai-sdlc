@@ -157,7 +157,6 @@ Only with **approvals** on (`xdevAi.observe.approvals`), for the kinds a person 
 | `offers[].shown.tasks[].model` | Its model |
 | `offers[].shown.findings[].level` | How serious a finding of the setup check is |
 | `offers[].shown.findings[].text` | The finding |
-| `offers[].shown.checking` | Whether the setup check still runs |
 | `offers[].shown.approver` | Who approves each step: a person or AI |
 | `offers[].shown.parallel` | Whether the tasks run side by side |
 | `offers[].shown.step.role` | The role of the step |
