@@ -1,10 +1,11 @@
 // The watcher of the memory folder for a host without one of its own (src/folder-watch.ts), over real folders.
 const assert = require('node:assert/strict');
-const { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } = require('node:fs');
+const fs = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { watchFolder } = require('../dist/folder-watch.js');
+const { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } = fs;
 
 function open(t, { made = true } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'xdev-folder-watch-')), folder = join(root, 'docs', 'memory', 'squad');
@@ -42,6 +43,15 @@ test('a folder that comes later is waited for, and what is beside it on the way 
 });
 
 test('a folder that another one replaces, as a change of branch does, is watched on', async t => {
+  const { folder, after } = open(t);
+  await after(() => renameSync(folder, `${folder}-old`), whole);
+  await after(() => mkdirSync(folder), whole);
+  await after(() => writeFileSync(join(folder, 'b.md'), 'one'), file('b.md'));
+});
+
+test('a folder that is renamed is missed also where its own watcher is told nothing, as on Windows', async t => {
+  const { watch } = fs;
+  t.mock.method(fs, 'watch', (path, options, listener) => watch(path, options, (event, name) => { if (existsSync(path)) listener(event, name); }));
   const { folder, after } = open(t);
   await after(() => renameSync(folder, `${folder}-old`), whole);
   await after(() => mkdirSync(folder), whole);

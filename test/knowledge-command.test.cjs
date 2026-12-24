@@ -124,7 +124,7 @@ function open(t, folders, before = {}) {
   };
   current = window;
   // The modules keep the window's state and the git that was found; each window gets its own.
-  for (const name of ['knowledge-command', 'git-program']) delete require.cache[require.resolve(`../dist/${name}.js`)];
+  for (const file of Object.keys(require.cache)) if (/[\\/]dist[\\/](knowledge-[\w-]+|git-program)\.js$/.test(file)) delete require.cache[file];
   Object.assign(window, require('../dist/knowledge-command.js'));
   const context = { subscriptions: [], workspaceState: { get: key => stored.get(key), update: async (key, value) => { value === undefined ? stored.delete(key) : stored.set(key, value); } } };
   window.squad = {};
