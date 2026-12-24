@@ -316,7 +316,7 @@ test('the consent text names approvals from the web, what they allow, and what t
   assert.match(on, /plan, step, stage/);
   assert.match(on, /not its brief/);
   assert.match(on, /draft of a stage/);
-  assert.match(on, /VS Code or in the Lead session/);
+  assert.match(on, /the full plan is read in Squad on this computer or in the Lead session/, 'the same text is shown in VS Code and on the page');
 });
 
 test('the default budget seals a step that names none, and a step that names its own is not sealed by it', () => {
@@ -386,6 +386,11 @@ test('offers name what a person may say yes to on the web, sealed by what the ye
   assert.notEqual(again.id, plan.id);
   const edited = approvable({ workflow: { ...approvable().workflow, draft: 'Design: another probe.' } });
   assert.notEqual(observeOffers(edited)[1].seal, stage.seal);
+
+  // The title of a merge request is written by a worker: a secret in it is hidden in both places where it is shown.
+  const secret = 'glpat-ABCDEFGHIJKLMNOPQRST', named = observeOffers(approvable({ pushes: { r2: { target: 'main', title: `Use ${secret} for CI` } } })).find(offer => offer.kind === 'push');
+  assert.equal(named.shown.title, 'Use *** for CI');
+  assert.ok(!JSON.stringify(named).includes(secret));
 
   // Only the kinds this computer allows; a working run waits for no one; a run that is pushed is not offered for a push.
   assert.deepEqual(observeOffers(approvable({ kinds: ['plan'] })).map(offer => offer.kind), ['plan']);

@@ -3,22 +3,43 @@
  * The team library of each project: skills, Squad memory notes and shared documents. A machine sends what it
  * changed and takes what teammates changed, so every machine of a project ends up with the same library.
  * An item is kept as it was sent or not at all: a changed copy would look like a teammate's edit to the sender.
+ * A text that is replaced or removed stays among the earlier versions of its item, and a text that two machines changed
+ * at the same time is kept as a copy beside the other one, so that no teammate's text is lost.
  */
 const { createHash } = require('node:crypto');
-const { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } = require('node:fs');
+const { existsSync, mkdirSync, readFileSync, rmSync } = require('node:fs');
 const { join } = require('node:path');
+const { replaceFile } = require('./files.cjs');
 
 const limits = {
   skills: 40, skillName: 80, skillDescription: 200, skillInstructions: 8_000,
   notes: 200, noteText: 300, artifacts: 100, artifactName: 80, artifactDescription: 300, artifactContent: 200_000,
+  /** Earlier versions of one item, their characters in all, how long those of a removed item stay, and how many removed items are listed. */
+  versions: 20, versionChars: 2_000_000, removedDays: 90, removed: 1_000,
   knowledgeEntries: 2_000, knowledgeTitle: 200, knowledgePath: 300, knowledgeRecent: 200, knowledgeMachines: 200, knowledgeTotal: 1_000_000
 };
 const kinds = ['markdown', 'html', 'text', 'json'];
 const notePattern = /^[A-Za-z0-9-]{1,64}$/;
+/** What an item is called in the versions, with the part of a shelf it is in. */
+const partOf = { skill: 'skills', note: 'memory', artifact: 'artifacts' };
 const hashOf = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16);
+/** The same hash a machine gives a note. */
+const noteHash = note => hashOf(note.text, note.pinned === true);
 const single = (value, max) => typeof value === 'string' && value.length >= 1 && value.length <= max && value === value.trim() && !/[\r\n\u0000]/.test(value);
+/** A name is part of an address, which half of a character that is stored as two cannot be. */
+const named = (value, max) => single(value, max) && !/\p{Surrogate}/u.test(value);
 const items = value => Array.isArray(value) ? value.filter(item => item && typeof item === 'object' && !Array.isArray(item)) : [];
-const names = value => Array.isArray(value) ? value.filter(item => typeof item === 'string' && item.length <= 100).slice(0, 500) : [];
+/** An id made from these parts, of the shape a memory folder keeps: it gives a note with another one an id of its own. */
+const noteId = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, '$1-$2-$3-$4-$5');
+/** The text of a version of any kind. */
+const textOf = version => version.content ?? version.instructions ?? version.text ?? '';
+/** Whether two notes say the same: a machine does not take a note that differs from one it has only in this. */
+const noteText = text => text.toLowerCase().replace(/\s+/g, ' ').trim();
+/** The items a machine removed, each with the version of it that the machine saw here. One of before names no version. */
+const removals = part => (Array.isArray(part?.remove) ? part.remove.slice(0, 500) : []).flatMap((key, at) => typeof key === 'string' && key.length <= 100
+  ? [{ key, version: Number.isSafeInteger(part.removeVersions?.[at]) ? part.removeVersions[at] : undefined }] : []);
+/** The first `max` characters, without half of one that is stored as two: such a text is no part of an address. */
+const cut = (text, max) => text.slice(0, max).replace(/[\ud800-\udbff]$/, '');
 const commitPattern = /^[0-9a-f]{7,64}$/;
 const datePattern = /^\d{4}-\d\d-\d\dT[\d:.+Z-]{5,30}$/;
 /**
@@ -85,29 +106,39 @@ class Library {
     this.projects = new Map();
     /** The knowledge repository of each workspace, by the id of the shelf the workspace shares. */
     this.knowledge = new Map();
+    /** When this library came back from a backup, 0 for one that never did. A machine then takes nothing that is missing here for deleted. */
+    this.restored = 0;
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     if (!existsSync(this.file)) return;
     const data = JSON.parse(readFileSync(this.file, 'utf8'));
+    this.restored = data.restored ?? 0;
     for (const [id, saved] of data.knowledge ?? []) this.knowledge.set(id, saved);
+    let cutShort = false;
     for (const [id, saved] of data.projects ?? []) {
       this.projects.set(id, {
-        rev: saved.rev ?? 0, skills: new Map(saved.skills.map(item => [item.name.toLowerCase(), item])),
+        rev: saved.rev ?? 0, removed: saved.removed ?? [], skills: new Map(saved.skills.map(item => [item.name.toLowerCase(), item])),
         memory: new Map(saved.memory.map(item => [item.id, item])), artifacts: new Map(saved.artifacts.map(item => [item.name.toLowerCase(), item]))
       });
+      // The server stopped while the versions of this item were taken away.
+      const shelf = this.projects.get(id), left = shelf.removed.filter(item => existsSync(this.versionsFile(id, item.kind, item.key)));
+      cutShort ||= left.length < shelf.removed.length;
+      shelf.removed = left;
     }
+    // The list names a note by its text, so it leaves the file too.
+    if (cutShort) this.save();
+    this.prune();
   }
 
   save() {
     const data = JSON.stringify({ v: 1, projects: [...this.projects].map(([id, shelf]) => [id, {
-      rev: shelf.rev, skills: [...shelf.skills.values()], memory: [...shelf.memory.values()], artifacts: [...shelf.artifacts.values()]
-    }]), knowledge: [...this.knowledge] });
-    writeFileSync(`${this.file}.tmp`, data, { mode: 0o600 });
-    renameSync(`${this.file}.tmp`, this.file);
+      rev: shelf.rev, removed: shelf.removed, skills: [...shelf.skills.values()], memory: [...shelf.memory.values()], artifacts: [...shelf.artifacts.values()]
+    }]), knowledge: [...this.knowledge], ...(this.restored ? { restored: this.restored } : {}) });
+    replaceFile(this.file, data);
   }
 
   shelf(project) {
     let shelf = this.projects.get(project);
-    if (!shelf) this.projects.set(project, shelf = { rev: 0, skills: new Map(), memory: new Map(), artifacts: new Map() });
+    if (!shelf) this.projects.set(project, shelf = { rev: 0, removed: [], skills: new Map(), memory: new Map(), artifacts: new Map() });
     return shelf;
   }
 
@@ -124,31 +155,195 @@ class Library {
     };
   }
 
+  /**
+   * A document with its content. The server writes a document first and then its record: when it stopped in between, the file
+   * holds a text that the record does not name, and the one it names is the last of the versions.
+   */
   artifact(project, name) {
-    const item = this.projects.get(project)?.artifacts.get(String(name).toLowerCase());
+    const key = String(name).toLowerCase(), item = this.projects.get(project)?.artifacts.get(key);
     const file = item && this.artifactFile(project, item.name);
-    return file && existsSync(file) ? { ...item, content: readFileSync(file, 'utf8') } : undefined;
+    if (!file || !existsSync(file)) return undefined;
+    const content = readFileSync(file, 'utf8');
+    if (hashOf(item.kind, item.description, content) === item.hash) return { ...item, content };
+    const last = this.history(project, 'artifact', key)?.versions.at(-1);
+    return { ...item, content: last?.version === (item.version ?? 1) ? last.content : content };
   }
 
-  /** Applies one machine's changes. An item that does not fit is left out and named in `skipped`. */
+  versionsFile(project, kind, key) {
+    return join(this.dir, project, 'history', `${kind}-${hashOf(key)}.json`);
+  }
+
+  /** The file of an item's earlier versions, or undefined when there is none. */
+  history(project, kind, key) {
+    try {
+      return JSON.parse(readFileSync(this.versionsFile(project, kind, key), 'utf8'));
+    } catch {
+      // None yet. A file that is damaged does not stop the shelf: its item starts a new one.
+      return undefined;
+    }
+  }
+
+  /** The key an item is kept under: a note by its id, a skill and a document by their name in lower case. */
+  keyOf(kind, key) {
+    return typeof key !== 'string' || !Object.hasOwn(partOf, kind) ? undefined : kind === 'note' ? key : key.toLowerCase();
+  }
+
+  /**
+   * The earlier versions of an item, the newest first, each with its text, who saved it and when. `current` is the version
+   * that is on the shelf now, absent for a removed item. Undefined for an item the shelf never had, or no longer knows.
+   */
+  versions(project, kind, wanted) {
+    const key = this.keyOf(kind, wanted), shelf = this.projects.get(project);
+    if (key === undefined || !shelf) return undefined;
+    const item = shelf[partOf[kind]].get(key), kept = this.history(project, kind, key);
+    if (!item && !kept) return undefined;
+    return { kind, key, name: item ? item.name ?? item.text : kept.name, ...(item ? { current: item.version ?? 1 } : {}), versions: (kept?.versions ?? []).toReversed() };
+  }
+
+  /** The items that were removed and whose versions can still be read, the newest first. */
+  removedOf(project) {
+    return (this.projects.get(project)?.removed ?? []).toReversed();
+  }
+
+  /** Takes the earlier versions of an item away, such as a secret that was saved by mistake. What is on the shelf now stays. */
+  forgetVersions(project, kind, wanted) {
+    const key = this.keyOf(kind, wanted), shelf = this.projects.get(project);
+    if (key === undefined || !shelf || !this.history(project, kind, key)) return false;
+    rmSync(this.versionsFile(project, kind, key), { force: true });
+    if (this.unlist(shelf, kind, key)) this.save();
+    return true;
+  }
+
+  /** Takes an item off the list of removed ones. */
+  unlist(shelf, kind, key) {
+    const left = shelf.removed.filter(item => item.kind !== kind || item.key !== key), listed = left.length < shelf.removed.length;
+    shelf.removed = left;
+    return listed;
+  }
+
+  /** The versions of an item that was removed long ago go, and those of the oldest ones when there are too many. */
+  prune() {
+    const since = this.now() - limits.removedDays * 86_400_000;
+    let changed = false;
+    for (const [project, shelf] of this.projects) {
+      const kept = shelf.removed.filter(item => item.at >= since).slice(-limits.removed);
+      for (const item of shelf.removed) if (!kept.includes(item)) rmSync(this.versionsFile(project, item.kind, item.key), { force: true });
+      changed ||= kept.length < shelf.removed.length;
+      shelf.removed = kept;
+    }
+    if (changed) this.save();
+  }
+
+  /**
+   * Adds an item that is about to be replaced or removed to its earlier versions. A document comes with its content. The
+   * version can be there already, when the server stopped before the change it was kept for was saved.
+   */
+  keepVersion(project, kind, key, item) {
+    const kept = (this.history(project, kind, key)?.versions ?? []).filter(old => old.version !== (item.version ?? 1) || textOf(old) !== textOf(item));
+    kept.push({ version: 1, ...item });
+    const size = version => textOf(version).length;
+    let total = kept.reduce((sum, version) => sum + size(version), 0);
+    while (kept.length > 1 && (kept.length > limits.versions || total > limits.versionChars)) total -= size(kept.shift());
+    replaceFile(this.versionsFile(project, kind, key), JSON.stringify({ kind, key, name: item.name ?? item.text, versions: kept }));
+  }
+
+  /** The number of the version that is saved now: one more than the last, also after the item was removed and came back. */
+  nextVersion(project, kind, key, old) {
+    return (old ? old.version ?? 1 : this.history(project, kind, key)?.versions.at(-1)?.version ?? 0) + 1;
+  }
+
+  /** Takes an item off its shelf and keeps its text among the versions. */
+  remove(project, shelf, kind, key, by) {
+    const items = shelf[partOf[kind]], item = items.get(key);
+    if (!item) return 0;
+    this.keepVersion(project, kind, key, kind === 'artifact' ? { ...item, content: this.artifact(project, key)?.content ?? '' } : item);
+    if (kind === 'artifact') rmSync(this.artifactFile(project, item.name), { force: true });
+    items.delete(key);
+    this.unlist(shelf, kind, key);
+    shelf.removed.push({ kind, key, name: cut(item.name ?? item.text, limits.noteText), by, at: this.now() });
+    return 1;
+  }
+
+  /**
+   * Keeps a note that two machines changed as a note of its own. Its id is made from its text, so the same change that
+   * is sent twice makes one copy, and from a number when someone changed that copy since. Returns the id, or undefined when
+   * the shelf is full.
+   */
+  copyNote(project, shelf, old) {
+    for (let number = 1; number <= limits.notes; number++) {
+      const id = noteId(old.id, old.text, number), there = shelf.memory.get(id);
+      if (there && noteText(there.text) !== noteText(old.text)) continue;
+      if (there) return id;
+      if (shelf.memory.size >= limits.notes) return undefined;
+      shelf.memory.set(id, { ...old, id, version: this.nextVersion(project, 'note', id), source: cut(`Changed twice · ${old.by}`, 40) });
+      this.unlist(shelf, 'note', id);
+      return id;
+    }
+    return undefined;
+  }
+
+  /** The same for a document: “Design (kept copy)”, then “(kept copy 2)” when that name holds another text. */
+  copyArtifact(project, shelf, old, content) {
+    for (let number = 1; number <= limits.artifacts; number++) {
+      const mark = ` (kept copy${number > 1 ? ` ${number}` : ''})`, name = cut(old.name, limits.artifactName - mark.length).trimEnd() + mark, key = name.toLowerCase();
+      if (shelf.artifacts.has(key)) {
+        if (this.artifact(project, key)?.content === content) return name;
+        continue;
+      }
+      if (shelf.artifacts.size >= limits.artifacts) return undefined;
+      replaceFile(this.artifactFile(project, name), content);
+      shelf.artifacts.set(key, { ...old, name, version: this.nextVersion(project, 'artifact', key) });
+      this.unlist(shelf, 'artifact', key);
+      return name;
+    }
+    return undefined;
+  }
+
+  /**
+   * Applies one machine's changes. An item that does not fit is left out and named in `skipped`.
+   * A note or a document comes with `base`, the hash of what the machine and this server last agreed on, empty when they
+   * never did. When the text here is neither that one nor the new one, a teammate changed it meanwhile: the new text takes
+   * its place and the teammate's is kept as a copy, named in `kept`. A machine of before that sends no `base` and gets no copy.
+   * A removal comes with the version the machine saw: an item that a teammate changed since stays, named in `stayed`.
+   * A note `fromFile` is as git left it in a memory folder, and nobody wrote it: when its text is an earlier one of that note, also of one that
+   * was removed, it is not taken and named in `earlier`.
+   * So does a skill, in `seen`, 0 when there was none: one that a teammate changed since is not replaced and named in
+   * `overtaken`. A skill has no copy here, so the machine reads again and keeps both texts itself.
+   */
   apply(project, by, changes) {
-    const shelf = this.shelf(project), now = this.now(), skipped = [];
+    const shelf = this.shelf(project), now = this.now(), skipped = [], kept = [], stayed = [], overtaken = [], earlier = [];
     let applied = 0;
     const stamp = { by, updated: now };
+    const changedTwice = (item, held, next) => typeof item.base === 'string' && held !== item.base && held !== next;
+    const removeAll = (kind, part) => {
+      for (const { key: wanted, version } of removals(part)) {
+        const key = this.keyOf(kind, wanted), item = shelf[partOf[kind]].get(key);
+        if (item && version !== undefined && version !== (item.version ?? 1)) stayed.push({ kind, key });
+        else applied += this.remove(project, shelf, kind, key, by);
+      }
+    };
 
     for (const skill of items(changes?.skills?.upsert).slice(0, limits.skills)) {
       const description = skill.description ?? '';
-      const fits = single(skill.name, limits.skillName) && typeof description === 'string' && description.length <= limits.skillDescription && !/[\r\n]/.test(description)
+      const fits = named(skill.name, limits.skillName) && typeof description === 'string' && description.length <= limits.skillDescription && !/[\r\n]/.test(description)
         && typeof skill.instructions === 'string' && skill.instructions.trim() && skill.instructions.length <= limits.skillInstructions;
       const key = fits ? skill.name.toLowerCase() : '';
       if (!fits || (!shelf.skills.has(key) && shelf.skills.size >= limits.skills)) {
         skipped.push(`skill ${String(skill.name).slice(0, 80)}`);
         continue;
       }
-      shelf.skills.set(key, { name: skill.name, description, instructions: skill.instructions, ...stamp });
+      const old = shelf.skills.get(key), changed = old && (old.instructions !== skill.instructions || old.description !== description);
+      if (changed && Number.isSafeInteger(skill.seen) && skill.seen !== (old.version ?? 1)) {
+        overtaken.push({ kind: 'skill', key });
+        continue;
+      }
+      const next = { name: skill.name, description, instructions: skill.instructions, version: this.nextVersion(project, 'skill', key, old), ...stamp };
+      if (changed) this.keepVersion(project, 'skill', key, old);
+      shelf.skills.set(key, next);
+      this.unlist(shelf, 'skill', key);
       applied++;
     }
-    for (const name of names(changes?.skills?.remove)) applied += Number(shelf.skills.delete(name.toLowerCase()));
+    removeAll('skill', changes?.skills);
 
     for (const note of items(changes?.memory?.upsert).slice(0, limits.notes)) {
       const fits = typeof note.id === 'string' && notePattern.test(note.id) && single(note.text, limits.noteText);
@@ -156,45 +351,56 @@ class Library {
         skipped.push(`note ${String(note.id).slice(0, 64)}`);
         continue;
       }
-      shelf.memory.set(note.id, {
-        id: note.id, text: note.text, source: typeof note.source === 'string' ? note.source.replace(/\s+/g, ' ').slice(0, 40) : '',
-        pinned: note.pinned === true, time: typeof note.time === 'number' && Number.isFinite(note.time) && note.time > 0 ? note.time : now, ...stamp
-      });
+      const old = shelf.memory.get(note.id);
+      const next = {
+        id: note.id, text: note.text, source: typeof note.source === 'string' ? cut(note.source.replace(/\s+/g, ' '), 40) : '',
+        pinned: note.pinned === true, time: typeof note.time === 'number' && Number.isFinite(note.time) && note.time > 0 ? note.time : now,
+        version: this.nextVersion(project, 'note', note.id, old), ...stamp
+      };
+      if (note.fromFile === true && !(old && noteHash(old) === noteHash(next)) && this.history(project, 'note', note.id)?.versions.some(version => noteHash(version) === noteHash(next))) {
+        earlier.push({ kind: 'note', key: note.id });
+        continue;
+      }
+      if (old && noteHash(old) !== noteHash(next)) this.keepVersion(project, 'note', note.id, old);
+      shelf.memory.set(note.id, next);
+      this.unlist(shelf, 'note', note.id);
+      if (old && changedTwice(note, noteHash(old), noteHash(next)) && noteText(old.text) !== noteText(next.text)) {
+        const copy = this.copyNote(project, shelf, old);
+        kept.push({ kind: 'note', key: note.id, name: old.text, ...(copy ? { copy } : {}) });
+      }
       applied++;
     }
-    for (const id of names(changes?.memory?.remove)) applied += Number(shelf.memory.delete(id));
+    removeAll('note', changes?.memory);
 
     for (const artifact of items(changes?.artifacts?.upsert).slice(0, limits.artifacts)) {
       const description = artifact.description ?? '';
-      const fits = single(artifact.name, limits.artifactName) && kinds.includes(artifact.kind) && typeof description === 'string' && description.length <= limits.artifactDescription
+      const fits = named(artifact.name, limits.artifactName) && kinds.includes(artifact.kind) && typeof description === 'string' && description.length <= limits.artifactDescription
         && typeof artifact.content === 'string' && artifact.content.trim() && artifact.content.length <= limits.artifactContent;
       const key = fits ? artifact.name.toLowerCase() : '', old = shelf.artifacts.get(key);
       if (!fits || (!old && shelf.artifacts.size >= limits.artifacts)) {
         skipped.push(`document ${String(artifact.name).slice(0, 80)}`);
         continue;
       }
-      const file = this.artifactFile(project, artifact.name);
-      mkdirSync(join(file, '..'), { recursive: true, mode: 0o700 });
-      writeFileSync(file, artifact.content, { mode: 0o600 });
-      shelf.artifacts.set(key, {
-        name: artifact.name, kind: artifact.kind, description, size: artifact.content.length, version: (old?.version ?? 0) + 1,
-        hash: hashOf(artifact.kind, description, artifact.content), ...stamp
-      });
+      const hash = hashOf(artifact.kind, description, artifact.content), before = old && old.hash !== hash ? this.artifact(project, key)?.content : undefined;
+      if (before !== undefined) this.keepVersion(project, 'artifact', key, { ...old, content: before });
+      const version = this.nextVersion(project, 'artifact', key, old);
+      replaceFile(this.artifactFile(project, artifact.name), artifact.content);
+      shelf.artifacts.set(key, { name: artifact.name, kind: artifact.kind, description, size: artifact.content.length, version, hash, ...stamp });
+      this.unlist(shelf, 'artifact', key);
+      if (before !== undefined && changedTwice(artifact, old.hash, hash) && before !== artifact.content) {
+        const copy = this.copyArtifact(project, shelf, old, before);
+        kept.push({ kind: 'artifact', key, name: old.name, ...(copy ? { copy } : {}) });
+      }
       applied++;
     }
-    for (const name of names(changes?.artifacts?.remove)) {
-      const key = name.toLowerCase(), old = shelf.artifacts.get(key);
-      if (!old) continue;
-      rmSync(this.artifactFile(project, old.name), { force: true });
-      shelf.artifacts.delete(key);
-      applied++;
-    }
+    removeAll('artifact', changes?.artifacts);
 
     if (applied) {
       shelf.rev++;
       this.save();
+      this.prune();
     }
-    return { applied, skipped, ...this.index(project) };
+    return { applied, skipped, kept, stayed, overtaken, earlier, ...this.index(project) };
   }
 
   /**

@@ -9,6 +9,7 @@ const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { WebSocket } = require('ws');
 const { codeFor } = require('./web-harness.cjs');
+const { withAdmin } = require('../test/ops-site.cjs');
 const { startDaemon } = require('../dist/daemon/main.js');
 
 const shots = process.argv.includes('--shots') ? resolve(process.argv[process.argv.indexOf('--shots') + 1]) : undefined;
@@ -63,6 +64,7 @@ async function main() {
   git('init', '-b', 'main'); git('add', '.'); git('commit', '-m', 'start');
   const daemon = await startDaemon({ data, port: 0, log: () => {}, ptyHost: false });
   let browser, cdp, shot = async () => {};
+  const ends = [];
   try {
     await daemon.projects.add({ path: project });
     await daemon.projects.trust({ path: project, trusted: true });
@@ -137,6 +139,43 @@ async function main() {
     await run(`document.getElementById('project-commands').scrollIntoView({ block: 'center' })`, squad);
     await shot('project-dark');
 
+    // The section Team: a person connects the project to an operations web in the dialogs of the page, and the tab says what is on.
+    const web = await withAdmin({ after: end => ends.push(end) }, undefined, Date.now());
+    const { token } = await web.addMachine('admin', 'shop-pc');
+    const team = id => run(`document.getElementById('team-${id}').textContent`, squad);
+    const teamButtons = () => run(`[...document.querySelectorAll('#project-team button')].filter(item => item.offsetParent && !item.disabled).map(item => item.textContent).join(', ')`, squad);
+    const dialog = pattern => until(() => run(`${pattern}.test([...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')].at(-1)?.textContent)`), `the dialog ${pattern}`);
+    const type = value => run(`(() => { const input = [...document.querySelectorAll('[role="dialog"] input')].at(-1); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)}); input.dispatchEvent(new Event('input', { bubbles: true })); return input.type; })()`);
+    assert.match(await team('web'), /^Not connected: /);
+    assert.equal(await teamButtons(), 'Connect, Choose');
+    await run(`document.getElementById('team-connect').click()`, squad);
+    await dialog(/address of your team/);
+    await type(web.base);
+    await press('OK');
+    await dialog(/how this machine signs in/);
+    await run(`[...document.querySelectorAll('.app-pick-item')].find(item => /Paste a machine token/.test(item.textContent)).click()`);
+    await dialog(/Paste the token the admin issued/);
+    assert.equal(await type(token), 'password', 'the token is not shown');
+    await press('OK');
+    await dialog(/what else does this project send/);
+    await shot('team-share-dark');
+    await run(`[...document.querySelectorAll('[role="dialog"] label')].find(item => /Team library/.test(item.textContent)).click()`);
+    await press('Choose 1');
+    await dialog(/Never sent: API keys/);
+    await shot('team-consent-dark');
+    await press('Send This Project');
+    await until(async () => /^Connected to http:.* Sent too: team library\./.test(await team('web')), 'the connection on the tab');
+    await until(async () => /^Library, /.test(await team('library')), 'the library on the tab');
+    assert.equal(await teamButtons(), 'Connect again, Sync now, Open, Disconnect, Choose');
+    assert.deepEqual((await web.admin('/api/state')).data.projects.map(({ name }) => name), ['shop']);
+    await run(`document.getElementById('project-team').scrollIntoView({ block: 'start' })`, squad);
+    await shot('team-dark');
+    await run(`document.getElementById('team-disconnect').click()`, squad);
+    await dialog(/Stop sending this project/);
+    await press('Disconnect');
+    await until(async () => /^Not connected: /.test(await team('web')), 'the end of sending');
+    assert.ok(!(await run('document.documentElement.outerHTML')).includes(token) && !(await run('document.documentElement.outerHTML', squad)).includes(token), 'the token is not in the page');
+
     // Auto approve: the Workflow tab asks once in the page, then both tabs say that it is on, and turning it off asks nothing.
     await run(`document.getElementById('show-workflow').click()`, squad);
     await run(`document.getElementById('workflow-auto').click()`, squad);
@@ -178,6 +217,7 @@ async function main() {
     cdp?.close();
     if (browser && browser.exitCode === null) { const gone = new Promise(done => browser.once('exit', done)); browser.kill(); await gone; }
     await daemon.stop();
+    for (const end of ends) await end();
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }

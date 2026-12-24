@@ -10,12 +10,16 @@
  *   node server/ops-server.cjs [--port 8787] [--host 127.0.0.1] [--data ops-data] [--cert file --key file] [--trust-proxy] [--push-subject mailto:…]
  *     [--oidc-issuer https://… --oidc-client-id id --oidc-client-secret-file file --public-url https://… [--oidc-scopes '…'] [--break-glass]]
  *   node server/ops-server.cjs reset-password <username> [--data ops-data]
+ *   node server/ops-server.cjs backup <new file> [--data ops-data]
+ *   node server/ops-server.cjs restore <file> [--data ops-data]
  */
 const { createHash, randomBytes, scrypt, timingSafeEqual } = require('node:crypto');
-const { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } = require('node:fs');
+const { existsSync, mkdirSync, readFileSync } = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
 const { join, resolve } = require('node:path');
+const { replaceFile } = require('./files.cjs');
+const { createBackup, restoreBackup } = require('./backup.cjs');
 const { Library } = require('./library.cjs');
 const { PayloadError, Store, readPayload } = require('./store.cjs');
 const { readBaseline, valueCsv, valueRows } = require('./value.cjs');
@@ -275,8 +279,7 @@ function createOps({
   const ownerNames = () => [...users.values()].filter(user => user.owner && !user.disabled).map(user => user.username);
 
   function saveUsers() {
-    writeFileSync(`${usersFile}.tmp`, JSON.stringify({ users: [...users.values()], machines: [...machines.values()], workspaces: [...spaces.values()], locks, retired: [...retired] }, null, 1), { mode: 0o600 });
-    renameSync(`${usersFile}.tmp`, usersFile);
+    replaceFile(usersFile, JSON.stringify({ users: [...users.values()], machines: [...machines.values()], workspaces: [...spaces.values()], locks, retired: [...retired] }, null, 1));
   }
   /** The user names the stored data holds, and the owners of machines: a new account is never given one of them by accident. */
   function storedNames() {
@@ -601,7 +604,7 @@ function createOps({
     const own = library.index(project), shared = library.index(shelfOf(w));
     const fill = (mine, theirs, key) => [...mine, ...theirs.filter(item => !mine.some(other => key(other) === key(item)))];
     return {
-      rev: own.rev + shared.rev, skills: fill(own.skills, shared.skills, item => item.name.toLowerCase()), memory: fill(own.memory, shared.memory, item => item.id),
+      rev: own.rev + shared.rev, ...(library.restored ? { restored: library.restored } : {}), skills: fill(own.skills, shared.skills, item => item.name.toLowerCase()), memory: fill(own.memory, shared.memory, item => item.id),
       artifacts: fill(own.artifacts, shared.artifacts, item => item.name.toLowerCase())
     };
   }
@@ -698,7 +701,8 @@ function createOps({
     // What started to wait is told to the people who decide it, but not to whoever's yes on the web this picture answers.
     const actors = new Set(payload.decided.map(item => store.decisions.find(decision => decision.id === item.id && decision.machine === machine.id)?.by).filter(Boolean));
     try {
-      push.picture({ machine: machine.id, w: machine.w, p: payload.project.id, m: machine.owner, project: payload.project.name, payload, actors },
+      const others = [...machines.values()].filter(other => other.id !== machine.id && other.owner === machine.owner && other.w === machine.w).map(other => other.id);
+      push.picture({ machine: machine.id, others, w: machine.w, p: payload.project.id, m: machine.owner, project: payload.project.name, payload, actors },
         kind => audience(machine.w, payload.project.id, machine.owner, kind));
     } catch (error) {
       log(`push: ${error?.stack ?? error}`);
@@ -730,11 +734,11 @@ function createOps({
       if (!project || typeof project !== 'object' || typeof project.id !== 'string' || !projectPattern.test(project.id)) throw new HttpError(400, 'The request names no project.');
       ownProject(project.id, machine);
       store.touchProject(project.id, plain(project.name, 80) || project.id, owner.username, machine.w);
-      const { applied, skipped } = library.apply(project.id, owner.name, input);
+      const { applied, skipped, kept, stayed, overtaken, earlier } = library.apply(project.id, owner.name, input);
       announce(project.id, 'library');
       // The answer holds the shelves: a read as the GET is.
       recordMachineRead(req, machine, 'library', project.id, { p: project.id, object: { project: project.id } });
-      return send(res, 200, { ok: true, applied, skipped, ...shelves(project.id, machine.w) });
+      return send(res, 200, { ok: true, applied, skipped, kept, stayed, overtaken, earlier, ...shelves(project.id, machine.w) });
     }
     const project = url.searchParams.get('project') ?? '';
     if (req.method !== 'GET' || !projectPattern.test(project)) throw new HttpError(400, 'Name the project.');
@@ -1482,7 +1486,9 @@ function createOps({
     if (route === 'GET /api/library') {
       const scope = store.scope(user), full = user.role !== 'Viewer';
       // A viewer sees what the library holds, not what the skills say.
-      const shown = id => (shelf => ({ ...shelf, skills: shelf.skills.map(({ instructions, ...skill }) => ({ ...skill, size: instructions.length, ...(full ? { instructions } : {}) })) }))(library.index(id));
+      const shown = id => (shelf => ({ ...shelf, skills: shelf.skills.map(({ instructions, ...skill }) => ({ ...skill, size: instructions.length, ...(full ? { instructions } : {}) })),
+        // What was removed and can still be read among the earlier versions.
+        ...(full ? { removed: library.removedOf(id) } : {}) }))(library.index(id));
       // With the skills' instructions (not for a Viewer) the answer is content: one entry per session an hour.
       if (full) recordRead(req, user, 'library', user.w, { object: { workspace: user.w, name: plain(user.space, 80) || undefined } });
       return send(res, 200, {
@@ -1502,6 +1508,26 @@ function createOps({
       const stage = offer.shown?.stage;
       recordRead(req, user, 'draft', offer.id, { p: offer.p, object: { offer: offer.id, kind: offer.kind, stage: plain(stage?.name, 30) || undefined, title: plain(offer.title, 80) || undefined } });
       return send(res, 200, { offer });
+    }
+    if (route === 'GET /api/library/versions' || route === 'POST /api/library/versions/forget') {
+      const input = req.method === 'POST' ? await readBody(req, bodyLimit.form) : { shelf: url.searchParams.get('shelf'), kind: url.searchParams.get('kind'), key: url.searchParams.get('key') };
+      const { shelf, kind, key } = input, common = shelf === shelfOf(user.w);
+      // The rights of a document: every role but a Viewer reads those of the projects it sees, and of what the workspace shares.
+      const found = user.role !== 'Viewer' && typeof shelf === 'string' && (common || store.scope(user).project(shelf)) ? library.versions(shelf, kind, key) : undefined;
+      if (!found) throw new HttpError(404, 'Không có mục này trong thư viện, hoặc bạn không được xem.');
+      // The record outlives the item, and a note has no name but its text: its id stands for it.
+      const name = kind === 'note' ? found.key : plain(found.name, 80);
+      if (req.method === 'POST') {
+        if (user.role !== 'Admin' && user.role !== 'Lead') throw new HttpError(403, 'Chỉ Admin hoặc Lead xoá được các bản cũ.');
+        if (!library.forgetVersions(shelf, kind, key)) throw new HttpError(404, 'Mục này không có bản cũ nào.');
+        security('versions', { req, user, w: user.w, p: common ? undefined : shelf, detail: { action: 'erased', kind, name } });
+        announce(common ? undefined : shelf, 'library', user.w);
+        return send(res, 200, { ok: true });
+      }
+      recordRead(req, user, kind === 'artifact' ? 'artifact' : 'library', `${shelf}:${kind}:${found.key}:versions`, {
+        p: projectPattern.test(shelf) ? shelf : undefined, object: { shelf, kind, name, versions: true }
+      });
+      return send(res, 200, found);
     }
     if (route === 'POST /api/library/knowledge/forget') {
       if (user.role !== 'Admin' && user.role !== 'Lead') throw new HttpError(403, 'Chỉ Admin hoặc Lead bỏ được danh mục tri thức.');
@@ -1573,6 +1599,7 @@ function createOps({
   }
   const pruning = setInterval(() => {
     store.prune();
+    library.prune();
     pruneWaiting();
     pruneAccess();
   }, 6 * 3_600_000);
@@ -1608,7 +1635,7 @@ function createOps({
   };
 }
 
-function options(args) {
+function options(args, env = process.env) {
   const read = { port: Number(process.env.XDEV_OPS_PORT) || 8787, host: process.env.XDEV_OPS_HOST || '127.0.0.1', data: process.env.XDEV_OPS_DATA || 'ops-data', rest: [] };
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
@@ -1624,7 +1651,6 @@ function options(args) {
   if (!Number.isInteger(read.port) || read.port < 0 || read.port > 65535) throw new Error('--port takes a port number.');
   if (Boolean(read.cert) !== Boolean(read.key)) throw new Error('Give --cert and --key together.');
   // OIDC is on when an issuer is set; the client id, the secret and the public URL are then needed too.
-  const env = process.env;
   read.oidcIssuer ??= env.XDEV_OPS_OIDC_ISSUER || undefined;
   if (read.oidcIssuer) {
     read.oidcClientId ??= env.XDEV_OPS_OIDC_CLIENT_ID || undefined;
@@ -1655,7 +1681,26 @@ function oidcOf(read) {
   return { issuer: read.oidcIssuer, clientId: read.oidcClientId, clientSecret, publicUrl: read.publicUrl, scopes: read.oidcScopes, breakGlass: read.breakGlass === true };
 }
 
+/** One command makes a backup and one restores it. Neither starts the server, nor makes a data folder where there is none to back up. */
+async function moveData([command, file, ...more], dataDir) {
+  if (!file || more.length) throw new Error(`Name one file: node server/ops-server.cjs ${command} <file> --data <data folder>.`);
+  if (command === 'backup') {
+    const { files, bytes, warnings } = await createBackup(dataDir, resolve(file));
+    for (const warning of warnings) console.error(warning);
+    console.log(`Backup of ${dataDir}: ${files} files, ${(bytes / 1024 ** 2).toFixed(1)} MB before compression, in ${resolve(file)}.\n`
+      + 'It holds all of the team’s data, with the hashes of its passwords and machine tokens and the key that signs pushes. Keep it where only the owners of the server can read it.');
+    return;
+  }
+  const { files, made } = await restoreBackup(resolve(file), dataDir);
+  console.log(`Restored ${files} files of the backup made ${made} into ${dataDir}. Start the server with --data ${dataDir}.`);
+}
+
 async function main(args) {
+  // Before the settings of the company sign-in are asked for, which neither command needs.
+  if (args[0] === 'backup' || args[0] === 'restore') {
+    const { rest, data } = options(args, {});
+    return moveData(rest, resolve(data));
+  }
   const read = options(args), dataDir = resolve(read.data), found = oidcOf(read);
   // reset-password is no start of the server: it opens no break-glass.
   const oidc = found && read.rest[0] === 'reset-password' ? { ...found, breakGlass: false } : found;

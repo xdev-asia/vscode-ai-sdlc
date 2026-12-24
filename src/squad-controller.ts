@@ -18,25 +18,26 @@ import { SquadArtifacts } from './squad-artifacts';
 import { transcriptMarkdown } from './squad-transcript';
 import { readProjectMcp, type McpGrant } from './squad-mcp';
 import { folderSize, formatBytes, freeBytes, removeFolders, sessionFolder, sessionFolders } from './squad-storage';
+import { skillLimit } from './squad-customizations';
 import { FileMemento, workspaceKey } from './squad-state';
 import type { AuditLog } from './audit';
 import type { GitBashHolder } from './git-bash-holder';
 import { memberId, type TeamAction } from './team-board';
 import { poolTermsMessage, poolTermsWarning } from './terms';
 import { memoryFolderField, memoryFolderKey, resolveMemoryFolder, type MemoryFolderResolution } from './memory-folder';
-import { debounced, refusedSummary } from './squad-memory';
+import { debounced, noteLimit, refusedSummary, type MemoryNote } from './squad-memory';
 import { detectCommands, gitHost, parseSetupValue, presetChanges, setupField, setupFields, setupPreset, showSetupValue, type DetectedCommands, type GitHost, type PresetChange } from './project-setup';
 import { gitIn, TeamBranch } from './team-git';
 import { TeamSync, type TeammateApprovals } from './team-sync';
 import { findCard, kanbanBoard, kanbanMove, remainingSteps, type KanbanColumn } from './kanban';
 import { approveAllKinds, approveBatch, batchText, pendingApprovals, type BatchKind } from './squad-approve-all';
 import { buildIndex, CodegraphIndexes, CodegraphPauses, hasCodegraph, indexFolders, indexState, refreshIndex, workspaceRepositories } from './squad-codegraph';
-import { knowledgeLine } from './knowledge-read';
+import { knowledgeLine, knowledgeSummary } from './knowledge-read';
 import { sessionIdPattern } from './squad-codex';
 import { commandText, launch, readCommands, resumeArguments, terminalArguments, workerSummary } from './squad-worker';
 import { findingName, type PreflightFinding } from './squad-preflight';
 import { git, validBranch, Worktrees, type LeftoverWorktree, type MergeRequestMode } from './squad-worktree';
-import { mergeSkills, readSyncFolder, syncProfileSkills, writeSyncFolder } from './skill-sync';
+import { isSyncCopy, mergeSkills, readSyncFolder, syncProfileSkills, writeSyncFolder } from './skill-sync';
 import { defaultSkills } from './default-skills';
 import { DeployWatches } from './deploy-link';
 import { watchFolder } from './folder-watch';
@@ -115,6 +116,10 @@ function settingScope(settings: HostSettings, key: string): 'project' | 'user' |
   return value?.userValue !== undefined ? 'user' : 'default';
 }
 
+/** What a sync with the skills folder left there for want of room. */
+const notTaken = (count: number, what: string, limit: number) =>
+  count ? `${count} ${what}${count === 1 ? '' : 's'} not taken: this project keeps at most ${limit}, and the folder keeps ${count === 1 ? 'it' : 'them'}` : '';
+
 function describeServer(grant: McpGrant): string {
   const server = grant.server;
   if (server?.command) return `stdio · ${basename(server.command)}${server.args?.length ? ` ${server.args.join(' ')}`.slice(0, 60) : ''}`;
@@ -154,6 +159,8 @@ export class SquadController implements MessageView, BoardView, HostView {
   /** @internal */
   readonly settings: SquadSettings;
   readonly audit?: AuditLog;
+  /** Where the person is: some lines name a command of VS Code or a button of the page. */
+  private readonly here: 'window' | 'page';
   readonly gitBash?: Pick<GitBashHolder, 'state'>;
   /** @internal */
   team?: TeamSync;
@@ -173,6 +180,7 @@ export class SquadController implements MessageView, BoardView, HostView {
     private readonly options: SquadControllerOptions = {}
   ) {
     this.audit = options.audit;
+    this.here = options.here === 'page' ? 'page' : 'window';
     this.gitBash = options.gitBash;
     this.settings = squadSettings(host);
     const dataFolder = host.paths.dataFolder();
@@ -185,6 +193,10 @@ export class SquadController implements MessageView, BoardView, HostView {
     const shared = key ? new FileMemento(join(dataFolder, 'squad-state', `${key}.json`), local) : undefined;
     const state = shared ?? local;
     this.stateWatch = shared?.watch(() => void this.refresh());
+    this.forgetSeen = () => {
+      // An empty list, not none: with none, the one that an older version kept for each window would be read again.
+      if (state.get<{ ids?: string[] }>(seenKey)?.ids?.length) void state.update(seenKey, { folder: '', ids: [] });
+    };
     this.store = new SquadStore(state);
     const worktreeRoot = this.worktreeRoot = key ? join(dataFolder, 'squad-worktrees', key)
       : join(projectFolder, 'squad-worktrees');
@@ -202,16 +214,17 @@ export class SquadController implements MessageView, BoardView, HostView {
     };
     this.teamChat = new SquadChat(state, accounts, this.store, () => void this.refresh(), squad, artifacts, {
       folder: () => this.memoryFolder(), accountNames: () => this.accountNames(),
-      // The seen ids belong to the folder they were seen in: another folder has other notes, so none of them is gone there.
+      // The seen ids belong to the folder they were seen in: another folder has other notes, so none of them is gone there. VS Code and
+      // the daemon share them: a file that one of them saw and that left is gone for the other too.
       seen: {
         get: () => {
-          const kept = local.get<{ folder: string; ids: string[] }>(seenKey);
+          const kept = state.get<{ folder: string; ids: string[] }>(seenKey);
           const resolution = this.memoryFolder();
-          return resolution.status === 'ok' && kept && !Array.isArray(kept) && kept.folder === resolution.folder ? kept.ids : [];
+          return resolution.status === 'ok' && kept && !Array.isArray(kept) && (kept.folder === resolution.relative || kept.folder === resolution.folder) ? kept.ids : [];
         },
         set: ids => {
           const resolution = this.memoryFolder();
-          if (resolution.status === 'ok') void local.update?.(seenKey, { folder: resolution.folder, ids });
+          if (resolution.status === 'ok') void state.update(seenKey, { folder: resolution.relative, ids });
         }
       }
     });
@@ -402,7 +415,7 @@ export class SquadController implements MessageView, BoardView, HostView {
       }
       // With the folder off or unusable nothing is seen: turning it on again starts a new list, so files removed meanwhile are not "gone".
       if (resolution.status !== 'ok' || problem) {
-        if (this.host.store.workspaceState.get(seenKey) !== undefined) void this.host.store.workspaceState.update?.(seenKey, undefined);
+        this.forgetSeen();
         return;
       }
       const reload = () => void this.teamChat.memory.reload().then(() => this.refresh(), () => undefined);
@@ -474,6 +487,7 @@ export class SquadController implements MessageView, BoardView, HostView {
   private repositoryCache?: { folder: string; time: number; list: Promise<string[]> };
   private remotePoll?: ReturnType<typeof setTimeout>;
   private readonly stateWatch?: { dispose(): void };
+  private readonly forgetSeen: () => void;
   /** @internal */
   readonly codegraphPauses = new CodegraphPauses();
   /** @internal */
@@ -602,6 +616,8 @@ export class SquadController implements MessageView, BoardView, HostView {
       trusted: this.host.workspace.trusted(),
       repositories,
       commands: await workspaceCommands(this.host, repositories),
+      // The operations web and the knowledge repository; the first is absent where nothing sends.
+      team: { observe: await this.teamChat.observe?.line?.(), knowledge: knowledgeSummary(this.host, this.here) },
       folders: this.settings.folderCommands(),
       settings: {
         baseBranch: this.settings.squadSetting<string>('baseBranch', '').trim(),
@@ -1157,13 +1173,15 @@ export class SquadController implements MessageView, BoardView, HostView {
     }
     const customizations = this.teamChat.customizations;
     const remote = await readSyncFolder(folder);
-    const state = customizations.read();
-    const merge = mergeSkills(state.skills, remote.skills, state.syncBase ?? {});
     // With a memory folder, a note the filter refuses is not written; the summary says how many and why.
     await this.teamChat.memory.reload();
     const refusedNotes: string[] = [];
-    const memoryAdded = await this.teamChat.memory.merge(remote.memory, reason => refusedNotes.push(reason));
-    await writeSyncFolder(folder, merge.skills.filter(skill => !skill.name.endsWith('(sync copy)')), this.teamChat.memory.read());
+    const notesLeft: MemoryNote[] = [];
+    const memoryAdded = await this.teamChat.memory.merge(remote.memory, reason => refusedNotes.push(reason), note => notesLeft.push(note));
+    const merge = await customizations.mergeSync(state => mergeSkills(state.skills, remote.skills, state.syncBase ?? {}, skillLimit));
+    // What was not taken here stays in the folder, for the others: a skill, the other text of a conflict, or a note.
+    const open = new Set(merge.uncopied.map(skill => skill.name.toLowerCase()));
+    await writeSyncFolder(folder, [...merge.skills.filter(skill => !isSyncCopy(skill.name) && !open.has(skill.name.toLowerCase())), ...merge.uncopied, ...merge.left], [...this.teamChat.memory.read(), ...notesLeft]);
     let committed = false;
     if (repository) {
       await git(['add', '--', 'skills', 'memory'], folder);
@@ -1176,10 +1194,13 @@ export class SquadController implements MessageView, BoardView, HostView {
     const summary = [
       `${merge.skills.length} skills`, merge.pulled ? `${merge.pulled} updated from folder` : '',
       merge.conflicts ? `${merge.conflicts} conflict${merge.conflicts === 1 ? '' : 's'} kept as “(sync copy)”` : '',
-      memoryAdded ? `${memoryAdded} memory notes added` : '', refusedSummary(refusedNotes) ?? '', committed ? 'committed locally' : '', ...notes
+      notTaken(merge.left.length + merge.uncopied.length, 'skill', skillLimit),
+      memoryAdded ? `${memoryAdded} memory notes added` : '', notTaken(notesLeft.length - refusedNotes.length, 'memory note', noteLimit), refusedSummary(refusedNotes) ?? '', committed ? 'committed locally' : '', ...notes
     ].filter(Boolean).join(' · ');
-    const record = (text: string) => customizations.applySync(merge.skills, merge.base, { time: Date.now(), folder, summary: text });
-    await record(summary);
+    const line = (text: string) => ({ time: Date.now(), folder, summary: text });
+    await customizations.recordSync(line(summary), merge.base);
+    // After a push only the line changes: skills may have come in while the question was open.
+    const record = (text: string) => customizations.recordSync(line(text));
     const accounts = await this.syncProfiles();
     return { summary, committed, accounts, record };
   }
@@ -1671,7 +1692,7 @@ export class SquadController implements MessageView, BoardView, HostView {
         ...this.surface.extraState(),
         project: await this.projectInfo(),
         // A knowledge repository that is behind its remote, or not used any more: the line of the Chat tab. Absent when all is well.
-        knowledge: knowledgeLine(this.host),
+        knowledge: knowledgeLine(this.host, this.here),
         accounts,
         running: [...this.running.keys()],
         errors: Object.fromEntries(this.errors)

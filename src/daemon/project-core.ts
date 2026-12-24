@@ -7,11 +7,16 @@
 import { join } from 'node:path';
 import { readClaudeQuota, type AccountUsage } from '../account-usage';
 import { accountStorageKey, Accounts } from '../accounts';
-import type { AuditLog } from '../audit';
+import type { AuditLog, ProjectAudit } from '../audit';
 import { createCommandAgreement, type CommandAgreement } from '../command-agreement-ask';
 import type { Host, HostDisposable } from '../host';
 import { emitter } from '../host-event';
+import { createKnowledge, type KnowledgeManage } from '../knowledge-manage';
+import { workspaceKnowledge } from '../knowledge-read';
 import { createXdevMcp, type XdevMcpCore } from '../mcp';
+import { agreedToSend, createObserve, type ObserveLink } from '../observe-link';
+import { ObserveTurn } from '../observe-turn';
+import { overviewData, type Overview } from '../overview';
 import { SquadController, type SquadSurface, type SquadTab } from '../squad-controller';
 import { receiveBoardMessage } from '../squad-messages';
 import { FileMemento } from '../squad-state';
@@ -123,6 +128,11 @@ export class ProjectCore {
   readonly surface: WebSquadSurface;
   /** The agreement to the commands that come from the settings of the project. */
   readonly commands: CommandAgreement;
+  /** The operations web and the knowledge repository of the project, as the section Team of the Project tab has them. */
+  readonly observe: ObserveLink;
+  readonly knowledge: KnowledgeManage;
+  /** The log of the daemon; what is written here names the project. */
+  readonly audit: ProjectAudit;
   /** Only while the project is trusted. */
   mcp: XdevMcpCore | undefined;
   readonly project: UiProject;
@@ -137,6 +147,7 @@ export class ProjectCore {
     private readonly options: ProjectCoresOptions, private readonly shared: { accounts: Accounts; globalState: FileMemento; quotas: Pick<AccountQuotas, 'usage'> }
   ) {
     const { dataFolder, projects, settings, secrets, ui, terminals, accounts } = options;
+    const audit = this.audit = options.audit.forProject(path);
     const key = daemonWorkspaceKey(path);
     this.folders = projects.roots(path);
     this.project = { path, name: path.split(/[\\/]/).filter(Boolean).at(-1) ?? path };
@@ -148,21 +159,43 @@ export class ProjectCore {
       settings, secrets, terminals: terminals?.host, ui: ui.forProject(this.project, () => this.live),
       commands: daemonCommands({
         project: this.project, settings, ui,
-        openTerminal: async profileId => (await accounts.open({ account: profileId, cwd: this.folders[0], project: path })).terminal.id
+        openTerminal: async profileId => (await accounts.open({ account: profileId, cwd: this.folders[0], project: path })).terminal.id,
+        observe: action => action === 'push' ? this.observe.sync() : this.observe[action](),
+        knowledge: action => this.knowledge[action]()
       }),
       workspaceState: new FileMemento(join(dataFolder, 'state', `${key}.json`)), globalState: shared.globalState,
       dataFolder, projectStorageFolder: join(dataFolder, 'state', key), mediaFolder: options.mediaFolder
     });
-    this.controller = new SquadController(this.host, shared.accounts, accounts.profiles, this.surface, { usage: shared.quotas, audit: options.audit, here: 'page', mcp: () => this.mcp?.control });
-    this.commands = createCommandAgreement(this.host, this.controller.teamChat, options.audit, () => void this.controller.refresh());
+    this.controller = new SquadController(this.host, shared.accounts, accounts.profiles, this.surface, { usage: shared.quotas, audit, here: 'page', mcp: () => this.mcp?.control });
+    this.commands = createCommandAgreement(this.host, this.controller.teamChat, audit, () => void this.controller.refresh());
+    const changed = () => void this.controller.refresh();
+    this.knowledge = createKnowledge(this.host, this.controller.teamChat, audit, 'page', changed);
+    this.observe = createObserve(this.host, this.controller.teamChat, { record: (...entry) => audit.record(...entry), read: last => audit.own(last) }, {
+      version: options.version, here: 'page', overview: () => this.overview(), knowledge: () => workspaceKnowledge(this.host), changed,
+      // VS Code may have the same data folder open; its windows look for the same file.
+      turn: new ObserveTurn(join(dataFolder, 'squad-state', `${key}.observe.json`), 'The xDev AI page')
+    });
     this.subscriptions.push(
-      this.commands, this.host,
+      this.observe, this.knowledge, this.commands, this.host,
       this.host.settings.onDidChange(event => this.controller.settingsChanged(event)),
       secrets.onDidChange(({ key: changed }) => { if (changed === accountStorageKey) void this.controller.refresh(); }),
       accounts.onDidChange(() => this.controller.profilesChanged())
     );
     this.controller.start();
     this.followTrust();
+  }
+
+  /** The accounts with their quota and the runs with their state, as the operations web shows them. */
+  private async overview(): Promise<Pick<Overview, 'accounts' | 'runs'>> {
+    const { teamChat } = this.controller;
+    const [profiles, snapshot] = [await this.options.accounts.profiles.list(), teamChat.snapshot()];
+    return overviewData({
+      quotaAlertPercent: this.host.settings.get('xdevAi.quotaAlertPercent', 90),
+      accounts: profiles.map(profile => ({ profile, usage: this.shared.quotas.usage(terminalProfileId(profile)) })),
+      runs: snapshot.runs, busyRuns: snapshot.busyRuns, currentStep: run => teamChat.currentStep(run),
+      // The rest of an overview is for its own page.
+      apiProfiles: [], terminals: [], roles: [], library: { memory: 0, skills: 0, artifacts: 0 }, audit: []
+    });
   }
 
   /** Whether Squad may start something in the project, or ask for it: it is trusted, and still one of the page. */
@@ -200,7 +233,8 @@ export class ProjectCore {
       this.mcp = undefined;
       return;
     }
-    const { settings, version, audit, ui, accounts } = this.options;
+    const { settings, version, ui, accounts } = this.options;
+    const { audit } = this;
     const ask = async (request: { title: string; detail: string; label: string }, signal: AbortSignal) => {
       const answer = this.live && await ui.confirm(this.project, request, signal);
       signal.throwIfAborted();
@@ -265,6 +299,18 @@ export class ProjectCores {
     // A project that could not be opened is tried again the next time.
     opening.catch(() => { if (this.cores.get(key) === opening) this.cores.delete(key); });
     return opening;
+  }
+
+  /**
+   * Opens the projects a person connected to the operations web on this computer, so that they are sent without a page after a restart.
+   * A setting alone opens nothing: it can come with a clone. Gives back their paths.
+   */
+  async openConnected(): Promise<string[]> {
+    const { projects, settings, dataFolder } = this.options;
+    const paths = projects.paths().filter(path => projects.trusted(projects.roots(path)) && settings.get<boolean>('xdevAi.observe.enabled', path) === true
+      && agreedToSend(new FileMemento(join(dataFolder, 'state', `${daemonWorkspaceKey(path)}.json`))));
+    const opened = await Promise.all(paths.map(path => this.open(path).then(() => [path], () => [])));
+    return opened.flat();
   }
 
   private hide(surface: WebSquadSurface, controller: SquadController, client: ShellClient, views: readonly FrameView[] = ['squad', 'board']): void {

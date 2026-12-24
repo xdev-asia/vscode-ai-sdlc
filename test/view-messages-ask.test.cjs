@@ -32,7 +32,9 @@ const table = {
     free: ['report', 'stop', 'copy', 'dismissGone', 'openArtifact', 'openArtifactLink', 'manageMcp', 'nativeTools', 'nativeSkills']
   },
   mcp: { asks: ['setup', 'set', 'rotate'], inside: [], free: ['start', 'stop', 'restart', 'copy', 'audit'] },
-  project: { asks: ['saveSetting', 'applyPreset', 'addMcp', 'removeMcp', 'cleanStorage', 'reviewCommands', 'withdrawCommands'], inside: [], free: ['editSettings', 'openMcpFile', 'checkStorage'] },
+  project: { asks: ['saveSetting', 'applyPreset', 'addMcp', 'removeMcp', 'cleanStorage', 'reviewCommands', 'withdrawCommands', 'disconnectWeb'], inside: [], free: ['editSettings', 'openMcpFile', 'checkStorage',
+    // Connecting and choosing ask in dialogs of their own (observe-link.ts, knowledge-manage.ts); sending now and updating do what the person agreed to.
+    'connectWeb', 'syncWeb', 'openWeb', 'chooseKnowledge', 'updateKnowledge'] },
   role: { asks: [], inside: [], free: ['save', 'handoff', 'copy', 'terminal', 'usage', 'run', 'stop'] },
   board: { asks: ['move', 'teamRequest', 'teamStage', 'teamSync', 'approveAll'], inside: [], free: ['ready', 'open', 'watch', 'unwatch', 'teamSettings'] }
 };
@@ -136,6 +138,7 @@ const cases = {
     addMcp: { message: {}, files: { '.mcp.json': JSON.stringify({ mcpServers: { db: { command: 'db' } } }) }, yes: { pick: items => items[0], input: () => 'query', pickMany: items => items.slice(0, 1) }, does: 'settings.update' },
     reviewCommands: { message: {}, before: projectCommands(false), does: 'commands_agree' },
     withdrawCommands: { message: {}, before: projectCommands(true), does: 'commands_withdraw' },
+    disconnectWeb: { message: {}, before: async ({ host, change }) => { host.commands.observe = change('observe'); }, does: 'observe' },
     removeMcp: { message: { name: 'db' }, members: ({ change }) => ({ projectMcpGrants: () => ({}), removeMcpGrant: change('settings.mcp') }), does: 'settings.mcp' },
     cleanStorage: {
       message: {}, yes: { pickMany: items => items, notify: agree }, does: 'cleanRun',

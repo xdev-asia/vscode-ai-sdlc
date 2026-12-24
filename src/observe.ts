@@ -258,7 +258,9 @@ export function redactSecrets(text: string): string {
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 ***')
     .replace(/\b((?:api[_-]?key|access[_-]?key|token|secret|password|passwd|pwd|authorization)\w*\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)/gi, '$1***')
     .replace(/(\s--?(?:api[_-]?key|access[_-]?key|token|secret|password|passwd|pwd)[\w-]*\s+)("[^"]*"|'[^']*'|[^\s-]\S*)/gi, '$1***')
-    .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|xdo_[A-Za-z0-9_-]{20,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,})/g, '***');
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|xdo_[A-Za-z0-9_-]{20,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,})/g, '***')
+    // The start of one, where the text was cut.
+    .replace(/\b(?:sk-|gh[pousr]_|github_pat_|glpat-|xox[abprs]-|AKIA|xdo_|eyJ)[\w.-]*(?=…$)/, '***');
 }
 
 /** An account is often named by its email address; the web gets the name with the address shortened. */
@@ -330,6 +332,9 @@ function valueFields(run: RunRecord): Pick<ObservePayload['runs'][number], 'deli
   };
 }
 
+/** The title of the issue or the spec a workflow is for, or the start of its brief. */
+const titleOf = (workflow: Workflow) => redactSecrets(workflow.issue?.title ?? workflow.spec?.title ?? clip(redactSecrets(workflow.brief), 120));
+
 /** What this window sends: the runs with each step's role, model, effort, state and use, the workflow's stage, quotas, and audit entries. */
 export function observePayload(source: ObserveSource): ObservePayload {
   const now = source.now ?? Date.now();
@@ -367,7 +372,7 @@ export function observePayload(source: ObserveSource): ObservePayload {
       }];
     });
     return {
-      id: run.id, title: redactSecrets(view?.title ?? clip(run.title ?? run.prompt, 120)), status: run.status, state, step: Math.max(0, current),
+      id: run.id, title: redactSecrets(view?.title ?? clip(redactSecrets(run.title ?? run.prompt), 120)), status: run.status, state, step: Math.max(0, current),
       startedAt: new Date(run.time).toISOString(), finishedAt: iso(run.finished), branch: run.trees?.[0]?.branch,
       note: note ? clip(redactSecrets(note), 200) : undefined,
       mergeRequest: run.trees?.map(tree => tree.pushed?.url).find(Boolean), verify, ...(check ? { check } : {}), ...(deploys.length ? { deploys } : {}),
@@ -386,7 +391,7 @@ export function observePayload(source: ObserveSource): ObservePayload {
   return {
     v: 1, sentAt: new Date(now).toISOString(), extension: source.extension, project: source.project, planTasks: source.planTasks, runs,
     workflow: workflow ? {
-      id: workflow.id, title: redactSecrets(workflow.issue?.title ?? workflow.spec?.title ?? clip(workflow.brief, 120)), stages: stagesOf(workflow).map(stage => stage.name),
+      id: workflow.id, title: titleOf(workflow), stages: stagesOf(workflow).map(stage => stage.name),
       stage: workflow.approved.length, draft: Boolean(workflow.draft), planWaiting: Boolean(workflow.planId), startedAt: iso(workflow.time),
       issue: workflow.issue ? `#${workflow.issue.number}` : undefined, runs: workflow.runs ?? []
     } : null,
@@ -397,7 +402,7 @@ export function observePayload(source: ObserveSource): ObservePayload {
     // The details of an entry hold the arguments of a tool call, which may quote a request: they stay on the machine.
     audit: source.audit.slice(-auditEntries).map(({ at, source: by, action, ok, error }) => ({ at, source: by, action, ok, error: error ? clip(redactSecrets(error), 200) : undefined })),
     ...(source.live?.length ? { live: source.live.map(item => ({ ...item, items: item.items.map(entry => ({ ...entry, text: clip(redactSecrets(entry.text), 240) })) })) } : {}),
-    ...(source.documents?.length ? { documents: source.documents } : {}),
+    ...(source.documents?.length ? { documents: source.documents.map(item => ({ ...item, text: redactSecrets(item.text) })) } : {}),
     ...(source.offers?.length ? { offers: source.offers } : {}),
     ...(source.decided?.length ? { decided: source.decided } : {})
   };
@@ -427,14 +432,13 @@ export function observeOffers(source: OfferSource): ObserveOffer[] {
     const seal = createHash('sha256').update(JSON.stringify([offer.kind, offerSubject(offer), facts])).digest('hex');
     offers.push({ id: hashOf(`${offer.kind}\n${offerSubject(offer)}\n${seal}`), seal, ...offer });
   };
-  const runTitle = (run: RunRecord) => redactSecrets(clip(run.title ?? run.prompt, 120));
-  const workflowTitle = (workflow: Workflow) => redactSecrets(workflow.issue?.title ?? workflow.spec?.title ?? clip(workflow.brief, 120));
+  const runTitle = (run: RunRecord) => clip(redactSecrets(run.title ?? run.prompt), 120);
   const plan = source.plan, workflow = source.workflow;
   if (plan && allowed.has('plan') && plan.jobs.length) {
     const findings = Array.isArray(plan.preflight) ? plan.preflight : [];
     add({
       kind: 'plan', plan: plan.id, ...(workflow?.planId === plan.id ? { workflow: workflow.id } : {}),
-      title: workflow?.planId === plan.id ? workflowTitle(workflow) : `${plan.jobs.length} task${plan.jobs.length === 1 ? '' : 's'}`,
+      title: workflow?.planId === plan.id ? titleOf(workflow) : `${plan.jobs.length} task${plan.jobs.length === 1 ? '' : 's'}`,
       shown: {
         tasks: plan.jobs.map(job => ({ role: job.role, title: taskTitle(job.brief), ...(job.repo ? { repo: job.repo } : {}), ...(job.model ? { model: job.model } : {}) })),
         ...(findings.length ? { findings: findings.slice(0, 20).map(finding => ({ level: finding.level, text: clip(redactSecrets(finding.text), 300) })) } : {}),
@@ -447,7 +451,7 @@ export function observeOffers(source: OfferSource): ObserveOffer[] {
   if (workflow?.draft && allowed.has('stage')) {
     const index = workflow.approved.length, stage = stagesOf(workflow)[index];
     if (stage) {
-      add({ kind: 'stage', workflow: workflow.id, title: workflowTitle(workflow), shown: { stage: { name: stage.name, index, kind: stage.kind, draft: redactSecrets(workflow.draft) } } },
+      add({ kind: 'stage', workflow: workflow.id, title: titleOf(workflow), shown: { stage: { name: stage.name, index, kind: stage.kind, draft: redactSecrets(workflow.draft) } } },
         [index, stage.name, workflow.draft]);
     }
   }
@@ -477,7 +481,7 @@ export function observeOffers(source: OfferSource): ObserveOffer[] {
     const push = source.pushes?.[run.id];
     if (push && committed.some(tree => !tree.pushed) && allowed.has('push')) {
       const check = checkOf('push'), full = deliveryCheck(run, 'push');
-      add({ kind: 'push', run: run.id, title: runTitle(run), check, shown: { trees: treesOf(committed), ...(push.target ? { target: push.target } : {}), title: clip(push.title, 200) } },
+      add({ kind: 'push', run: run.id, title: runTitle(run), check, shown: { trees: treesOf(committed), ...(push.target ? { target: push.target } : {}), title: clip(redactSecrets(push.title), 200) } },
         [committed.map(tree => [tree.target, tree.branch, tree.commit, Boolean(tree.pushed)]), push.target ?? '', push.title, full.state, full.reasons]);
     }
     // A deploy is offered for a push that was not deployed yet.
@@ -582,7 +586,7 @@ export function observeConsent(options: { activity: boolean; documents: boolean;
     options.library ? 'Also this project’s skills, Squad memory, and shared artifacts. Teammates’ skills, notes, and artifacts come down to this machine, and your agents receive those skills and notes as instructions. '
       + 'With a knowledge repository chosen here, also the paths and titles of its documents, not their content.' : '',
     options.approvals ? 'Approvals from the web: People who may approve on that site can then start work on this computer, and, for the kinds you add, merge, push with your git sign-in, and ask for a deploy. So can someone who takes over that site. '
-      + `Allowed here: ${options.approvalKinds?.length ? options.approvalKinds.join(', ') : 'nothing yet'}. So that a person sees what they approve, the site also gets the tasks of a waiting plan (each task’s role, title, repository and model, not its brief: the full plan is read in VS Code or in the Lead session) `
+      + `Allowed here: ${options.approvalKinds?.length ? options.approvalKinds.join(', ') : 'nothing yet'}. So that a person sees what they approve, the site also gets the tasks of a waiting plan (each task’s role, title, repository and model, not its brief: the full plan is read in Squad on this computer or in the Lead session) `
       + 'and the draft of a stage. Every yes from the web shows a notice here and is written to the audit log.' : '',
     'Never sent: API keys, sign-in data, source code, diffs, prompts, or chat text. Everyone who signs in to that web and may see this project sees the data.'
   ].filter(Boolean).join('\n\n');

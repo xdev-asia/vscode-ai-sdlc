@@ -9,10 +9,11 @@
  * at most one push to a person every thirty seconds. The subscriptions are kept with each person, in users.json.
  */
 const { createPrivateKey, generateKeyPairSync, randomBytes, sign } = require('node:crypto');
-const { existsSync, readFileSync, renameSync, writeFileSync } = require('node:fs');
+const { existsSync, readFileSync } = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
 const { join } = require('node:path');
+const { replaceFile } = require('./files.cjs');
 
 /** What can notify, in the order the page lists them. */
 const PUSH_KINDS = ['plan', 'stage', 'question', 'step', 'failed', 'merge', 'push', 'deploy'];
@@ -135,8 +136,7 @@ class Push {
       }
     } else {
       jwk = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'jwk' });
-      writeFileSync(`${this.keyFile}.tmp`, JSON.stringify({ v: 1, made: this.now(), privateKey: jwk }), { mode: 0o600 });
-      renameSync(`${this.keyFile}.tmp`, this.keyFile);
+      replaceFile(this.keyFile, JSON.stringify({ v: 1, made: this.now(), privateKey: jwk }));
       this.privateKey = createPrivateKey({ key: jwk, format: 'jwk' });
     }
     /** The public key as an uncompressed P-256 point, which the browser subscribes with. */
@@ -173,22 +173,33 @@ class Push {
     this.timer = undefined;
     if (!this.dirty) return;
     this.dirty = false;
-    writeFileSync(`${this.file}.tmp`, JSON.stringify({ v: 1, events: this.events, last: [...this.last] }), { mode: 0o600 });
-    renameSync(`${this.file}.tmp`, this.file);
+    replaceFile(this.file, JSON.stringify({ v: 1, events: this.events, last: [...this.last] }));
   }
 
   /**
    * Compares what waits in a machine's picture with what waited in its last one, and makes an event for each item
    * that started to wait. `audience(kind)` names who is told of an item of that kind; `actors` made the decisions on
    * the web that this picture answers, and are not told of what their own yes started. The first picture of a machine
-   * is what already waits: it makes no event. Returns the events made.
+   * is what already waits: it makes no event. `others` are the person's other machines: VS Code and the daemon of one
+   * computer take turns, so what one of them told of is not told again by the one that goes on. Returns the events made.
    */
-  picture({ machine, w, p, m, project, payload, actors = new Set() }, audience) {
+  picture({ machine, others = [], w, p, m, project, payload, actors = new Set() }, audience) {
     const key = `${machine}/${p}`, items = waiting(payload), before = this.last.get(key);
     this.last.set(key, [...items.keys()]);
+    const known = new Set(before), here = new Set([...payload.runs.map(run => run.id), payload.workflow?.id]);
+    for (const other of others) {
+      const told = this.last.get(`${other}/${p}`);
+      if (!told) continue;
+      // A plan without a workflow has no id: the one on another computer is another plan.
+      const same = id => id !== 'plan:' && items.has(id);
+      for (const id of told) if (same(id)) known.add(id);
+      // A run or a workflow that is here and does not wait was answered: when it waits again, it is told again.
+      const left = told.filter(id => !same(id) && (items.has(id) || !here.has(id.split(':')[1])));
+      if (left.length < told.length) this.last.set(`${other}/${p}`, left);
+    }
     this.save();
     if (!before) return [];
-    const known = new Set(before), now = this.now(), made = [];
+    const now = this.now(), made = [];
     for (const [id, item] of items) {
       if (known.has(id)) continue;
       const to = audience(item.kind).filter(username => !actors.has(username));

@@ -137,9 +137,13 @@ test('secrets tell their listeners, and a terminal is refused in a daemon withou
 
 test('Open folder starts the program of the person\'s own settings with the folder as its one argument, and says what is missing', { skip: process.platform === 'win32' }, async t => {
   const { root, one, settings } = open(t);
-  const went = [], started = [];
+  const went = [], started = [], asked = [], said = [];
   const child = { once: (event, run) => { if (event === 'spawn') setImmediate(run); }, unref() {} };
-  const commands = daemonCommands({ project: { path: one, name: 'one' }, settings, ui: { navigate: (...args) => went.push(args) }, openTerminal: async id => `t-${id}`, start: (...args) => { started.push(args); return child; } });
+  const ui = { navigate: (...args) => went.push(args), forProject: ({ path }) => ({ notify: async (level, text) => { said.push([path, level, text]); } }) };
+  const commands = daemonCommands({
+    project: { path: one, name: 'one' }, settings, ui, openTerminal: async id => `t-${id}`, start: (...args) => { started.push(args); return child; },
+    observe: async action => { asked.push(['observe', action]); }, knowledge: async action => { asked.push(['knowledge', action]); throw new Error('No knowledge repository is chosen.'); }
+  });
   await assert.rejects(commands.openFolder('/work/x'), /Set xdevAi\.web\.editorCommand/);
   const program = join(root, 'my editor');
   writeFileSync(program, '#!/bin/sh\n');
@@ -154,5 +158,8 @@ test('Open folder starts the program of the person\'s own settings with the fold
   await commands.openTerminal('claude:1');
   await commands.openSettings({ query: 'xdevAi.squad' });
   assert.deepEqual(went, [['terminals', { terminal: 't-claude:1' }], ['settings', { project: one, query: 'xdevAi.squad' }]]);
-  await assert.rejects(commands.knowledge('choose'), /in VS Code/);
+  // The operations web and the knowledge repository: a failure is told to the person, as VS Code does for a command.
+  await commands.observe('connect');
+  await commands.knowledge('update');
+  assert.deepEqual([asked, said], [[['observe', 'connect'], ['knowledge', 'update']], [[one, 'error', 'No knowledge repository is chosen.']]]);
 });

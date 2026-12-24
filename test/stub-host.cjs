@@ -117,7 +117,7 @@ function stubHost({ settings = {}, levels = {}, folders = [], workspaceFile, tru
       async delete(key) { kept.delete(key); changes.secrets.fire({ key }); },
       onDidChange: changes.secrets.subscribe
     },
-    commands: Object.fromEntries(['openSettings', 'showAuditLog', 'openFolder', 'addAccount', 'openTerminal', 'checkUsage', 'knowledge'].map(name => [name, command(name)]))
+    commands: Object.fromEntries(['openSettings', 'showAuditLog', 'openFolder', 'addAccount', 'openTerminal', 'checkUsage', 'knowledge', 'observe'].map(name => [name, command(name)]))
   };
   return host;
 }

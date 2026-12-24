@@ -228,7 +228,7 @@ export function squadPage({ cspSource, nonce, script, chatScript, workspaceScrip
         <label>New note <input id="memory-text" maxlength="${memoryTextLimit}" required placeholder="e.g. API errors use the Problem Details format"></label>
         <button type="submit" id="memory-submit" class="primary">Add</button>
       </form>
-      <p id="memory-gone-line" class="subtle" hidden><span id="memory-gone"></span> <button type="button" id="memory-dismiss">Dismiss</button></p>
+      <p id="memory-gone-line" class="subtle" hidden><span id="memory-gone"></span> <button type="button" id="memory-dismiss" title="Hides this line. With a shared library, the team’s copies of these notes are then written here again as new files, and git can refuse to switch back until you move those files away.">Dismiss</button></p>
       <p id="memory-local-line" class="subtle" hidden><span></span> <button type="button" id="memory-move">Move</button></p>
       <ul id="memory-list" class="workspace-list"></ul>
       <h3 id="memory-local-heading" hidden>Local, not moved</h3>
@@ -258,6 +258,24 @@ export function squadPage({ cspSource, nonce, script, chatScript, workspaceScrip
       <p class="subtle">Squad runs the check, worktree set-up and service commands of a project by itself. Those that come from the project's own settings run on this computer only after you read them and agree; a change asks again.</p>
       <ul id="project-commands" class="workspace-list"></ul>
       <div class="actions"><button type="button" id="project-withdraw">Withdraw agreement…</button></div>
+    </section>
+    <section class="detail" id="project-team">
+      <div class="workspace-heading"><h2>Team</h2></div>
+      <p class="subtle">The operations web is your team's shared site. It shows the runs, workflow, cost and quotas of this project, and keeps skills, Squad memory and shared artifacts in step between everyone's computers. Nothing is sent before you agree to what goes there.</p>
+      <p id="team-web" role="status"></p>
+      <p id="team-library" class="subtle"></p>
+      <div class="actions" id="team-web-actions">
+        <button type="button" id="team-connect" class="primary">Connect</button>
+        <button type="button" id="team-sync">Sync now</button>
+        <button type="button" id="team-open">Open</button>
+        <button type="button" id="team-disconnect">Disconnect</button>
+      </div>
+      <p class="subtle">The knowledge repository is a git repository of shared documents that Lead and every worker may read.</p>
+      <p id="team-knowledge" role="status"></p>
+      <div class="actions">
+        <button type="button" id="team-choose">Choose</button>
+        <button type="button" id="team-update">Update</button>
+      </div>
     </section>
     <section class="detail">
       <div class="workspace-heading"><h2>MCP servers for workers</h2><button type="button" id="project-open-mcp">Open the MCP tab</button></div>

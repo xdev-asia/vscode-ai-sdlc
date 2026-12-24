@@ -125,7 +125,7 @@ export async function readSyncFolder(folder: string): Promise<FolderSnapshot> {
   return { skills, memory };
 }
 
-export async function writeSyncFolder(folder: string, skills: readonly Skill[], memory: readonly MemoryNote[]): Promise<void> {
+export async function writeSyncFolder(folder: string, skills: Readonly<FolderSnapshot['skills']>, memory: readonly MemoryNote[]): Promise<void> {
   const root = join(folder, 'skills');
   await mkdir(root, { recursive: true });
   const wanted = new Set(skills.map(skill => skillSlug(skill.name)));
@@ -148,29 +148,40 @@ export interface SkillMerge {
   base: Record<string, string>;
   pulled: number;
   conflicts: number;
+  /** Conflicts whose other text found no room here. */
+  uncopied: FolderSnapshot['skills'];
+  /** Skills of the other side that found no room. They are not agreed on, so nobody reads them as deleted here. */
+  left: FolderSnapshot['skills'];
 }
+
+/** The copy of a conflict: it stays on this computer. */
+export const isSyncCopy = (name: string) => /\(sync copy(?: \d+)?\)$/.test(name);
 
 /**
  * Three-way merge by skill name. The base is each skill's hash at the last sync:
  * a side that still matches the base takes the other side's change. When both sides changed,
  * the local skill wins and the folder copy is kept as a disabled "(sync copy)" skill.
  * A skill missing on one side is deleted only if the other side has not changed it since the base.
+ * No more than `limit` skills come out. Those that are here stay; what comes from the other side takes the room that is left.
  */
-export function mergeSkills(local: readonly Skill[], remote: FolderSnapshot['skills'], base: Readonly<Record<string, string>>): SkillMerge {
+export function mergeSkills(local: readonly Skill[], remote: FolderSnapshot['skills'], base: Readonly<Record<string, string>>, limit = Infinity): SkillMerge {
   const key = (name: string) => name.toLowerCase();
   const remoteByName = new Map(remote.map(skill => [key(skill.name), skill]));
   const localByName = new Map(local.map(skill => [key(skill.name), skill]));
   const merged: Skill[] = [];
+  const left: FolderSnapshot['skills'] = [];
   let pulled = 0;
   let conflicts = 0;
+  const uncopied: FolderSnapshot['skills'] = [];
+  const deletedThere = (skill: Skill) => !remoteByName.has(key(skill.name)) && !!base[skill.name] && base[skill.name] === skillHash(skill);
+  let room = limit - local.filter(skill => !deletedThere(skill)).length;
 
   for (const skill of local) {
     const theirs = remoteByName.get(key(skill.name));
     const baseHash = base[skill.name];
     const mine = skillHash(skill);
     if (!theirs) {
-      if (baseHash && baseHash === mine) continue;
-      merged.push(skill);
+      if (!deletedThere(skill)) merged.push(skill);
       continue;
     }
     const theirHash = skillHash(theirs);
@@ -180,10 +191,17 @@ export function mergeSkills(local: readonly Skill[], remote: FolderSnapshot['ski
       pulled++;
     } else {
       merged.push(skill);
-      const copyName = `${skill.name} (sync copy)`.slice(0, 80);
-      if (!localByName.has(key(copyName))) {
-        merged.push({ id: randomUUID(), ...theirs, name: copyName, enabled: false });
-        conflicts++;
+      // A copy of an earlier conflict keeps its text; the same text is kept once.
+      for (let number = 1; ; number++) {
+        const mark = ` (sync copy${number > 1 ? ` ${number}` : ''})`, name = skill.name.slice(0, 80 - mark.length).trimEnd() + mark, there = localByName.get(key(name));
+        if (there && there.instructions !== theirs.instructions) continue;
+        if (there) break;
+        if (room > 0) {
+          room--;
+          merged.push({ id: randomUUID(), ...theirs, name, enabled: false });
+          conflicts++;
+        } else uncopied.push(theirs);
+        break;
       }
     }
   }
@@ -191,13 +209,19 @@ export function mergeSkills(local: readonly Skill[], remote: FolderSnapshot['ski
     if (localByName.has(key(theirs.name)) || merged.some(skill => key(skill.name) === key(theirs.name))) continue;
     const baseHash = base[theirs.name];
     if (baseHash && baseHash === skillHash(theirs)) continue;
+    if (room <= 0) {
+      left.push(theirs);
+      continue;
+    }
+    room--;
     merged.push({ id: randomUUID(), ...theirs, enabled: true });
     pulled++;
   }
+  // A conflict whose other text found no room is still open: nothing new is agreed on.
+  const open = new Set(uncopied.map(skill => key(skill.name)));
   return {
     skills: merged,
-    base: Object.fromEntries(merged.filter(skill => !skill.name.endsWith('(sync copy)')).map(skill => [skill.name, skillHash(skill)])),
-    pulled,
-    conflicts
+    base: Object.fromEntries(merged.filter(skill => !isSyncCopy(skill.name)).flatMap(skill => !open.has(key(skill.name)) ? [[skill.name, skillHash(skill)]] : base[skill.name] ? [[skill.name, base[skill.name]]] : [])),
+    pulled, conflicts, uncopied, left
   };
 }

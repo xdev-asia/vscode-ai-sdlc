@@ -8,6 +8,10 @@
 - **The standalone daemon (preview) can be used on a server, through an SSH tunnel.** `xdev-ai open --print` prints the address with its one-time code instead of opening a browser; on Linux without a display `start` and `open` start no browser and say so. The new setting `xdevAi.web.terminalPort` (the daemon's own, 0 by default) keeps the port of the terminals, so that a tunnel can name it. `xdev-ai status` shows that port, the `ssh` command that reaches the daemon from another computer, why the terminals do not run, and a warning when other users may read the data folder.
 - **Squad, its Board and the SDLC workflow are in the page of the standalone daemon and the desktop app (preview).** Choose a trusted project at the top of **Squad**: a request, the plan, the workers, the review, and merge, push and deploy work as in VS Code, with the questions on the page. The state is that of the extension when both use one data folder.
 - **Each trusted project of the standalone daemon has its own MCP server and token.** The project's terminals get its address and token, and the page asks for the confirmations.
+- **The team's operations web and knowledge repository are in the standalone daemon and the desktop app.** The section **Team** on the Project tab of Squad, in VS Code too, connects a project, says what is sent and when, syncs the library, and chooses and updates the knowledge repository. A connected project goes on without a page, also after the daemon starts again. When VS Code and the daemon use one data folder, one of them sends a project at a time.
+- **The operations web keeps the earlier versions of skills, notes and artifacts**: the newest 20 of each, and 90 days for a deleted one. **Bản cũ** in **Thư viện** shows them; an Admin or a Lead removes them with **Xoá các bản cũ**, for a secret that was saved by mistake, and **Truy cập** says who did.
+- **Backup and restore of the operations web**: `node server/ops-server.cjs backup <file> --data <folder>` makes one file while the server runs, and `restore` puts it into an empty data folder after checking all of it. The machines see that the site was restored and fill it again, without deleting anything.
+- **[docs/operations-web-fields.md](docs/operations-web-fields.md) lists every field that is sent to the operations web.** A test compares it with what is sent.
 - **Auto approve (off by default).** With `xdevAi.squad.autoApprove`, work goes from the first draft to a waiting Release draft without a question, as long as every AI review and every check passes. Merge, push, deploy, Release and every deletion still ask. Turn it on with **xDev AI: Turn Auto Approve On or Off** or on the Workflow tab. A project or an MCP client cannot turn it on.
 - **The Project tab of the Squad view lists the project's own check, worktree set-up and service commands**, with whether you agreed to them on this computer, and has the buttons to review them and to withdraw the agreement. In the standalone daemon and the desktop app this is also how they come to run; an agreement given in VS Code does not count there.
 - **`xdevAi.web.editorCommand`** (standalone daemon): the program that opens the folder of a run, such as `code`.
@@ -15,6 +19,8 @@
 
 ### Changed
 
+- **A note or an artifact that two people changed is kept twice.** The text that syncs later keeps its place and the other one is added as a copy on every machine; before, it was gone. Update the server and the machines: an older one keeps no copy.
+- **The folders of your computer are not sent to the operations web.** The home folder reads `~`, xDev AI's data folder `<data>` and a project's folder its name, in titles, questions, errors, log lines and documents. The usual shapes of a secret are now hidden in stage documents too, and at the end of a text that was cut.
 - **Stop counts sooner.** With `xdevAi.squad.planApproval` set to `auto`, a **Stop** pressed right after you send a request, before Lead begins, now keeps the plan from starting. It was lost before.
 - **Squad asks before more of what changes your repositories, settings or accounts**, in VS Code and on the page: approving a plan (the button and the board), combining runs, finishing a run, syncing the team board, changing an MCP setting, saving a project setting, and saving skills while they are written to the account folders.
 - **A question about commands writes out characters that hide or turn text**, such as a right-to-left mark, so that a command reads as what runs.
@@ -25,9 +31,26 @@
 
 ### Fixed
 
+- **A teammate's change to a note or an artifact is no longer lost when it arrives while your machine syncs**, nor when your memory folder's filter refuses it. The next sync wrote the old text over it. One that a teammate deletes at that moment stays deleted, and does not come back from your machine.
+- **Only what was done in the connected project is sent from the audit log.** VS Code sent the log of the whole computer, so a failed action of another project could show on the site.
+- **A sync that is under way ends when you disconnect, take the trust back, or stop sharing the library.** It went on to its end and still sent.
+- **Skills and notes that do not fit stay in the skills folder.** A skill beyond the 40 of a project was read as deleted at the next sync, and removed for everyone who uses the folder; a note beyond the 200, and one that the filter of the memory folder refused, was gone from the folder, and notes from the folder pushed out those of the project.
+- **What the team changes while you are asked to push the skills folder is kept.** After **Push**, the list of skills from before the question was written back, and the next library sync sent it to everyone.
+- **Turning on `xdevAi.memory.folder`, switching to a branch without its files, or `git stash` no longer deletes the team's notes or turns them back** in the library of the operations web and on every machine. A note is deleted for the team when you delete it in Squad. An older text that git puts back, or that comes with a new clone, stays in your branch and is not sent; **Take the Team’s Notes**, offered when you sync by hand, replaces it. When you go on from such a text, both are kept.
+- **A computer whose state file was lost or damaged takes the library of the team again.** It sent that every skill and note was deleted.
+- **A sync that fails halfway remembers what it took.** A note that only a teammate changed became a conflict with the next sync.
+- **The last skill, note or artifact of a library can be deleted.** It came back with the next sync.
+- **A project whose repository moved to another address no longer loses notes, skills and artifacts** that the library at the new address does not have.
+- **Documents beyond the 100 of a project are named in the summary of a sync.** It said “In step”, and fetched them again each time.
+- **A yes on the web is carried out by the machine that goes on with the project**, also when the token of the first one was withdrawn. A phone is told once of what waits, and again when the same step waits anew.
+- **Two people who change the same skill and sync at the same moment keep both texts.** The text that came first was replaced on the site, and was left only among the earlier versions. The site and the machine both need this version.
+- **A second conflict on the same skill is kept as “(sync copy 2)”.** The other text was dropped without a word. A description of a shared artifact that someone clears stays cleared.
+- **Connect can be pressed again while the notice of the last connection is open.**
+- **Sending to the operations web by hand says what it did.** It could answer “nothing new to send” after it had sent, when a sync in the background ended meanwhile.
 - **The question of Discard Changes on a finished run reads right again:** it ended with “A new local commit records view.”
 - **A relative `--data` of the standalone daemon works for the terminals too.** They did not start, because the terminal host looked for that folder in the home folder.
 - **`xdev-ai stop --terminals` ends the terminal host also right after a start, or while another `stop` is under way.** It could fail, or find nothing, and leave that program running.
+- **On Windows the operations web tries again when another program reads a file that it replaces**, such as a backup or a virus scanner. A machine that sent something at that moment was told “Server error.”
 
 ## 0.44.0 - 2026-12-16
 

@@ -128,14 +128,18 @@ export async function findEditor(command: string, path = process.env.PATH ?? '',
 }
 
 /** Moves the person to another page, or says why this host has no such part yet. */
-export function daemonCommands({ project, settings, ui, openTerminal, start = spawn }: {
+export function daemonCommands({ project, settings, ui, openTerminal, observe, knowledge, start = spawn }: {
   project: UiProject;
   settings: DaemonSettings;
   ui: ShellUi;
   /** Opens a terminal of an account in the project; gives back its id. */
   openTerminal(profileId: string): Promise<string>;
+  /** The operations web and the knowledge repository of the project. A failure is shown to the person, as VS Code does for its commands. */
+  observe(action: Parameters<HostCommands['observe']>[0]): Promise<void>;
+  knowledge(action: Parameters<HostCommands['knowledge']>[0]): Promise<void>;
   start?: typeof spawn;
 }): HostCommands {
+  const shown = (task: Promise<void>) => task.catch((error: unknown) => { void ui.forProject(project).notify('error', error instanceof Error ? error.message : 'This could not be done.'); });
   return {
     openSettings: async target => ui.navigate('settings', { project: project.path, ...('query' in target ? { query: target.query } : {}) }),
     showAuditLog: async () => { throw new Error('The page has no audit log yet. It is the file audit/audit.jsonl in the data folder of xDev AI.'); },
@@ -155,6 +159,7 @@ export function daemonCommands({ project, settings, ui, openTerminal, start = sp
       else ui.navigate('terminals', { terminal: await openTerminal(profileId) });
     },
     checkUsage: async profileId => ui.navigate('accounts', { account: profileId }),
-    knowledge: async () => { throw new Error('The knowledge repository is chosen and updated in VS Code; this page cannot do it yet.'); }
+    knowledge: action => shown(knowledge(action)),
+    observe: action => shown(observe(action))
   };
 }

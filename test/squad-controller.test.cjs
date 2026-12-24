@@ -6,6 +6,7 @@ const { tmpdir } = require('node:os');
 const { dirname, join } = require('node:path');
 const { test } = require('node:test');
 const { stubHost } = require('./stub-host.cjs');
+const { readSyncFolder, writeSyncFolder } = require('../dist/skill-sync.js');
 const { SquadController } = require('../dist/squad-controller.js');
 
 const settle = async (done, what = 'it') => { for (let tries = 0; tries < 500 && !done(); tries++) await new Promise(resolve => setTimeout(resolve, 10)); assert.ok(done(), `${what} did not happen`); };
@@ -179,4 +180,67 @@ test('the tabs, the board and the MCP menu are the host\'s, and the MCP server i
   assert.deepEqual(shown, ['project', 'board', 'mcp menu']);
   await controller.refresh();
   assert.deepEqual(posted.at(-1).mcp, { running: true });
+});
+
+/** The sync of the skills folder with a clone of a repository that has a remote. */
+async function docs(t, given = {}) {
+  const made = open(t, { visible: false, ...given }), folder = join(made.root, 'docs'), bare = join(made.root, 'docs.git');
+  const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  mkdirSync(bare);
+  git(bare, 'init', '--quiet', '--bare', '--initial-branch=main');
+  git(made.root, 'clone', '--quiet', bare, folder);
+  for (const [key, value] of [['user.name', 'Test'], ['user.email', 'test@example.com'], ['commit.gpgsign', 'false']]) git(folder, 'config', key, value);
+  git(folder, 'commit', '--quiet', '--allow-empty', '-m', 'first');
+  git(folder, 'push', '--quiet', '-u', 'origin', 'HEAD:main');
+  await made.host.settings.update('xdevAi.squad.syncFolder', folder, 'workspace');
+  const { customizations, memory } = made.controller.teamChat;
+  const skills = () => Object.fromEntries(customizations.read().skills.map(({ name, instructions }) => [name, instructions]));
+  return { ...made, folder, customizations, memory, skills, summary: () => customizations.read().lastSync.summary };
+}
+
+test('what comes in while the question to push is open stays, and only the line of the sync is written after it', async t => {
+  let during = async () => {};
+  const { controller, customizations, skills, summary } = await docs(t, { answers: { notify: async (_level, text, options) => {
+    if (!/Push them/.test(text)) return undefined;
+    await during();
+    return options.buttons[0];
+  } } });
+  await customizations.saveSkill({ name: 'Release', instructions: 'v1', enabled: true });
+  during = async () => {
+    const { id } = customizations.read().skills.find(({ name }) => name === 'Release');
+    await customizations.saveSkill({ id, name: 'Release', instructions: 'v2 of a teammate', enabled: true });
+    await customizations.saveSkill({ name: 'Billing', instructions: 'New', enabled: true });
+  };
+  await controller.syncFolder();
+  assert.match(summary(), /pushed$/);
+  assert.equal(skills().Release, 'v2 of a teammate');
+  assert.equal(skills().Billing, 'New');
+  // The next sync takes both to the folder: neither is read as deleted or as unchanged.
+  during = async () => {};
+  await controller.syncFolder();
+  assert.deepEqual([skills().Release, skills().Billing], ['v2 of a teammate', 'New']);
+});
+
+test('what has no room here stays in the skills folder: a note, a skill, and the other text of a conflict', async t => {
+  const { controller, customizations, memory, folder, skills, summary } = await docs(t);
+  const own = customizations.read().skills.length, file = join(folder, 'memory', 'squad-memory.json');
+  await customizations.saveSkill({ name: 'Release', instructions: 'Mine', enabled: true });
+  for (let index = own + 1; index < 40; index++) await customizations.saveSkill({ name: `Own ${index}`, instructions: 'x', enabled: true });
+  await memory.add(Array.from({ length: 199 }, (_, index) => `Mine ${index}`), 'You');
+  const lan = Array.from({ length: 3 }, (_, index) => ({ id: `lan-${index}`, text: `Lan ${index}`, source: 'Lan', pinned: false, time: 1_000 + index }));
+  await writeSyncFolder(folder, [{ name: 'Release', description: '', instructions: 'Of the teammate' }, { name: 'Theirs', description: '', instructions: 'Theirs' }], lan);
+  const theirs = async name => (await readSyncFolder(folder)).skills.find(skill => skill.name === name)?.instructions;
+  for (let round = 0; round < 2; round++) {
+    await controller.syncFolder();
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).filter(({ id }) => id.startsWith('lan')).map(({ id }) => id).sort(), ['lan-0', 'lan-1', 'lan-2']);
+    assert.equal(memory.read().filter(({ text }) => text.startsWith('Mine')).length, 199);
+    assert.deepEqual([await theirs('Release'), await theirs('Theirs')], ['Of the teammate', 'Theirs']);
+    assert.equal(skills().Release, 'Mine');
+    assert.match(summary(), /2 skills not taken/);
+    assert.match(summary(), /2 memory notes not taken/);
+  }
+  // Once there is room, the conflict is kept as any other.
+  await customizations.removeSkill(customizations.read().skills.find(({ name }) => name === 'Own 39').id);
+  await controller.syncFolder();
+  assert.deepEqual([skills().Release, skills()['Release (sync copy)']], ['Mine', 'Of the teammate']);
 });

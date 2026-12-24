@@ -1,5 +1,6 @@
 /** The shared types, constants, and small helpers of Squad's chat (squad-chat.ts) and the modules that hold its methods. */
 import { randomUUID } from 'node:crypto';
+import type { ObserveLine } from './observe-link';
 import type { TeamBoard, TeamMemberSummary } from './team-board';
 import type { Account } from './accounts';
 import type { HolderState } from './git-bash-holder';
@@ -1134,7 +1135,10 @@ export interface SquadObserve {
   /** Sends the picture of this window now and, when the library is shared, syncs it. Throws when not connected. */
   push(): Promise<Record<string, unknown>>;
   /** Syncs skills, Squad memory and shared artifacts with the operations web now. Throws when the library is not shared. */
-  syncLibrary(): Promise<Record<string, unknown>>;
+  /** With `take`, notes of the memory folder that have an earlier text here get the team's. */
+  syncLibrary(take?: boolean): Promise<Record<string, unknown>>;
+  /** What the section Team of the Project tab shows of it. */
+  line?(): Promise<ObserveLine>;
 }
 
 /** Notion for shared documents, in a window where it is registered. */
