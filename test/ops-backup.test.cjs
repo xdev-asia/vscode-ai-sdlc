@@ -126,8 +126,9 @@ test('a backup made while machines send all the time holds documents that fit th
   mkdirSync(source);
   const child = spawn(process.execPath, [program, '--port', '0', '--data', source], { stdio: ['ignore', 'pipe', 'pipe'] });
   t.after(() => child.kill());
-  let out = '';
+  let out = '', told = '';
   child.stdout.on('data', data => { out += data; });
+  child.stderr.on('data', data => { told += data; });
   while (!/setup code: \S+/.test(out)) await wait(20);
   const base = /http:\/\/\S+:\d+/.exec(out)[0], code = /setup code: (\S+)/.exec(out)[1];
   let cookie = '';
@@ -138,7 +139,7 @@ test('a backup made while machines send all the time holds documents that fit th
   };
   await page('/api/setup', { code, username: 'admin', name: 'Admin', password: 'correct horse 1' });
   const { token } = await page('/api/admin/machines', { label: 'pc', owner: 'admin' });
-  const send = async (path, body) => { const response = await fetch(base + path, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); assert.equal(response.status, 200); };
+  const send = async (path, body) => { const response = await fetch(base + path, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); assert.equal(response.status, 200, `${path}: ${response.status}. The server says: ${told}`); };
   let going = true, sent = 0;
   const sending = (async () => {
     const big = 'x'.repeat(150_000);
