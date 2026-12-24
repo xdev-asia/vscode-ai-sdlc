@@ -234,3 +234,45 @@ test('10: each of these ends it: a failing check, no check, a blocked step, Stop
   assert.equal(off.stage(), 'Design');
   assert.ok(off.workflow().draft, 'the draft it was writing is there to read');
 });
+
+test('6 and 7: with one account the work reaches the Release draft; each review is a new session of it, marked in the run and counted in the evidence file', limit, async () => {
+  const reviews = [];
+  const { chat, yes, stage, texts, changelogs } = await waiting({ oneAccount: true, also: request => { if (request.mode === 'gate') reviews.push(request); return undefined; } });
+  await yes();
+  assert.equal(stage(), 'Release', texts().join('\n'));
+  assert.deepEqual(changelogs, []);
+  assert.equal(reviews.length, 2);
+  for (const request of reviews) {
+    assert.equal(request.resume, undefined);
+    const evidence = JSON.parse(request.prompt);
+    assert.deepEqual(Object.keys(evidence).sort(), ['changes', 'request', 'step'], 'the brief and the diff, and nothing the worker said to itself');
+  }
+  const [run] = chat.snapshot().runs;
+  assert.ok(run.steps.every(step => step.gate.sameAccount === true && step.accountId === run.steps[0].accountId));
+  assert.equal(chat.snapshot().entries.filter(entry => /· AI review \(same account\)$/.test(entry.profile ?? '')).length, 2);
+  const { markdown, json } = chat.evidenceFile();
+  assert.deepEqual(JSON.parse(json).reviews, { count: 2, sameAccount: 2 });
+  assert.match(markdown, /- AI reviews: 2 · on the same account as the work, in a new session: 2\n/);
+});
+
+test('7: another account reviews when Lead has one, and nothing is marked; without an account for Lead the step waits', limit, async () => {
+  const two = await waiting();
+  await two.yes();
+  assert.ok(two.chat.snapshot().runs[0].steps.every(step => step.gate.verdict === 'pass' && !('sameAccount' in step.gate)));
+  assert.equal(JSON.parse(two.chat.evidenceFile().json).reviews, undefined);
+  assert.doesNotMatch(two.chat.evidenceFile().markdown, /AI reviews/);
+});
+
+test('7: a run that the person approved with an AI approver of their own, and the mode all, keep the rule of two accounts', limit, async () => {
+  const all = await open({ settings: { autoApprove: 'all' }, oneAccount: true });
+  await all.draft();
+  assert.equal(all.stage(), 'Build');
+  assert.equal(all.requests.filter(request => request.mode === 'gate').length, 0);
+  const own = await open({ oneAccount: true });
+  own.settings.autoApprove = 'off';
+  await (await own.chat.send('Add it')).finished;
+  own.settings.autoApprove = 'afterRequirements';
+  await (await own.chat.approve(own.chat.snapshot().plan.id, undefined, 'ai', undefined, { from: 'vscode', chosen: true })).finished;
+  await (await own.chat.runStep(own.chat.snapshot().runs[0].id)).finished;
+  assert.equal(own.requests.filter(request => request.mode === 'gate').length, 0, 'the switch did not bring the approver of this run');
+});

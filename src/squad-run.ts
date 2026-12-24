@@ -836,6 +836,9 @@ function approverOf(chat: SquadChat, id: string): Approver {
   return (record?.autoApprove ? chat.options().approver : record?.approver) ?? 'human';
 }
 
+/** The run follows xdevAi.squad.autoApprove, and that is product owner mode now. */
+const ownerRun = (chat: SquadChat, record: RunRecord | undefined): boolean => record?.autoApprove === true && chat.options().requirementsWait === true;
+
 /** The runs a line about the stablePrompt flag was said for, per chat: once per run is enough. */
 const flagSaid = new WeakMap<SquadChat, Set<string>>();
 
@@ -1412,14 +1415,16 @@ export function continueLine(role: string, cause: WorkerCause, budgetUsd: number
 }
 
 /**
- * AI review of a finished step by the Lead's account, which must differ from the step's account.
- * Returns undefined when no independent reviewer is available, so the user decides.
+ * AI review of a finished step by the Lead's account, which must differ from the step's account. In product owner mode it may be the
+ * same one: the review is a session of its own, which gets the brief and the changes and nothing of the worker's, and is marked.
+ * Returns undefined when no reviewer is available, so the user decides.
  */
 export async function gateStep(chat: SquadChat, id: string, index: number, run: ActiveRun): Promise<GateVerdict | undefined> {
   const record = chat.run(id)!;
   const step = record.steps[index];
   const reviewer = chat.agentFor('Lead', await chat.directory());
-  if (!reviewer || reviewer.id === step.accountId) {
+  const sameAccount = reviewer?.id === step.accountId;
+  if (!reviewer || sameAccount && !ownerRun(chat, record)) {
     await chat.write(state => state.entries.push({
       author: 'Squad', run: id,
       text: `No independent AI reviewer for ${step.role}: assign Lead an account different from ${step.profile}. Review the step yourself.`
@@ -1492,9 +1497,9 @@ export async function gateStep(chat: SquadChat, id: string, index: number, run: 
       if (failedReview.usedTokens) saved.tokens = (saved.tokens ?? 0) + failedReview.usedTokens;
       if (reviewer.kind === 'claude') addRunUsage(saved, reviewer.id, failedReview.usage);
     }
-    saved.steps[index].gate = gate;
+    saved.steps[index].gate = { ...gate, ...(sameAccount ? { sameAccount } : {}) };
     state.entries.push({
-      author: 'Lead', run: id, profile: `${reviewer.name} · AI review`,
+      author: 'Lead', run: id, profile: `${reviewer.name} · AI review${sameAccount ? ' (same account)' : ''}`,
       text: `${step.role}: ${gate.verdict === 'pass' ? 'pass' : 'changes requested'}. ${gate.reason}`
     });
   }, run);

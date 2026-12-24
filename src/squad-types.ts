@@ -293,6 +293,8 @@ export interface StepGate {
   verdict: GateVerdict;
   reason: string;
   by: string;
+  /** The account that did the step reviewed it, in a new session (product owner mode). */
+  sameAccount?: boolean;
   /** What this review cost, in USD, when a Claude Code reviewer reported it. */
   costUsd?: number;
   /** The tokens of this review, when the reviewer reported all four counts. */

@@ -691,6 +691,12 @@ function evidenceReasons(state: string, reasons: readonly string[]): string[] {
   return state === 'failed' ? [`${reasons.length} verify command${reasons.length === 1 ? '' : 's'} failed.`] : reasons.map(redactSecrets);
 }
 
+/** The AI reviews of a run. Failed checks are kept as a gate too, and are none. */
+export function reviewsOf(record: RunRecord): { count: number; sameAccount: number } {
+  const gates = record.steps.flatMap(step => step.gate && step.gate.by !== 'Checks' ? [step.gate] : []);
+  return { count: gates.length, sameAccount: gates.filter(gate => gate.sameAccount).length };
+}
+
 /**
  * A run as the evidence file reads it: with its gates, its check state, and how often its steps ran. A time that
  * the run keeps without a gate, as a run from before gates does, gives a gate without who and where.
@@ -713,6 +719,7 @@ function evidenceRun(record: RunRecord): TraceRun {
   return {
     ...traceRun(record),
     attempts: record.steps.reduce((sum, step) => sum + (step.attempts ?? 0), 0),
+    reviews: reviewsOf(record),
     gates: [...old, ...kept.map(gate => gate.override ? { ...gate, override: { state: gate.override.state, reasons: evidenceReasons(gate.override.state, gate.override.reasons) } } : gate)]
       .sort((a, b) => a.time - b.time),
     ...(check ? { check: { state: check.state, reasons: evidenceReasons(reasoned, check.reasons) } } : {})

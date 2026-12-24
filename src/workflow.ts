@@ -320,6 +320,8 @@ export interface TraceRun {
   costUsd: number;
   /** For the evidence file: how many times the steps of the run ran. */
   attempts?: number;
+  /** For the evidence file: the AI reviews of its steps, and how many were by the account that did the step (product owner mode). */
+  reviews?: { count: number; sameAccount: number };
   /**
    * For the evidence file: the gates of the run. One without `from` was read from a time that a run from before
    * gates keeps: who said yes, and where, were not recorded.
@@ -433,6 +435,8 @@ export interface Evidence {
   costUsd: number;
   /** How many times the steps of the runs ran. */
   tries: number;
+  /** Kept only when some of the reviews were by the account that did the step. */
+  reviews?: { count: number; sameAccount: number };
   requirements: {
     id: string; text: string; state: 'done' | 'in progress' | 'not covered';
     tasks: { run: string; role: string; status: string }[];
@@ -544,6 +548,8 @@ export function evidenceFile(workflow: Workflow, runs: readonly TraceRun[]): Evi
     start = end;
   }
 
+  /** A file without such a review is as it was before they were marked. */
+  const marked = runs.filter(run => run.reviews?.sameAccount);
   const data: Evidence = {
     v: 1,
     released,
@@ -556,6 +562,7 @@ export function evidenceFile(workflow: Workflow, runs: readonly TraceRun[]): Evi
     releaseCommits: (workflow.released ?? []).map(({ repo, commit, error }) => ({ repo, ...(commit ? { commit } : {}), ...(error ? { error } : {}) })),
     costUsd: Number(runs.reduce((sum, run) => sum + run.costUsd, 0).toFixed(4)),
     tries: runs.reduce((sum, run) => sum + (run.attempts ?? 0), 0),
+    ...(marked.length ? { reviews: { count: runs.reduce((sum, run) => sum + (run.reviews?.count ?? 0), 0), sameAccount: marked.reduce((sum, run) => sum + run.reviews!.sameAccount, 0) } } : {}),
     requirements,
     gates,
     checks: (workflow.checks ?? []).map(({ repo, command, ok, code, ms, output }) => ({ repo, command, ok, code, ms, ...(ok ? {} : { output: output.slice(-1_500) }) })),
@@ -604,6 +611,7 @@ function evidenceMarkdown(data: Evidence, workflow: Workflow, sha256: string): s
     `- Released: ${data.workflow.releasedAt ?? (data.released ? 'not recorded' : 'not released')}`,
     `- Release commits: ${data.releaseCommits.map(item => `${item.repo}: ${item.commit ? item.commit.slice(0, 10) : `not committed (${oneLine(item.error ?? 'unknown')})`}`).join('; ') || 'none'}`,
     `- Cost: $${data.costUsd.toFixed(2)} · Tries: ${data.tries}`,
+    ...(data.reviews ? [`- AI reviews: ${data.reviews.count} · on the same account as the work, in a new session: ${data.reviews.sameAccount}`] : []),
     '',
     '## Requirements',
     ''

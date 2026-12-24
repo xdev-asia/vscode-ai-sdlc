@@ -569,7 +569,7 @@ function mountSquadChat(vscode, roles) {
         if (step.gate) {
           const spent = typeof step.gate.costUsd === 'number' ? ` (cost $${step.gate.costUsd.toFixed(2)})` : '';
           // A gate set by failed checks cost no model call.
-          const by = step.gate.by === 'Checks' ? 'Checks' : `AI review (${step.gate.by})`;
+          const by = step.gate.by === 'Checks' ? 'Checks' : step.gate.sameAccount ? `AI review (same account) by ${step.gate.by}` : `AI review (${step.gate.by})`;
           row.append(element('p', `${by}${spent}: ${step.gate.verdict === 'pass' ? 'pass' : 'changes requested'}. ${step.gate.reason}`,
             `gate ${step.gate.verdict}`));
         }
