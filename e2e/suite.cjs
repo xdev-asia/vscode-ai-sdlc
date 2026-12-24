@@ -42,6 +42,32 @@ exports.run = async () => {
     if (missing.length) throw new Error(`missing ${missing.join(', ')}`);
   });
 
+  await mainStep('auto approve: the workspace settings cannot turn it on; the command asks, saves it for this computer, and turns it off without a question', async () => {
+    const config = () => vscode.workspace.getConfiguration('xdevAi.squad');
+    const { showWarningMessage } = vscode.window;
+    const asked = [];
+    let answer;
+    vscode.window.showWarningMessage = async (message, options, ...buttons) => { asked.push(`${message}\n${options?.detail ?? ''}`); return answer && buttons[0]; };
+    const file = join(vscode.workspace.workspaceFolders[0].uri.fsPath, '.vscode', 'settings.json');
+    const before = existsSync(file) ? readFileSync(file, 'utf8') : undefined;
+    try {
+      const refused = await config().update('autoApprove', true, vscode.ConfigurationTarget.Workspace).then(() => '', error => error.message);
+      if (!refused || config().get('autoApprove') !== false) throw new Error(`a workspace value was taken: ${refused || 'written'}, ${config().get('autoApprove')}`);
+      await vscode.commands.executeCommand('xdevAi.squad.toggleAutoApprove');
+      if (asked.length !== 1 || !/^Turn on auto approve\?\n/.test(asked[0]) || config().get('autoApprove') !== false) throw new Error(`a no: ${asked.length} questions, ${config().get('autoApprove')}`);
+      answer = true;
+      await vscode.commands.executeCommand('xdevAi.squad.toggleAutoApprove');
+      const { globalValue, workspaceValue } = config().inspect('autoApprove');
+      if (config().get('autoApprove') !== true || globalValue !== true || workspaceValue !== undefined) throw new Error(`a yes: ${JSON.stringify({ globalValue, workspaceValue })}`);
+      await vscode.commands.executeCommand('xdevAi.squad.toggleAutoApprove');
+      if (asked.length !== 2 || config().get('autoApprove') !== false) throw new Error(`turned off: ${asked.length} questions, ${config().get('autoApprove')}`);
+    } finally {
+      vscode.window.showWarningMessage = showWarningMessage;
+      await config().update('autoApprove', undefined, vscode.ConfigurationTarget.Global);
+    }
+    if ((existsSync(file) ? readFileSync(file, 'utf8') : undefined) !== before) throw new Error('the settings of the project changed');
+  });
+
   // The stale-window notice rests on this: a setting this window does not know has no default value, so every declared one must have one.
   await mainStep('every setting xDev AI declares is known to this window', async () => {
     const { extensionPath } = vscode.extensions.getExtension('xdev-asia.xdev-ai');

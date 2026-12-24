@@ -61,6 +61,19 @@ test('each Claude Code task gets a repository picker, and Approve waits until ev
   assert.deepEqual(ui.last('approve').repos, ['api', 'web', 'web']);
 });
 
+test('the approver of a plan goes along only when the person chose it: else the run follows the settings, also when auto approve is turned off', () => {
+  for (const chosen of [undefined, 'ai']) {
+    const ui = mount();
+    ui.post(state({ plan: { id: 'p1', repos: ['api'], jobs: [job('Implement', 'api')] } }));
+    if (chosen) {
+      ui.$('#plan-approver').value = chosen;
+      ui.$('#plan-approver').dispatchEvent(new ui.window.Event('change'));
+    }
+    ui.click(ui.$('#approve-plan'));
+    assert.equal(ui.last('approve').approver, chosen);
+  }
+});
+
 test('a run across repositories shows each repository, push state, and grouped changes with review feedback', () => {
   const ui = mount();
   const tree = (target, extra) => ({ target, repo: `/w/${target}`, path: `/t/${target}`, branch: 'xdev/squad/abcd1234', base: 'b', commit: 'c', files: 2, stat: `${target} | 2 +-`, ...extra });

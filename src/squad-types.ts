@@ -132,6 +132,8 @@ export interface SquadOptions {
   /** 'auto' approves Lead's plan and runs its first step; later steps follow `approver`. */
   planApproval: 'manual' | 'auto';
   approver: Approver;
+  /** The stages of a workflow and the two MCP approvals go on without a person (xdevAi.squad.autoApprove). It brings `planApproval` 'auto' and the approver 'ai'. */
+  autoApprove?: boolean;
   /** 'role' uses each role's account; the others spread worker steps over the account pool. */
   accountPool: PoolMode;
   /** Account names or ids in the pool; empty uses every Claude Code account. A Codex account is in the pool only when named. */
@@ -266,10 +268,11 @@ export const limitMemoryMs = 30 * 60_000;
 export const parallelLimit = 8;
 
 /**
- * Reads the two settings that let a run go on without the user. Automation is opt-in: a value that is
- * unset or unknown means the user approves each plan and starts each step.
+ * Reads the settings that let a run go on without the user. Automation is opt-in: a value that is
+ * unset or unknown means the user approves each plan and starts each step. `autoApprove` decides the other two.
  */
-export function approvalSettings(read: (key: 'planApproval' | 'approver') => unknown): Pick<SquadOptions, 'planApproval' | 'approver'> {
+export function approvalSettings(read: (key: 'planApproval' | 'approver' | 'autoApprove') => unknown): Pick<SquadOptions, 'planApproval' | 'approver' | 'autoApprove'> {
+  if (read('autoApprove') === true) return { planApproval: 'auto', approver: 'ai', autoApprove: true };
   const approver = read('approver');
   return {
     planApproval: read('planApproval') === 'auto' ? 'auto' : 'manual',
@@ -346,6 +349,8 @@ export interface RunStep extends Job {
   problems?: number;
   /** Commands that did not run because Git Bash could not start, over all attempts. */
   shellCrashed?: number;
+  /** Someone who continued the step in a terminal marked it done: they looked at it, and no review did. */
+  marked?: boolean;
   /** The step was added from review feedback on the changes. */
   feedback?: boolean;
   /** What a blocked worker asked, until the step runs again. */
@@ -430,6 +435,8 @@ export interface RunRecord {
   time: number;
   status: 'active' | 'done' | 'stopped';
   approver?: Approver;
+  /** The approver is the one xdevAi.squad.autoApprove brought: once that is off, the steps follow xdevAi.squad.approver again. */
+  autoApprove?: boolean;
   steps: RunStep[];
   trees?: RunTree[];
   /** When the run was committed. */
@@ -475,6 +482,8 @@ export interface GateOrigin {
   client?: string;
   by?: string;
   auto?: boolean;
+  /** The one who said yes named the approver of the run. Without it, "ai" is the choice of xdevAi.squad.autoApprove while that is on. */
+  chosen?: boolean;
   /** The yes was one of an approve-all batch. */
   via?: 'approve-all';
 }
@@ -499,7 +508,7 @@ export function gitAnswer(read: () => Promise<string | undefined>): Promise<stri
 }
 
 /** Adds a gate to a run. A merge, push, or deploy of a run that is not checked keeps the state and the reasons, as `override` does. */
-export function addGate(saved: RunRecord, kind: RunGate['kind'], who: Pick<RunGate, 'by' | 'from' | 'client' | 'auto' | 'via'>, repo?: string): void {
+export function addGate(saved: RunRecord, kind: RunGate['kind'], who: Pick<RunGate, 'by' | 'from' | 'client' | 'auto' | 'setting' | 'via'>, repo?: string): void {
   // What the run is without the person's earlier yes: that yes is why the gate went ahead, not a check.
   const check = kind === 'plan' ? undefined : runCheckState({ ...saved, override: undefined });
   saved.gates = [...(saved.gates ?? []), {
@@ -640,6 +649,8 @@ export interface ActiveRun {
   claims: Set<string>;
   controller: AbortController;
   signal: AbortSignal;
+  /** `SquadChat.stopSignal()` of the moment this work began. */
+  stop: AbortSignal;
   entries: SquadChatEntry[];
   status: string;
   live?: LiveActivity;

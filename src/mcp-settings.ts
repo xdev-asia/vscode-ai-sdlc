@@ -24,11 +24,11 @@ export function settingTarget(schema: SettingSchema | undefined, folderOpen: boo
 
 /**
  * Settings an MCP client may read but never change: what clients may do, which programs xDev AI starts, and what
- * is sent to the operations web, and which kinds of approval one approve-all yes covers. Changing them would let a client raise its own access, run a program of its
+ * is sent to the operations web, which kinds of approval one approve-all yes covers, and whether approvals need a person at all. Changing them would let a client raise its own access, run a program of its
  * choice, or send the project's data somewhere and take instructions from there.
  */
 export function lockedSetting(key: string): boolean {
-  return /^xdevAi\.(mcp|observe|knowledge)\./.test(key) || /(Executable|Cli|editorCommand)$/.test(key) || key === 'xdevAi.squad.codegraphIndex' || key === 'xdevAi.squad.approveAllKinds';
+  return /^xdevAi\.(mcp|observe|knowledge)\./.test(key) || /(Executable|Cli|editorCommand)$/.test(key) || key === 'xdevAi.squad.codegraphIndex' || key === 'xdevAi.squad.approveAllKinds' || key === 'xdevAi.squad.autoApprove';
 }
 
 /**

@@ -375,6 +375,11 @@
         "category": "xDev AI"
       },
       {
+        "command": "xdevAi.squad.toggleAutoApprove",
+        "title": "Turn Auto Approve On or Off",
+        "category": "xDev AI"
+      },
+      {
         "command": "xdevAi.squad.addDefaultSkills",
         "title": "Add Default Skills",
         "category": "xDev AI"
@@ -1041,6 +1046,12 @@
           "minimum": 1,
           "maximum": 8,
           "markdownDescription": "How many runs may have a step working at the same time. Each run has its own worktree and branch, so their workers do not touch each other's files. A plan marked parallel becomes one run per task. Set 1 to run one step at a time. Each working step uses its account's quota."
+        },
+        "xdevAi.squad.autoApprove": {
+          "type": "boolean",
+          "default": false,
+          "scope": "machine",
+          "markdownDescription": "Work goes on without asking you, up to a Release draft that waits. Lead's plan starts at once, a passing AI review starts the next step, and the Requirements, Design and Verify stages are approved when they are ready; Verify only when every check passes. The MCP tools xdev_workflow_request_approval and xdev_squad_approve_all are answered yes, except for Release and for a merge, and the chat tools xdev_squad_ask and xdev_squad_plan do not ask before a message or a run. A failed check, a blocked step, or a review that asks for changes stops it. Merge, push, deploy, Release and every deletion still ask. While it is on, `#xdevAi.squad.planApproval#` counts as `auto` and `#xdevAi.squad.approver#` as `ai`. The AI review needs an account other than the one that did the step. Use the command **xDev AI: Turn Auto Approve On or Off**. A project cannot turn it on, and no MCP client can."
         },
         "xdevAi.squad.approveAllKinds": {
           "type": "array",

@@ -8,6 +8,7 @@ import type { GitBashHolder } from './git-bash-holder';
 import { createVscodeHost } from './host-vscode';
 import { kanbanPage } from './kanban';
 import { mcpControl, onMcpChanged } from './mcp-control';
+import { setAutoApprove } from './squad-auto-switch';
 import type { SquadChat } from './squad-chat';
 import { SquadController, type SquadControllerOptions, type SquadSurface, type SquadTab } from './squad-controller';
 import { squadPage } from './squad-html';
@@ -43,6 +44,7 @@ export function registerSquad(
     vscode.commands.registerCommand('xdevAi.squad.board', () => view.openBoard()),
     vscode.commands.registerCommand('xdevAi.squad.approvePlan', (planId?: unknown) => controller.approvePlan(planId)),
     vscode.commands.registerCommand('xdevAi.checkSetup', () => controller.checkSetup()),
+    command('xdevAi.squad.toggleAutoApprove', () => setAutoApprove(controller.host, controller.teamChat), 'Auto approve could not be changed.'),
     command('xdevAi.buildCodegraphIndex', () => controller.buildCodegraphIndex(), 'Could not build the CodeGraph index.'),
     vscode.commands.registerCommand('xdevAi.sdlc.report', () => controller.openWorkflowReport()),
     vscode.commands.registerCommand('xdevAi.sdlc.exportEvidence', () => controller.exportEvidence()),

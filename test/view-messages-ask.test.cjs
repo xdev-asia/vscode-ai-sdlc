@@ -22,12 +22,12 @@ const table = {
   squadChat: {
     asks: ['approve', 'deleteChat', 'runDiscard', 'runPush', 'runDeploy', 'runMerge', 'runCombine', 'runFinish', 'runRemove', 'runSaveTemplate'],
     inside: ['runRequestChanges', 'runVerify', 'runResolve', 'stepRun', 'stepAnswer', 'stepTerminal', 'runResume', 'stepDone', 'stepSkip'],
-    free: ['send', 'discard', 'stop', 'newChat', 'openChat', 'runDiff', 'runChanges', 'runOpenFile', 'runHealth', 'runDeployLink', 'runLink', 'runOpen', 'runTranscript', 'settings', 'terminal',
+    free: ['send', 'discard', 'stop', 'autoApproveOff', 'newChat', 'openChat', 'runDiff', 'runChanges', 'runOpenFile', 'runHealth', 'runDeployLink', 'runLink', 'runOpen', 'runTranscript', 'settings', 'terminal',
       // These open the page or the command that asks by itself.
       'addProfile', 'knowledge', 'assignAll']
   },
   workspace: {
-    asks: ['override', 'reset', 'saveSkill', 'removeSkill', 'syncFolder', 'syncProfiles', 'removeMemory', 'removeArtifact', 'addArtifact'],
+    asks: ['override', 'reset', 'saveSkill', 'removeSkill', 'syncFolder', 'syncProfiles', 'removeMemory', 'removeArtifact', 'addArtifact', 'autoApprove'],
     inside: ['start', 'approve', 'draft', 'plan', 'verify', 'addMemory', 'pinMemory', 'editMemory', 'moveMemory', 'setTool'],
     free: ['report', 'stop', 'copy', 'dismissGone', 'openArtifact', 'openArtifactLink', 'manageMcp', 'nativeTools', 'nativeSkills']
   },
@@ -113,6 +113,8 @@ const cases = {
   },
   workspace: {
     override: { message: { id: 'w1', step: 0 }, does: 'approveStage' },
+    // Turning it off asks nothing: squad-auto-switch.test.cjs.
+    autoApprove: { message: { on: true }, does: 'settings.update' },
     reset: { message: { id: 'w1' }, does: 'resetWorkflow' },
     saveSkill: { message: { name: 'Review', description: 'How to review', instructions: 'Look.', enabled: true }, does: 'syncProfiles', refusal: /The skill was not saved/ },
     removeSkill: { message: {}, before: async ({ controller }) => { await controller.teamChat.customizations.saveSkill({ name: 'Old', description: 'Old skill', instructions: 'x', enabled: true }); return { id: controller.teamChat.customizations.read().skills[0].id }; }, does: 'syncProfiles' },
@@ -213,5 +215,15 @@ test('the question about a plan says who approves its steps, as the message that
     const own = open(t, {});
     await receiveViewMessage(own.controller, { type: 'squadChat', action: 'approve', id: 'p1', approver });
     assert.match(own.host.asked('notify')[0][2].detail, text);
+  }
+});
+
+test('the run keeps whether the person named the approver of its plan', async t => {
+  for (const approver of ['ai', undefined]) {
+    const own = open(t, {});
+    own.host.ui.notify = async (level, title, options) => options?.buttons?.[0];
+    await receiveViewMessage(own.controller, { type: 'squadChat', action: 'approve', id: 'p1', approver });
+    const [, , , by, , origin] = own.did.find(([name]) => name === 'approve');
+    assert.deepEqual([by, origin?.chosen], approver ? ['ai', true] : ['human', undefined]);
   }
 });

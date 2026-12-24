@@ -137,6 +137,20 @@ async function main() {
     await run(`document.getElementById('project-commands').scrollIntoView({ block: 'center' })`, squad);
     await shot('project-dark');
 
+    // Auto approve: the Workflow tab asks once in the page, then both tabs say that it is on, and turning it off asks nothing.
+    await run(`document.getElementById('show-workflow').click()`, squad);
+    await run(`document.getElementById('workflow-auto').click()`, squad);
+    await until(() => run(`/Turn on auto approve/.test(document.querySelector('[role="alertdialog"]')?.textContent) && /still ask: merge, push, deploy/.test(document.querySelector('[role="alertdialog"] .app-detail').textContent)`), 'the question of auto approve');
+    await shot('auto-dark');
+    await press('Turn On');
+    await until(() => run(`/Auto approve is on/.test(document.getElementById('workflow-auto-text').textContent)`, squad), 'auto approve on the Workflow tab');
+    await shot('workflow-auto-dark');
+    await run(`document.getElementById('show-chat').click()`, squad);
+    assert.equal(await run(`document.getElementById('chat-auto').hidden`, squad), false);
+    await run(`document.getElementById('chat-auto-off').click()`, squad);
+    await until(() => run(`document.getElementById('chat-auto').hidden`, squad), 'the end of auto approve');
+    assert.equal(await run(`document.querySelector('[role="alertdialog"]')`), null);
+
     await run(`document.querySelector('[aria-label="Light"], [title="Light"]').click()`);
     await until(() => run(`getComputedStyle(document.body).backgroundColor === 'rgb(246, 247, 249)'`, squad), 'the light theme in the frame');
     await run(`document.getElementById('show-chat').click()`, squad);

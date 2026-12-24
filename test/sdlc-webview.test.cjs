@@ -61,6 +61,30 @@ test('the stage bar shows six stages, and the start form posts the brief', () =>
   assert.deepEqual(ui.sent.at(-1), { type: 'workspace', action: 'start', brief: 'Add a health endpoint' });
 });
 
+test('the Workflow tab turns auto approve on and off, the chat shows it while it is on, and an approved stage says how', () => {
+  const ui = mount();
+  ui.post(state({ autoApprove: false }));
+  assert.ok(!visible(ui, '#chat-auto'));
+  assert.equal(ui.text('#workflow-auto'), 'Turn on auto approve…');
+  ui.click(ui.$('#workflow-auto'));
+  assert.deepEqual(ui.sent.at(-1), { type: 'workspace', action: 'autoApprove', on: true });
+
+  const on = mount();
+  const log = [{ stage: 'Requirements', time: 1, by: 'auto', auto: true }, { stage: 'Design', time: 2, by: 'human' }, { stage: 'Plan', time: 3, by: 'auto' }];
+  on.post(state({ autoApprove: true, planApproval: 'auto', workflow: { ...base, approved: ['a', 'b', 'c'], log } }));
+  assert.ok(visible(on, '#chat-auto'));
+  assert.match(on.text('#chat-auto'), /Auto approve is on/);
+  assert.equal(on.text('#chat-mode'), '');
+  assert.deepEqual(on.$$('#workflow-artifacts summary').map(node => node.textContent), ['Requirements · approved automatically', 'Design', 'Plan · completed by Squad']);
+  on.click(on.$('#chat-auto-off'));
+  assert.deepEqual(on.sent.at(-1), { type: 'squadChat', action: 'autoApproveOff' });
+  const tab = mount();
+  tab.post(state({ autoApprove: true }));
+  assert.match(tab.text('#workflow-auto-text'), /up to a Release draft that waits/);
+  tab.click(tab.$('#workflow-auto'));
+  assert.deepEqual(tab.sent.at(-1), { type: 'workspace', action: 'autoApprove', on: false });
+});
+
 test('Requirements drafts with a Claude Code Lead, and approved requirements are listed', () => {
   const ui = mount();
   ui.post(state({ workflow: { ...base, approved: [] } }));

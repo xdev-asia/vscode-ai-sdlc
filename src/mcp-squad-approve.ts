@@ -9,6 +9,7 @@ import type { McpTool } from './mcp-transport';
 import {
   approveAllKinds, approveBatch, batchKinds, batchText, pendingApprovals, snapshotMs, snapshotsKept, type ApproveRef, type ApproveSnapshots, type BatchOrigin
 } from './squad-approve-all';
+import { whyPerson } from './squad-auto';
 
 /** The text each snapshot was listed with, by store, so that the dialog of a call shows what the reviewer was told. */
 const listed = new WeakMap<ApproveSnapshots, Map<string, string>>();
@@ -82,7 +83,15 @@ export function squadApproveAllTools(ctx: SquadContext): McpTool[] {
         // Only a call tagged as a Remote SDLC Review session skips the dialog: there the client's Allow-once prompt is the yes.
         // Never deferred to xdev_confirm, whatever confirmIn says.
         ...(caller?.review === true ? {} : {
-          confirm: items => confirm(`Approve all (${items.length})?`, listed.get(store)?.get(id) ?? fallbackText(items), `Approve all (${items.length})`, signal)
+          confirm: items => {
+            // xdevAi.squad.autoApprove is the yes, except for a merge and a stage that needs a person. No person is named then.
+            const { autoApprove, workflow } = squad.snapshot();
+            if (autoApprove && !items.some(item => item.kind === 'merge' || (item.kind === 'stage' && workflow && whyPerson(squad, workflow)))) {
+              origin.auto = true;
+              return Promise.resolve(true);
+            }
+            return confirm(`Approve all (${items.length})?`, listed.get(store)?.get(id) ?? fallbackText(items), `Approve all (${items.length})`, signal);
+          }
         })
       }, id, refs as string[], origin, signal, {
         count: typeof count === 'number' && Number.isInteger(count) ? count : -1,

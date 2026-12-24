@@ -6,6 +6,7 @@ import { basename, join } from 'node:path';
 import type { Host, HostUi } from './host';
 import { terminalProfileId, type TerminalProfiles } from './terminal-profiles';
 import { isRole, noteLimit, readTask, roles, type Role, type SquadStore } from './squad';
+import { setAutoApprove } from './squad-auto-switch';
 import { checksStopped, runTitle, type RunRecord, type RunTree, type SquadChat, type TerminalKnowledge } from './squad-chat';
 import type { McpControl } from './mcp-control';
 import { artifactContentLimit, artifactKinds, artifactLink, type SquadArtifacts } from './squad-artifacts';
@@ -21,7 +22,7 @@ export interface MessageView {
   readonly teamChat: SquadChat;
   readonly store: SquadStore;
   readonly settings: SquadSettings;
-  readonly host: Pick<Host, 'ui' | 'commands'>;
+  readonly host: Pick<Host, 'ui' | 'commands' | 'settings'>;
   /** The MCP server of this project; undefined while there is none. */
   mcp(): McpControl | undefined;
   /** Shows what a person can do with the MCP server: a menu, or the MCP tab. */
@@ -150,11 +151,13 @@ export async function receiveViewMessage(view: MessageView, input: unknown): Pro
       case 'approve': {
         const approver = message.approver ?? view.settings.approval().approver;
         if (!await planAgreed(view, message.id, approver)) return;
-        await view.teamChat.approve(message.id, undefined, approver, message.repos ?? message.repo);
+        // The page names the approver only when the person chose one.
+        await view.teamChat.approve(message.id, undefined, approver, message.repos ?? message.repo, message.approver ? { from: 'vscode', chosen: true } : undefined);
         return;
       }
       case 'discard': return view.teamChat.discard(message.id);
       case 'stop': return view.teamChat.cancel(typeof message.id === 'string' && message.id ? message.id : undefined);
+      case 'autoApproveOff': return setAutoApprove(view.host, view.teamChat, false);
       case 'newChat': return view.teamChat.newChat();
       case 'openChat': return view.teamChat.openChat(message.id);
       case 'deleteChat': {
@@ -369,6 +372,7 @@ async function updateWorkflowOrCustomizations(view: MessageView, message: Record
       return;
     case 'report': return view.openWorkflowReport();
     case 'stop': return squad.cancel();
+    case 'autoApprove': return setAutoApprove(view.host, squad, message.on === true);
     case 'copy': {
       await squad.memory.reload();
       const { instruction, brief, approved, skills } = squad.stageRequest(id, step);
@@ -499,7 +503,7 @@ async function updateWorkflowOrCustomizations(view: MessageView, message: Record
 
 /** What the messages of the Squad Board act on: the board, the task watched on it, and the team board. */
 export interface BoardView {
-  readonly host: Pick<Host, 'ui' | 'commands'>;
+  readonly host: Pick<Host, 'ui' | 'commands' | 'settings'>;
   readonly teamChat: SquadChat;
   readonly team?: TeamSync;
   open(tab: 'chat'): Promise<void>;

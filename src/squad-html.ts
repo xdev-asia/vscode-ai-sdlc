@@ -41,6 +41,7 @@ export function squadPage({ cspSource, nonce, script, chatScript, workspaceScrip
       <button type="button" id="delete-chat" title="Delete this chat; its worker runs are kept">Delete</button>
       <small id="chat-mode" class="subtle"></small>
     </div>
+    <p id="chat-auto" class="auto-approve" hidden><span class="on">Auto approve is on</span> <button type="button" id="chat-auto-off">Turn off</button></p>
     <section id="squad-board" class="squad-board" aria-label="Squad team"></section>
     <div id="chat-messages" role="log" aria-label="Squad conversation"></div>
     <section id="chat-plan" aria-labelledby="plan-title" hidden>
@@ -138,6 +139,7 @@ export function squadPage({ cspSource, nonce, script, chatScript, workspaceScrip
     <ol id="workflow-stages" class="workflow-stages" aria-label="SDLC stages">${workflowStages.map(stage =>
       `<li data-stage="${stage.name}" data-role="${stage.role}" data-kind="${stage.kind}" title="${stage.name} · ${stage.role}"><strong>${stage.name}</strong><small>${stage.role}</small></li>`
     ).join('')}</ol>
+    <p class="auto-approve"><span id="workflow-auto-text"></span> <button type="button" id="workflow-auto"></button></p>
     <form id="workflow-start" class="detail" hidden>
       <label>Issue <small class="subtle">optional</small> <input id="workflow-issue" type="text" maxlength="500"
         placeholder="GitHub or GitLab issue URL, owner/repo#12, or #12"></label>
