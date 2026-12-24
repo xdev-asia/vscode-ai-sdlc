@@ -76,6 +76,12 @@ async function openFlow(t, { tasks = [{ role: 'Implement', brief: 'Write NEW.md'
       tab.send({ channel: 'ui', type: 'answer', id: request.id, value: request.payload.buttons[0] });
       return request;
     };
+    /** Picks the item of the open list whose label fits. */
+    const choose = async label => {
+      const request = await until(() => { assert.deepEqual(refused(), []); return tab.got.find(({ channel, type, kind, payload }) => channel === 'ui' && type === 'request' && kind === 'pick' && payload.items.some(item => label.test(item.label))); }, String(label), 30_000);
+      tab.send({ channel: 'ui', type: 'answer', id: request.id, value: request.payload.items.findIndex(item => label.test(item.label)) });
+      return request;
+    };
     const run = () => state()?.teamChat.runs[0];
     /** Starts the step `index` of the run once nothing else works. */
     const start = async index => {
@@ -85,7 +91,7 @@ async function openFlow(t, { tasks = [{ role: 'Implement', brief: 'Write NEW.md'
     tab.send({ channel: 'view:squad', type: 'visible', project: path, visible: true });
     say({ type: 'ready' });
     await until(state, 'the state');
-    return { tab, say, state, refused, refusal, settled, yes, run, start };
+    return { tab, say, state, refused, refusal, settled, yes, choose, run, start };
   };
   /** Gives every role the account and sends a request: the plan Lead makes of it. */
   const requested = async ({ say, state }) => {

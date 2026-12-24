@@ -158,6 +158,7 @@ export class SquadChat {
       planApproval: options.planApproval,
       approver: options.approver,
       autoApprove: options.autoApprove,
+      requirementsWait: options.requirementsWait,
       accountPool: options.accountPool,
       onLimit: options.onLimit,
       /** How often a stopped step may continue its session; the view offers Continue below it. */
@@ -814,6 +815,7 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
       planApproval: options.planApproval === 'auto' ? 'auto' : 'manual',
       approver: approvers.find(candidate => candidate === options.approver) ?? 'human',
       autoApprove: options.autoApprove === true,
+      requirementsWait: options.autoApprove === true && options.requirementsWait === true,
       accountPool: poolModes.find(candidate => candidate === options.accountPool) ?? 'role',
       poolAccounts: Array.isArray(options.poolAccounts) ? options.poolAccounts.filter(item => typeof item === 'string') : [],
       onLimit: options.onLimit === 'switch' ? 'switch' : 'stop',

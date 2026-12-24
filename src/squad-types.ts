@@ -135,6 +135,8 @@ export interface SquadOptions {
   approver: Approver;
   /** The stages of a workflow and the two MCP approvals go on without a person (xdevAi.squad.autoApprove). It brings `planApproval` 'auto' and the approver 'ai'. */
   autoApprove?: boolean;
+  /** Product owner mode (xdevAi.squad.autoApprove `afterRequirements`): `autoApprove`, but a person approves the Requirements stage. */
+  requirementsWait?: boolean;
   /** 'role' uses each role's account; the others spread worker steps over the account pool. */
   accountPool: PoolMode;
   /** Account names or ids in the pool; empty uses every Claude Code account. A Codex account is in the pool only when named. */
@@ -270,10 +272,14 @@ export const parallelLimit = 8;
 
 /**
  * Reads the settings that let a run go on without the user. Automation is opt-in: a value that is
- * unset or unknown means the user approves each plan and starts each step. `autoApprove` decides the other two.
+ * unset or unknown means the user approves each plan and starts each step. `autoApprove` decides the other two; `true` is what
+ * builds before its three values wrote, and counts as `all`.
  */
-export function approvalSettings(read: (key: 'planApproval' | 'approver' | 'autoApprove') => unknown): Pick<SquadOptions, 'planApproval' | 'approver' | 'autoApprove'> {
-  if (read('autoApprove') === true) return { planApproval: 'auto', approver: 'ai', autoApprove: true };
+export function approvalSettings(read: (key: 'planApproval' | 'approver' | 'autoApprove') => unknown): Pick<SquadOptions, 'planApproval' | 'approver' | 'autoApprove' | 'requirementsWait'> {
+  const mode = read('autoApprove');
+  if (mode === true || mode === 'all' || mode === 'afterRequirements') {
+    return { planApproval: 'auto', approver: 'ai', autoApprove: true, ...(mode === 'afterRequirements' ? { requirementsWait: true } : {}) };
+  }
   const approver = read('approver');
   return {
     planApproval: read('planApproval') === 'auto' ? 'auto' : 'manual',

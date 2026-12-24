@@ -116,7 +116,7 @@ const cases = {
   workspace: {
     override: { message: { id: 'w1', step: 0 }, does: 'approveStage' },
     // Turning it off asks nothing: squad-auto-switch.test.cjs.
-    autoApprove: { message: { on: true }, does: 'settings.update' },
+    autoApprove: { message: { on: true }, yes: { pick: items => items[0], notify: agree }, does: 'settings.update' },
     reset: { message: { id: 'w1' }, does: 'resetWorkflow' },
     saveSkill: { message: { name: 'Review', description: 'How to review', instructions: 'Look.', enabled: true }, does: 'syncProfiles', refusal: /The skill was not saved/ },
     removeSkill: { message: {}, before: async ({ controller }) => { await controller.teamChat.customizations.saveSkill({ name: 'Old', description: 'Old skill', instructions: 'x', enabled: true }); return { id: controller.teamChat.customizations.read().skills[0].id }; }, does: 'syncProfiles' },
