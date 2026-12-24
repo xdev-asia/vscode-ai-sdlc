@@ -7,8 +7,9 @@
  * at the same time is kept as a copy beside the other one, so that no teammate's text is lost.
  */
 const { createHash } = require('node:crypto');
-const { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } = require('node:fs');
-const { dirname, join } = require('node:path');
+const { existsSync, mkdirSync, readFileSync, rmSync } = require('node:fs');
+const { join } = require('node:path');
+const { replaceFile } = require('./files.cjs');
 
 const limits = {
   skills: 40, skillName: 80, skillDescription: 200, skillInstructions: 8_000,
@@ -95,13 +96,6 @@ function readKnowledge(input, now) {
     ...(insidePath(input.entry) ? { entry: input.entry.replace(/\\/g, '/') } : {}),
     total: Math.max(entries.length, Number.isSafeInteger(input.total) ? Math.min(input.total, limits.knowledgeTotal) : 0), entries
   };
-}
-
-/** Writes the file beside and renames it: a crash, or a backup that reads meanwhile, finds the old text or the new one, never half of one. */
-function replaceFile(file, text) {
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  writeFileSync(`${file}.tmp`, text, { mode: 0o600 });
-  renameSync(`${file}.tmp`, file);
 }
 
 class Library {
