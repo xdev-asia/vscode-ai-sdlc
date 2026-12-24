@@ -26,7 +26,7 @@ function membersOf(source, name) {
 
 test('the stub host of the tests has every member of the ports, and no other', () => {
   const { stubHost } = require('./stub-host.cjs');
-  const source = readFileSync(join(__dirname, '..', 'src', 'host.ts'), 'utf8');
+  const source = readFileSync(join(__dirname, '..', 'src', 'host.ts'), 'utf8').replace(/\r\n/g, '\n');
   const host = stubHost();
   const ports = { settings: 'HostSettings', workspace: 'HostWorkspace', store: 'HostStore', paths: 'HostPaths', terminals: 'HostTerminals', ui: 'HostUi', secrets: 'HostSecrets', commands: 'HostCommands' };
   assert.deepEqual([...membersOf(source, 'Host')].sort(), Object.keys(ports).sort());
