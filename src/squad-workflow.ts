@@ -14,10 +14,11 @@ import { parseWorkerOutput, withTrailers } from './squad-worker';
 import { closingReference, issueBrief, requirementsDraft, type IssueRef } from './sdlc-issues';
 import { parseSpec, specBrief, specPathOf, specRequirementsDraft, type SpecSource } from './spec-kit';
 import {
-  evidenceFile, parseRequirements, releaseComment, stagesOf, verifyReport, workflowBriefLimit, workflowOutputLimit, workflowReport, workflowStage, workflowText,
-  workflowTitle, type EvidenceFile, type GateFrom, type RunGate, type StageKind, type StageRecord, type TraceRun, type VerifyCheck, type Workflow
+  evidenceFile, evidenceName, parseRequirements, releaseComment, stagesOf, verifyReport, workflowBriefLimit, workflowOutputLimit, workflowReport, workflowStage, workflowText,
+  type EvidenceFile, type GateFrom, type RunGate, type StageKind, type StageRecord, type TraceRun, type VerifyCheck, type Workflow
 } from './workflow';
 import type { SquadChat } from './squad-chat';
+import { draftBegins, draftSaved, drivenBy, stageReady, thenReady, whileOn, whyPerson } from './squad-auto';
 import { chatPromptLimit, formatCost, runName, shorten, type RunRecord, type StartedRun, type Thread } from './squad-types';
 import { dataNote, readOnlyGitNote, textOnly } from './squad-prompts';
 
@@ -35,7 +36,7 @@ export async function stageBy(chat: SquadChat, by: string | undefined, from: Gat
  * Starts a workflow from a brief, an issue, or both. An issue's title, link, and body become the brief, and its
  * task list or acceptance criteria become the first Requirements draft.
  */
-export async function startWorkflow(chat: SquadChat, input: unknown, issueInput?: unknown): Promise<void> {
+export async function startWorkflow(chat: SquadChat, input: unknown, issueInput?: unknown, { client = false } = {}): Promise<void> {
   chat.requireIdle();
   const reference = typeof issueInput === 'string' ? issueInput.trim() : '';
   const own = typeof input === 'string' ? input.trim() : '';
@@ -63,13 +64,23 @@ export async function startWorkflow(chat: SquadChat, input: unknown, issueInput?
     };
     state.entries.push({ author: 'Squad', text: `SDLC workflow started from ${repo}#${number}${issue.state !== 'open' && issue.state !== 'opened' ? ` (${issue.state})` : ''} · ${shorten(title, 120)}` });
   });
+  await firstDraft(chat, client);
+}
+
+/** An issue or a spec that gave the first draft: it is ready now. */
+async function firstDraft(chat: SquadChat, client: boolean): Promise<void> {
+  const workflow = chat.read().workflow;
+  if (!workflow?.draft) return;
+  draftSaved(chat, workflow.id, 0);
+  await drivenBy(chat, workflow.id, client);
+  await stageReady(chat, workflow.id, 0, client);
 }
 
 /**
  * Starts a workflow from a GitHub Spec Kit spec, given as its text or as a path the host reads. The spec becomes the
  * brief, after the user's own words if any, and its FR and SC items become the first Requirements draft.
  */
-export async function startWorkflowFromSpec(chat: SquadChat, source: SpecSource | string, input?: unknown): Promise<void> {
+export async function startWorkflowFromSpec(chat: SquadChat, source: SpecSource | string, input?: unknown, { client = false } = {}): Promise<void> {
   chat.requireIdle();
   const own = typeof input === 'string' ? input.trim() : '';
   if (own.length > workflowBriefLimit) throw new Error(`Enter a project brief up to ${workflowBriefLimit.toLocaleString('en')} characters.`);
@@ -98,21 +109,33 @@ ${fromSpec}` : fromSpec).slice(0, workflowBriefLimit);
     };
     state.entries.push({ author: 'Squad', text: `SDLC workflow started from ${path} · ${shorten(parsed.title, 120)}` });
   });
+  await firstDraft(chat, client);
 }
 
-export function submitStageDraft(chat: SquadChat, id: unknown, step: unknown, input: unknown): Promise<void> {
+/** The draft that waits now, with why a person has to read it, if anything says so. */
+function keepDraft(workflow: Workflow, draft: string, doubt?: string): void {
+  workflow.draft = draft;
+  delete workflow.doubt;
+  if (doubt) workflow.doubt = doubt;
+}
+
+/** Saves the draft an MCP client wrote. With auto approve on it is approved; the client writes the next one. */
+export async function submitStageDraft(chat: SquadChat, id: unknown, step: unknown, input: unknown): Promise<void> {
   chat.requireIdle();
   const output = workflowText(input, workflowOutputLimit, 'a stage draft');
-  return chat.write(state => {
+  await chat.write(state => {
     const { workflow, stage } = chat.currentStage(state, id, step);
     if (stage.kind === 'plan' || stage.kind === 'build' || stage.kind === 'verify') {
       throw new Error(`The ${stage.name} stage completes in Squad, not from a draft. ${stageHint(stage.kind)}`);
     }
     if (workflow.draft) throw new Error('There is already a draft for this stage. Review it in Workflow.');
     chat.workflowIssue = undefined;
-    workflow.draft = output;
+    keepDraft(workflow, output);
+    workflow.client = true;
     state.entries.push({ author: 'Squad', text: `SDLC stage draft submitted · ${stage.name}` });
   });
+  draftSaved(chat, id, step);
+  await stageReady(chat, id as string, step as number, true);
 }
 
 /**
@@ -120,15 +143,18 @@ export function submitStageDraft(chat: SquadChat, id: unknown, step: unknown, in
  * them by hand records a result made outside Squad. Verify needs every check to pass, or `override`.
  * Release writes the entry to CHANGELOG.md in every worktree of the workflow's runs and commits it.
  * The stage keeps who said yes and where (`from`, VS Code unless the caller says otherwise), as a gate of a run does.
+ * `auto` is a yes of the setting xdevAi.squad.autoApprove: no person is named. It never approves Release.
  */
 export async function approveStage(
   chat: SquadChat, id: unknown, step: unknown, input: unknown, approval?: { draft: string; signal: AbortSignal },
-  options: { override?: boolean; by?: string; from?: GateFrom; via?: StageRecord['via'] } = {}
+  options: { override?: boolean; by?: string; from?: GateFrom; via?: StageRecord['via']; auto?: boolean } = {}
 ): Promise<void> {
   chat.requireIdle();
   const output = workflowText(input, workflowOutputLimit, 'a stage result');
   const current = chat.currentStage(chat.read(), id, step);
   const linked = chat.linkedRuns(current.workflow);
+  const why = options.auto && whyPerson(chat, current.workflow);
+  if (why) throw new Error(why);
   if (current.stage.kind === 'plan' && current.workflow.planId && chat.read().plan?.id === current.workflow.planId) {
     throw new Error('Lead\'s plan for this workflow is waiting in Chat. Approve or discard it there.');
   }
@@ -141,7 +167,7 @@ export async function approveStage(
     const failed = checks.filter(check => !check.ok).length;
     if (failed) throw new Error(`${failed} of ${checks.length} checks failed. Fix them and run the checks again, or approve with failing checks.`);
   }
-  const who = await chat.stageBy(options.by, options.from ?? 'vscode', options.via);
+  const who = options.auto ? { auto: true as const, ...(options.from ? { from: options.from } : {}), ...(options.via ? { via: options.via } : {}) } : await chat.stageBy(options.by, options.from ?? 'vscode', options.via);
   let released: Workflow['released'];
   const commits = new Map<string, { target: string; commit?: string; stat?: string; files?: number }[]>();
   if (current.stage.kind === 'release' && chat.host?.writeChangelog) {
@@ -178,7 +204,7 @@ export async function approveStage(
     }
     if (released) workflow.released = released;
     const failing = stage.kind === 'verify' && (!workflow.checks?.length || workflow.checks.some(check => !check.ok));
-    completeStage(state, workflow, output, options.by ?? 'human', failing, who);
+    completeStage(state, workflow, output, options.auto ? 'auto' : options.by ?? 'human', failing, who);
     if (released?.length) {
       const done = released.filter(item => item.commit).length;
       if (done && workflow.issue && (chat.host?.issueSettings?.().closeOnMerge ?? true)) {
@@ -189,6 +215,7 @@ export async function approveStage(
       });
     }
   });
+  if (options.auto) chat.host?.audit?.('auto_approve', true, { kind: 'stage', workflowId: current.workflow.id, stage: current.stage.name });
   if (current.stage.kind === 'release') {
     const workflow = chat.read().workflow;
     if (workflow?.id === current.workflow.id) await chat.commentOnIssue(workflow.id, 'release', releaseComment(workflow, chat.traceRuns(workflow)));
@@ -258,12 +285,27 @@ export function stageRequest(chat: SquadChat, id: unknown, step: unknown): {
 }
 
 /**
+ * Does the work of the current stage (`startStage`), and with auto approve on approves what comes of it. `client` is an MCP client or an
+ * agent of the chat that asks for each stage itself; for a person the next stages follow.
+ */
+export async function draftStage(chat: SquadChat, id: unknown, step: unknown, signal?: AbortSignal, { client = false } = {}): Promise<StartedRun> {
+  const goes = whileOn(chat), undo = await drivenBy(chat, id, client);
+  try {
+    return thenReady(chat, await chat.startStage(id, step, signal), id as string, step as number, client, goes);
+  } catch (error) {
+    await undo();
+    throw error;
+  }
+}
+
+/**
  * Drafts the current stage. A text or Release stage is drafted by its role's API profile or Claude Code
  * account; Plan asks Lead for a Squad plan; Verify runs the checks. Build has no draft.
  */
-export async function draftStage(chat: SquadChat, id: unknown, step: unknown, signal?: AbortSignal): Promise<StartedRun> {
+export async function startStage(chat: SquadChat, id: unknown, step: unknown, signal?: AbortSignal): Promise<StartedRun> {
   chat.requireIdle();
   const { workflow, stage } = chat.currentStage(chat.read(), id, step);
+  draftBegins(chat, id, step);
   if (stage.kind === 'plan') return chat.planStage(id, step, signal);
   if (stage.kind === 'verify') return chat.verifyStage(id, step, signal);
   if (stage.kind === 'build') throw new Error(stageHint('build'));
@@ -272,7 +314,7 @@ export async function draftStage(chat: SquadChat, id: unknown, step: unknown, si
   const agent = chat.agentFor(stage.role, await chat.directory());
   if (!agent && stage.kind === 'release') {
     await chat.write(state => {
-      chat.currentStage(state, id, step).workflow.draft = releaseDraft(workflow, chat.traceRuns(workflow));
+      keepDraft(chat.currentStage(state, id, step).workflow, releaseDraft(workflow, chat.traceRuns(workflow)));
     });
     return { finished: Promise.resolve([]) };
   }
@@ -286,6 +328,7 @@ export async function draftStage(chat: SquadChat, id: unknown, step: unknown, si
   }, async run => {
     let answer: string;
     let cost = 0;
+    let doubt: string | undefined;
     if (agent.kind === 'claude') {
       await chat.host!.prepare?.();
       const stdout = await chat.work({
@@ -297,21 +340,28 @@ export async function draftStage(chat: SquadChat, id: unknown, step: unknown, si
       const result = parseWorkerOutput(stdout);
       const document = result.artifacts.find(item => typeof item.content === 'string' && item.content.trim())?.content;
       answer = typeof document === 'string' ? document : result.summary;
+      if (result.status !== 'done') doubt = `${stage.role} did not finish the ${stage.name} draft${result.question ? ` and asks: ${result.question}` : '.'}`;
+      else if (typeof document !== 'string') doubt = `${stage.role} wrote no ${stage.name} document, only a summary.`;
       cost = result.costUsd;
     } else {
+      // A text answer has no status to say that it is only a question.
+      const asks = chat.options().autoApprove ? ' When you cannot write it without an answer from the user, reply with one line that starts with "QUESTION:" and nothing else.' : '';
       answer = await chatApi(agent.account, [
-        { role: 'system', content: `You are ${stage.role}, drafting the ${stage.name} stage. ${stage.instruction} ${textOnly} Use the provided project brief, approved results, and workspace skill instructions. Reply in the user's language.` },
+        { role: 'system', content: `You are ${stage.role}, drafting the ${stage.name} stage. ${stage.instruction} ${textOnly} Use the provided project brief, approved results, and workspace skill instructions. Reply in the user's language.${asks}` },
         { role: 'user', content: JSON.stringify(request) }
       ], { signal: run.signal });
+      const question = asks && /^\W*QUESTION\W*:\s*(.*)/i.exec(answer);
+      if (question) doubt = `${stage.role} did not finish the ${stage.name} draft and asks: ${shorten(question[1], 500)}`;
     }
     run.signal.throwIfAborted();
     const draft = answer.trim().slice(0, workflowOutputLimit);
     if (!draft) throw new Error('The AI returned an empty draft.');
     await chat.write(state => {
       run.signal.throwIfAborted();
-      chat.currentStage(state, id, step).workflow.draft = draft;
+      keepDraft(chat.currentStage(state, id, step).workflow, draft, doubt);
       state.entries.push(chat.reply(stage.role, agent, draft, cost));
     }, run);
+    draftSaved(chat, id, step);
   });
   return chat.withIssue(run, workflow);
 }
@@ -423,7 +473,7 @@ export async function verifyStage(chat: SquadChat, id: unknown, step: unknown, s
         run.signal.throwIfAborted();
         const current = chat.currentStage(state, id, step).workflow;
         current.checks = checks;
-        current.draft = verifyReport(checks);
+        keepDraft(current, verifyReport(checks));
         // The same commands in the same worktrees as xdev_squad_verify: the run is checked by them too. Checks of the
         // run that started after these did, in another window, read newer files and stay.
         for (const [runId, own] of ofRun) {
@@ -434,6 +484,7 @@ export async function verifyStage(chat: SquadChat, id: unknown, step: unknown, s
         const passed = checks.filter(check => check.ok).length;
         state.entries.push({ author: 'Squad', text: `Verify · ${passed} of ${checks.length} checks passed.${passed < checks.length ? ` Failed: ${checks.filter(check => !check.ok).map(check => check.command).join(', ')}.` : ''}` });
       }, run);
+      draftSaved(chat, id, step);
     } finally {
       for (const runId of held) chat.verifying.delete(runId);
       chat.changed();
@@ -481,7 +532,7 @@ export async function keepEvidence(chat: SquadChat, workflowId: string): Promise
     const artifact = await chat.artifacts.save({
       name: evidenceName(workflow, released), kind: 'markdown', content: file.markdown,
       description: `Evidence file of the release: requirements, gates, and checks. SHA-256 of its JSON form: ${file.sha256}`
-    }, 'xDev AI');
+    }, 'xDev AI', undefined, false, undefined, workflowRepos(workflow, chat.read().runs ?? []));
     chat.host?.audit?.('evidence_written', true, { workflowId, artifact: artifact.name, sha256: file.sha256 });
     text = `Evidence file saved as the shared artifact “${artifact.name}”.`;
   } catch (error) {
@@ -531,20 +582,21 @@ export function linkPlan(state: Thread): void {
 }
 
 /** Records an approved stage result and moves the workflow to the next stage. `who` is the person and the place of a yes. */
-export function completeStage(state: Thread, workflow: Workflow, output: string, by: string, override = false, who: Pick<StageRecord, 'person' | 'from' | 'via'> = {}): void {
+export function completeStage(state: Thread, workflow: Workflow, output: string, by: string, override = false, who: Pick<StageRecord, 'person' | 'from' | 'via' | 'auto'> = {}): void {
   const stage = workflowStage(workflow);
   if (!stage) return;
   const index = workflow.approved.length;
   workflow.approved.push(output.slice(0, workflowOutputLimit));
   workflow.draft = undefined;
+  delete workflow.doubt;
   const log = workflow.log ?? [];
   log[index] = { stage: stage.name, time: Date.now(), ...(by ? { by } : {}), ...(override ? { override } : {}), ...who };
   workflow.log = log;
-  state.entries.push({ author: 'Squad', text: `SDLC stage ${by === 'auto' ? 'completed' : 'approved'} · ${stage.name}${override ? ' (with failing checks)' : ''}` });
+  state.entries.push({ author: 'Squad', text: `SDLC stage ${by === 'auto' && !who.auto ? 'completed' : 'approved'} · ${stage.name}${override ? ' (with failing checks)' : ''}${who.auto ? ' (auto approve)' : ''}` });
 }
 
-/** Completes the Build stage once every linked run that still exists has finished. */
-export function completeBuild(state: Thread): void {
+/** Completes the Build stage once every linked run that still exists has finished; returns the id of the workflow when it did. */
+export function completeBuild(state: Thread): string | undefined {
   const workflow = state.workflow;
   if (!workflow || workflowStage(workflow)?.kind !== 'build' || !workflow.runs?.length) return;
   const linked = (state.runs ?? []).filter(record => workflow.runs!.includes(record.id));
@@ -558,6 +610,7 @@ export function completeBuild(state: Thread): void {
     ];
   });
   completeStage(state, workflow, lines.join('\n'), 'auto');
+  return workflow.id;
 }
 
 function traceRun(record: RunRecord): TraceRun {
@@ -609,10 +662,10 @@ function evidenceRun(record: RunRecord): TraceRun {
   };
 }
 
-/** The name of the artifact that keeps the evidence file of a release: at most 80 characters, with the day of the release. */
-function evidenceName(workflow: Workflow, released: number): string {
-  const title = workflowTitle(workflow);
-  return `Evidence · ${title.length > 50 ? `${title.slice(0, 49)}…` : title} · ${new Date(released).toISOString().slice(0, 10)}`;
+/** The repositories that the runs of a workflow worked in; null when one of them is gone and nothing says where it worked, as after an older version. */
+function workflowRepos(workflow: Workflow, runs: readonly RunRecord[]): string[] | null {
+  const known = (workflow.runs ?? []).map(id => runs.find(run => run.id === id) ?? workflow.left?.[id]);
+  return known.includes(undefined) ? null : [...new Set(known.flatMap(run => (run?.trees ?? []).map(tree => tree.repo)))];
 }
 
 /** A changelog entry built from the workflow's results, for a Release stage without an AI to draft it. */

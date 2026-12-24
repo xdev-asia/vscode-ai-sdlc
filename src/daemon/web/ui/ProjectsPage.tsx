@@ -38,13 +38,13 @@ function trustBody(project: PublicProject): ReactNode {
   const where = project.kind === 'workspace' && project.folders.length ? `its folders (${project.folders.join(', ')})` : 'this folder';
   return project.trusted ? (
     <p>
-      {project.name} goes back to untrusted. Checks and workspace commands are refused again for {where}, its MCP server stops being offered,
+      {project.name} goes back to untrusted. What Squad runs there now is stopped, Squad and workspace commands are refused again for {where}, its MCP server stops,
       and a terminal can no longer open there with bypass permissions.
     </p>
   ) : (
     <>
       <p>
-        Trusting {project.name} lets xDev AI run what the project asks for in {where}: checks and workspace commands, its MCP server, and
+        Trusting {project.name} lets xDev AI run what the project asks for in {where}: Squad&apos;s workers with the project&apos;s own settings and git hooks, checks and workspace commands, its MCP server, and
         terminals that open with bypass permissions, where a CLI changes files and runs commands without asking first.
       </p>
       <p>Trust a folder only when you know what is in it, as you would before running its scripts.</p>

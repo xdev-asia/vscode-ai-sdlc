@@ -61,6 +61,19 @@ test('each Claude Code task gets a repository picker, and Approve waits until ev
   assert.deepEqual(ui.last('approve').repos, ['api', 'web', 'web']);
 });
 
+test('the approver of a plan goes along only when the person chose it: else the run follows the settings, also when auto approve is turned off', () => {
+  for (const chosen of [undefined, 'ai']) {
+    const ui = mount();
+    ui.post(state({ plan: { id: 'p1', repos: ['api'], jobs: [job('Implement', 'api')] } }));
+    if (chosen) {
+      ui.$('#plan-approver').value = chosen;
+      ui.$('#plan-approver').dispatchEvent(new ui.window.Event('change'));
+    }
+    ui.click(ui.$('#approve-plan'));
+    assert.equal(ui.last('approve').approver, chosen);
+  }
+});
+
 test('a run across repositories shows each repository, push state, and grouped changes with review feedback', () => {
   const ui = mount();
   const tree = (target, extra) => ({ target, repo: `/w/${target}`, path: `/t/${target}`, branch: 'xdev/squad/abcd1234', base: 'b', commit: 'c', files: 2, stat: `${target} | 2 +-`, ...extra });
@@ -939,4 +952,52 @@ test('the Project field of the memory folder carries the reminder and a Move but
   ui.post({ type: 'workspaceSettled', action: 'moveMemory' });
   ui.post(state({}, { project: project(0) }));
   assert.equal(reminder().hidden, true);
+});
+
+test('the section Team says what is sent and where, and offers only what can be done now', () => {
+  const ui = mount();
+  const bare = {
+    name: 'shop', folder: '/work/shop', trusted: true, repositories: ['.'], commands: [], settings: { allowedCommands: [], repositoryCommands: {}, worktreeLinks: [] }, scopes: {}, mcp: [], mcpAvailable: [],
+    disk: { free: 1 }, runs: { count: 0, limit: 10 }, memory: { notes: 0, limit: 200 }
+  };
+  const text = id => ui.$(`#${id}`).textContent;
+  const shown = () => ui.$$('#project-team button').filter(button => !button.hidden).map(button => [button.textContent, button.disabled]);
+  const post = (team, extra = {}) => ui.post(state({}, { project: { ...bare, team, ...extra } }));
+  ui.click(ui.$('#show-project'));
+  const none = { text: 'None chosen: Lead and the workers read no knowledge repository.' };
+  post({ observe: { state: 'off', text: 'Not connected: it stays here.' }, knowledge: none });
+  assert.deepEqual([text('team-web'), text('team-knowledge'), text('team-library')], ['Not connected: it stays here.', none.text, '']);
+  assert.deepEqual(shown(), [['Connect', false], ['Choose', false]]);
+  for (const [id, action] of [['team-connect', 'connectWeb'], ['team-choose', 'chooseKnowledge']]) {
+    ui.click(ui.$(`#${id}`));
+    assert.deepEqual(ui.last(action), { type: 'project', action });
+    ui.post({ type: 'workspaceSettled', action });
+  }
+
+  const at = '2026-12-23T03:04:05.000Z', time = new Date(at).toLocaleString();
+  post({ observe: { state: 'on', text: 'Connected to https://ops.example.com.', extras: ['live log', 'team library'], sentAt: at, library: { at, summary: '1 sent <b>x</b>' } }, knowledge: { text: '“kb” (/work/kb), 3 documents.', chosen: true } });
+  assert.equal(text('team-web'), `Connected to https://ops.example.com. Sent too: live log, team library. Last sent ${time}.`);
+  assert.equal(text('team-library'), `Library, ${time}: 1 sent <b>x</b>`);
+  assert.equal(ui.$('#team-library b'), null, 'a summary is text');
+  assert.deepEqual(shown(), [['Connect again', false], ['Sync now', false], ['Open', false], ['Disconnect', false], ['Choose', false], ['Update', false]]);
+  assert.equal(ui.$('#team-web').classList.contains('problem'), false);
+
+  post({ observe: { state: 'on', text: 'Connected: shop, web.', folders: true }, knowledge: none });
+  assert.deepEqual(shown().map(([name]) => name), ['Connect again', 'Sync now', 'Open', 'Folders…', 'Disconnect', 'Choose'], 'only where there are folders to choose');
+  ui.click(ui.$('#team-folders'));
+  assert.deepEqual(ui.last('foldersWeb'), { type: 'project', action: 'foldersWeb' });
+  ui.post({ type: 'workspaceSettled', action: 'foldersWeb' });
+  post({ observe: { state: 'waiting', text: 'VS Code sends.' }, knowledge: { text: 'It is not used.', problem: true } });
+  assert.deepEqual(shown().slice(0, 2), [['Connect again', false], ['Sync now', true]], 'the other host sends');
+  assert.ok(ui.$('#team-knowledge').classList.contains('problem'));
+  post({ observe: { state: 'on', text: 'Connected.', error: 'The operations web could not be reached.', library: { at, error: 'It answered 500' } }, knowledge: none });
+  assert.ok(ui.$('#team-web').classList.contains('problem') && ui.$('#team-library').classList.contains('problem'));
+  assert.match(text('team-web'), /could not be reached/);
+
+  post({ observe: { state: 'problem', text: 'Nothing is sent.' }, knowledge: none }, { trusted: false });
+  assert.match(text('team-web'), /^Trust this project first/);
+  assert.ok(shown().every(([, disabled]) => disabled));
+  post({ knowledge: none });
+  assert.equal(text('team-web'), 'The operations web is not available here.');
+  assert.equal(ui.$('#team-connect').disabled, true);
 });

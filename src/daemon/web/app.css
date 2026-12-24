@@ -28,3 +28,13 @@
   border-radius: var(--radius-m);
 }
 .app-term-host .xterm { height: 100%; }
+.app-view { width: 100%; height: calc(100dvh - 13rem); min-height: 20rem; border: 1px solid var(--line); border-radius: var(--radius-m); background: var(--bg-1); }
+.app-detail { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.app-pick { list-style: none; margin: 0; padding: 0; max-height: 50dvh; overflow: auto; }
+.app-pick-item { width: 100%; padding: var(--x-space-2); text-align: start; font: var(--type-body); color: var(--text-1); background: none; border: 0; border-radius: var(--radius-s); cursor: pointer; }
+.app-pick-item:hover, .app-pick-item:focus-visible { background: var(--bg-3); }
+.app-text { margin: 0; max-height: 65dvh; overflow: auto; padding: var(--x-space-3); font: var(--type-mono); line-height: 1.5; color: var(--text-1); background: var(--bg-0); border: 1px solid var(--line); border-radius: var(--radius-m); }
+.app-diff-added { color: var(--ok); background: var(--ok-bg); }
+.app-diff-removed { color: var(--danger); background: var(--danger-bg); }
+.app-diff-skipped { color: var(--text-3); }
+.app-notices { position: fixed; z-index: var(--x-z-toast); inset-block-end: var(--x-space-4); inset-inline-end: var(--x-space-4); display: flex; flex-direction: column; gap: var(--x-space-2); width: min(26rem, calc(100vw - 2rem)); max-height: 60dvh; overflow: auto; }

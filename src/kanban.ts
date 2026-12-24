@@ -165,13 +165,13 @@ export function remainingSteps(board: KanbanBoard, runId: string | undefined): n
 }
 
 /** The board page. Kept free of the VS Code API so tests can render it. */
-export function kanbanPage({ cspSource, nonce, script, style }: { cspSource: string; nonce: string; script: string; style: string }): string {
+export function kanbanPage({ cspSource, nonce, script, style, prelude }: { cspSource: string; nonce: string; script: string; style: string; prelude?: string }): string {
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource}; script-src 'nonce-${nonce}'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource}; script-src 'nonce-${nonce}'">${prelude ? `\n  ${prelude}` : ''}
   <link rel="stylesheet" href="${style}">
   <title>Squad Board</title>
 </head>

@@ -84,7 +84,7 @@ describe('bundleMain', () => {
   });
   after(() => rmSync(folder, { recursive: true, force: true }));
 
-  const requires = source => [...source.matchAll(/\brequire\("([^"]+)"\)/g)].map(match => match[1]);
+  const requires = source => [...source.matchAll(/(?<!['`])\brequire\("([^"]+)"\)/g)].map(match => match[1]);
 
   test('the release bundle has no runCli( and no smoke marker', () => {
     const source = readFileSync(release, 'utf8').replace(/\r\n/g, '\n');
@@ -199,8 +199,9 @@ describe('the staged desktop folder', { skip }, () => {
   test('the bundles require only Node built-ins and the pty libraries', () => {
     const allowed = new Set([...builtinModules, ...builtinModules.map(name => `node:${name}`), '@lydell/node-pty', 'node-pty', 'bufferutil', 'utf-8-validate']);
     for (const file of ['dist/daemon/cli.js', 'dist/daemon/main.js', 'dist/daemon/pty-host-main.js', 'dist/workspace-key.js']) {
+      // A `require` inside a text is not one the file runs: ajv holds some, for the code it can write out.
       const source = readFileSync(join(stage, 'daemon', file), 'utf8').replace(/\r\n/g, '\n');
-      for (const [, name] of source.matchAll(/\brequire\("([^"]+)"\)/g)) assert.ok(allowed.has(name), `${file} requires ${name}, which the stage does not hold`);
+      for (const [, name] of source.matchAll(/(?<!['`])\brequire\("([^"]+)"\)/g)) assert.ok(allowed.has(name), `${file} requires ${name}, which the stage does not hold`);
     }
   });
 

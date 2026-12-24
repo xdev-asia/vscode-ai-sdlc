@@ -17,7 +17,7 @@ import { workflowStage } from './workflow';
 import { noRoomText } from './command-agreement';
 import type { SquadChat } from './squad-chat';
 import {
-  addGate, approvers, chatPromptLimit, claudeAgent, claudeAlias, disposableRun, inVsCode, keptRuns, responseLimit, runLimit, runName, runTitle, shorten, usableAccounts, venvNotes, workerCli,
+  addGate, approvers, chatPromptLimit, claudeAgent, claudeAlias, disposableRun, inVsCode, keptRuns, responseLimit, runLimit, runName, runTitle, setRuns, shorten, usableAccounts, venvNotes, workerCli,
   workerRoles, type ActiveRun, type Agent, type GateOrigin, type Job, type LeadSession, type Plan, type RunRecord, type RunTree, type SquadOptions, type StartedRun,
   type AgentKind, type Thread, type WorkerRole
 } from './squad-types';
@@ -408,6 +408,7 @@ export async function approve(chat: SquadChat, id: unknown, signal?: AbortSignal
   const plan = chat.requirePlan(id);
   const approver = approvers.find(candidate => candidate === approverInput);
   if (!approver) throw new Error('Choose who approves each step: human, ai+human, or ai.');
+  const switched = chat.options().autoApprove === true, follows = switched && approver === 'ai' && !origin.chosen;
   const directory = await chat.directory();
   for (const job of plan.jobs) chat.verify(job, directory);
   const headlessJobs = plan.jobs.some(job => job.kind === 'claude');
@@ -502,7 +503,7 @@ export async function approve(chat: SquadChat, id: unknown, signal?: AbortSignal
         }
         records.push({
           id: runId, request: plan.prompt, prompt: shorten(groups.length > 1 ? `${group[0].role}: ${group[0].brief}` : plan.prompt, 500),
-          time: Date.now(), status: 'active', approver, costUsd: 0, ...(batch ? { title: group[0].brief, batch } : {}),
+          time: Date.now(), status: 'active', approver, ...(follows ? { autoApprove: true } : {}), costUsd: 0, ...(batch ? { title: group[0].brief, batch } : {}),
           sessions: [], steps: group.map(job => ({ ...job, status: 'pending' })), ...(trees.length ? { trees } : {}), ...(plan.template ? { template: plan.template } : {})
         });
       }
@@ -514,12 +515,13 @@ export async function approve(chat: SquadChat, id: unknown, signal?: AbortSignal
     const trees = records[0].trees ?? [];
     // The person is the one git names where the run works; a run without a worktree is asked in the workspace folder.
     const names = new Map<string, Promise<string | undefined>>();
-    for (const record of records) addGate(record, 'plan', await chat.gateBy(origin, record.trees?.[0]?.repo ?? folder, names));
+    const setting = origin.auto && switched ? { setting: 'autoApprove' as const } : {};
+    for (const record of records) addGate(record, 'plan', { ...await chat.gateBy(origin, record.trees?.[0]?.repo ?? folder, names), ...setting });
     // Specs that two or more tasks name: one digest each, for the steps to read instead of the whole file (best effort).
     const specs = await shareSpecs(chat, plan.id, jobs, records, repo => chat.host!.repositoryPath ? chat.host!.repositoryPath(repo) : repo !== '.' ? join(folder!, repo) : folder);
     if (specs.length) for (const record of records) Object.assign(record, { planId: plan.id, specs });
     await chat.write(state => {
-      state.runs = keptRuns([...records, ...(state.runs ?? [])]);
+      setRuns(state, keptRuns([...records, ...(state.runs ?? [])]));
       linkRuns(state, records.map(record => record.id));
       if (records.length > 1) {
         const branches = records.flatMap(record => (record.trees ?? []).slice(0, 1).map(tree => tree.branch));
@@ -542,6 +544,7 @@ export async function approve(chat: SquadChat, id: unknown, signal?: AbortSignal
       await chat.artifacts?.removeDigests(plan.id).catch(() => undefined);
       throw error;
     });
+    if (origin.auto && switched) chat.host?.audit?.('auto_approve', true, { kind: 'plan', planId: plan.id, runs: records.map(record => record.id) });
     // One use per approval, however many runs the plan made.
     if (plan.template) await chat.templates.use(plan.template).catch(() => undefined);
   });

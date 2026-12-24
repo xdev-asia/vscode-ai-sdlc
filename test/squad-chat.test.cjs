@@ -3,6 +3,7 @@ const { setImmediate: tick } = require('node:timers/promises');
 const { test } = require('node:test');
 const { Accounts } = require('../dist/accounts.js');
 const { SquadChat } = require('../dist/squad-chat.js');
+const { setRuns } = require('../dist/squad-types.js');
 const { SquadStore } = require('../dist/squad.js');
 
 async function setup(t, answerTask) {
@@ -326,4 +327,30 @@ test('a yes after later work starts a new override, and one after checks that fa
   assert.equal(await chat.recordOverride('o', 'merge'), undefined, 'the one action of an older override is still covered');
   assert.equal((await chat.recordOverride('o', 'push')).state, 'unchecked');
   assert.deepEqual(saved('o').actions, ['merge', 'push']);
+});
+
+test('a run that leaves the list tells its workflow when it began and where it worked: Remove, the clean-up, and the cut of a full list', async () => {
+  const day = 86_400_000, now = Date.now(), kept = new Map(), storage = { get: key => kept.get(key), update: async (key, value) => { kept.set(key, value); } };
+  const chat = new SquadChat(storage, new Accounts({ get: async () => undefined, store: async () => {} }), new SquadStore(storage), () => {}, { worktrees: { remove: async () => {} }, audit() {}, services: async () => undefined });
+  const done = (id, ...repos) => ({
+    id, request: 'r', prompt: id, time: now - 9 * day, finished: now - 8 * day, status: 'done', sessions: [], steps: [{ role: 'Implement', profile: 'Max', brief: 'b', status: 'done', kind: 'claude' }],
+    trees: repos.map(repo => ({ target: repo, repo: `/work/${repo}`, path: `/work/${repo}-wt`, base: 'b0', branch: `xdev/squad/${id}`, commit: 'c1', merged: now - 8 * day }))
+  });
+  await chat.write(state => {
+    state.runs = [done('removed', 'api', 'web'), done('cleaned', 'web'), done('other', 'api')];
+    state.workflow = { id: 'w1', version: 2, brief: 'A shop', time: 1, runs: ['removed', 'cleaned', 'cut', 'none'], approved: [] };
+  });
+  const left = (...repos) => ({ time: now - 9 * day, trees: repos.map(repo => ({ repo: `/work/${repo}` })) });
+  await chat.removeRun('removed');
+  assert.deepEqual(chat.snapshot().workflow.left, { removed: left('api', 'web') });
+  assert.equal(await chat.pruneRuns(7), 2);
+  assert.deepEqual(chat.snapshot().workflow.left, { removed: left('api', 'web'), cleaned: left('web') }, 'a run of no workflow leaves nothing');
+  await chat.write(state => {
+    state.runs = [done('cut', 'infra'), { ...done('none'), trees: undefined }];
+    setRuns(state, [done('new', 'api')]);
+  });
+  assert.deepEqual([chat.snapshot().runs.map(item => item.id), chat.snapshot().workflow.left], [['new'], { removed: left('api', 'web'), cleaned: left('web'), cut: left('infra'), none: left() }]);
+  const none = { runs: [done('x', 'api')] };
+  setRuns(none, []);
+  assert.deepEqual(none, { runs: [] });
 });

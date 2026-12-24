@@ -1,21 +1,12 @@
 const assert = require('node:assert/strict');
-const Module = require('node:module');
 const { test } = require('node:test');
+const { stubHost } = require('./stub-host.cjs');
+const mcp = require('../dist/mcp.js');
 const { ApproveSnapshots } = require('../dist/squad-approve-all.js');
 
 const now = Date.UTC(2026, 11, 15, 8);
 const step = (role, status, extra = {}) => ({ role, status, brief: `${role} the change. More about ${role}`, ...extra });
 const currentStep = run => run.steps.findIndex(item => item.status !== 'done' && item.status !== 'skipped');
-
-/**
- * dist/mcp.js is loaded once and keeps the `vscode` it was first given, so this one reads the state of the test that runs now:
- * `xdevAi.squad.approveAllKinds` is the kinds of that state.
- */
-let current;
-const vscode = {
-  window: { showWarningMessage: async () => undefined },
-  workspace: { getConfiguration: () => ({ get: () => current.kinds }) }
-};
 
 /**
  * The tools with a stand-in squad that counts what the batch calls. `state.kinds` is xdevAi.squad.approveAllKinds;
@@ -34,7 +25,7 @@ function setup(t, { level = 'run', account = 'off', confirmIn = 'vscode', answer
   const calls = [], audited = [], confirms = [];
   const squad = {
     approveSnapshots: new ApproveSnapshots(),
-    snapshot: () => ({ approver: 'human', runs: state.runs, plan: state.plan, workflow: state.workflow }),
+    snapshot: () => ({ ...(state.auto ? { autoApprove: true, approver: 'ai' } : { approver: 'human' }), runs: state.runs, plan: state.plan, workflow: state.workflow }),
     currentStep,
     pendingSource: () => ({
       kinds: [], runs: state.runs, busyRuns: [], currentStep, workflow: state.workflow, plan: state.plan, approver: 'human',
@@ -93,15 +84,11 @@ function setup(t, { level = 'run', account = 'off', confirmIn = 'vscode', answer
     confirm: async (...args) => { confirms.push(args); return answer; },
     audit: (action, ok, details, error) => { audited.push({ action, ok, details, error }); }
   };
-  current = state;
-  const originalLoad = Module._load;
-  t.mock.method(Module, '_load', function (name, ...args) {
-    return name === 'vscode' ? vscode : originalLoad.call(this, name, ...args);
-  });
-  const mcp = require('../dist/mcp.js');
-  // What registerXdevMcp does once for the window: a batch that approved an item closes the confirmation that waited for it.
+  const ports = stubHost();
+  ports.settings.get = (key, fallback) => (key === 'xdevAi.squad.approveAllKinds' ? state.kinds : fallback);
+  // What createXdevMcp does once for a project: a batch that approved an item closes the confirmation that waited for it.
   mcp.closeWhenApproved(squad, host);
-  const tools = mcp.xdevMcpTools(squad, {}, {}, host);
+  const tools = mcp.xdevMcpTools(squad, {}, {}, host, ports);
   const signal = new AbortController().signal;
   const call = async (name, args = {}, caller) => {
     const found = tools.find(candidate => candidate.name === `xdev_${name}`);
@@ -290,6 +277,108 @@ test('24: without the review token the dialog shows the whole list once, for con
       assert.deepEqual(w.calls.map(call => call[0]), ['approve', 'approveStage', 'runStep']);
     }
   }
+});
+
+test('auto approve: a batch is answered yes with no dialog and names no person; a merge in the list, and a review session, are as before', async t => {
+  const on = setup(t);
+  on.state.auto = true;
+  const { args } = await on.listed();
+  assert.equal((await on.call('squad_approve_all', args)).done, true);
+  assert.deepEqual(on.confirms, []);
+  const origins = on.calls.filter(([name]) => name !== 'runStep').map(([name, ...rest]) => [name, rest.at(-1)]);
+  assert.deepEqual(origins, [['approve', { from: 'mcp', via: 'approve-all', auto: true }], ['approveStage', { by: undefined, from: 'mcp', via: 'approve-all', auto: true }]]);
+
+  const merge = setup(t, { kinds: ['plan', 'step', 'stage', 'merge'] });
+  merge.state.auto = true;
+  merge.state.runs.push(finished('m1', { verify: passed }));
+  const list = await merge.listed();
+  assert.ok(list.args.kinds.includes('merge'), list.args.kinds.join());
+  await merge.call('squad_approve_all', list.args);
+  assert.equal(merge.confirms.length, 1);
+  assert.equal(merge.calls.find(([name]) => name === 'approveStage').at(-1).auto, undefined, 'the person said yes to this one');
+
+  const review = setup(t);
+  review.state.auto = true;
+  await review.call('squad_approve_all', (await review.listed()).args, { review: true });
+  assert.equal(review.calls.find(([name]) => name === 'approveStage').at(-1).auto, undefined);
+});
+
+test('auto approve: xdev_workflow_request_approval approves a Design stage without a question, here and through xdev_confirm, and still asks for Release', async t => {
+  for (const confirmIn of ['vscode', 'client']) {
+    const w = setup(t, { confirmIn });
+    w.state.auto = true;
+    const { draft } = w.state.workflow;
+    const answer = await w.call('workflow_request_approval', { workflowId: 'w1', step: 1 });
+    assert.deepEqual([answer.approved, answer.automatic, answer.needsConfirmation], [true, true, undefined], confirmIn);
+    assert.deepEqual(w.calls.map(([name, id, step, output, , options]) => [name, id, step, output, options]), [['approveStage', 'w1', 1, draft, { from: 'mcp', auto: true }]]);
+
+    const release = setup(t, { confirmIn: 'client' });
+    release.state.auto = true;
+    Object.assign(release.state.workflow, { approved: ['a', 'b', 'c', 'd', 'e'], draft: 'Added health' });
+    assert.ok((await release.call('workflow_request_approval', { workflowId: 'w1', step: 5 })).confirmId);
+    assert.deepEqual(release.calls, []);
+  }
+});
+
+test('auto approve: merge, push, deploy, reset, and every deletion still ask, and a no leaves everything as it is', async t => {
+  const w = setup(t, { answer: false, account: 'manage' });
+  w.state.auto = true;
+  const run = finished('m1');
+  const did = [], change = name => async () => { did.push(name); };
+  const ask = name => async () => ({ title: `${name}?`, detail: '', label: name, apply: change(name) });
+  const { snapshot } = w.squad;
+  Object.assign(w.squad, {
+    snapshot: () => ({ ...snapshot(), runs: [run], chats: [{ id: 'c1', title: 'Old' }, { id: 'c2', title: 'New' }] }),
+    run: () => run, runTree: () => ({ record: run, tree: run.trees[0] }), changes: async () => [{ path: 'a.ts', repo: '.' }], servicesThatCannotStop: async () => [],
+    deleteChat: change('chat'), discardFile: change('file'), removeRun: change('run'), resetWorkflow: change('workflow'),
+    customizations: { requireTool() {}, read: () => ({ skills: [{ id: 's1', name: 'Old' }] }), removeSkill: change('skill') },
+    templates: { find: () => ({ id: 't1', name: 'Shape', stats: { uses: 1, delivered: 1 } }), remove: change('template') },
+    artifacts: { read: async () => ({ id: 'a1', name: 'Design', author: 'You' }), remove: change('artifact') },
+    delivery: {
+      merge: ask('merge'), push: ask('push'), deploy: ask('deploy'),
+      leftoverWorktrees: async () => [{ branch: 'xdev/old', path: '/old', repo: '.', merged: true }], cleanWorktrees: change('worktrees'),
+      storage: async () => ({ runs: [], folders: [{ name: 'old', bytes: 1 }], transcripts: { folders: 0, bytes: 0 } }), cleanStorage: change('storage'),
+      mcpServers: () => ({ servers: [{ name: 'db', removable: true }] }), removeMcpServer: change('server')
+    }
+  });
+  const calls = {
+    squad_merge: { runId: 'm1' }, squad_push: { runId: 'm1' }, squad_deploy: { runId: 'm1' }, workflow_reset: { workflowId: 'w1' }, squad_delete_chat: { chatId: 'c1' },
+    squad_discard_file: { runId: 'm1', file: 'a.ts' }, squad_remove_run: { runId: 'm1' }, squad_clean_worktrees: {}, squad_clean_storage: {}, skill_remove: { id: 's1' },
+    squad_template_remove: { id: 't1' }, artifact_remove: { name: 'Design' }, squad_mcp_server_remove: { name: 'db' }
+  };
+  for (const [index, [name, args]] of Object.entries(calls).entries()) {
+    await w.call(name, args);
+    assert.equal(w.confirms.length, index + 1, `${name} asks`);
+  }
+  assert.deepEqual(did, []);
+});
+
+test('auto approve: deleting an account and an API profile still ask', async () => {
+  const asked = [], removed = [], remove = kind => async (id, sure) => { removed.push([kind, id, sure]); return true; };
+  const profile = { id: 'k1', name: 'Key', provider: 'openai' }, terminal = { provider: 'claude', name: 'Work', configDir: '/profiles/claude/11111111-1111-4111-8111-111111111111' };
+  const host = {
+    level: () => 'manage', squadLevel: () => 'run', confirmIn: () => 'client', confirmations: new Map(), notify: () => new Promise(() => {}), audit() {},
+    perform: async (action, id, sure) => remove(action)(id, sure), removeApiProfile: remove('api')
+  };
+  const squad = { snapshot: () => ({ autoApprove: true, approver: 'ai', runs: [] }), customizations: { requireTool() {} }, batchApplied() {}, approveSnapshots: new ApproveSnapshots() };
+  const tools = mcp.xdevMcpTools(squad, { read: async () => ({ accounts: [profile] }) }, { list: async () => [terminal] }, host, stubHost());
+  const { terminalProfileId } = require('../dist/terminal-profiles.js');
+  for (const [name, id] of [['account_remove', terminalProfileId(terminal)], ['api_profile_remove', 'k1']]) {
+    const answer = await tools.find(tool => tool.name === `xdev_${name}`).run({ id }, new AbortController().signal);
+    assert.ok(answer.confirmId, name);
+    asked.push(name);
+  }
+  assert.equal(asked.length, 2);
+  assert.deepEqual(removed, []);
+});
+
+test('auto approve: a draft whose role said it is not done still asks, alone and in a batch', async t => {
+  const w = setup(t, { confirmIn: 'client' });
+  w.state.auto = true;
+  w.state.workflow.doubt = 'Lead did not finish the Design draft.';
+  assert.ok((await w.call('workflow_request_approval', { workflowId: 'w1', step: 1 })).confirmId);
+  await w.call('squad_approve_all', (await w.listed()).args);
+  assert.equal(w.confirms.length, 1);
 });
 
 test('24: a no in the dialog changes nothing, writes one approve_all entry with ok false, and uses the snapshot up', async t => {

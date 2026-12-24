@@ -49,7 +49,7 @@ Built: T5 (0.44.0) and T7. Not built: T1, T2, T3, T4 and T6.
 
 Each machine holds the working copy; the operations server (`server/`) keeps the team in step.
 
-- T1: every workspace folder is a project on the server.
+- T1: every workspace folder is a project on the server. Spec: `docs/specs/2026-12-23-folder-projects-design.md`, approved 2026-12-23; plan: `docs/specs/2026-12-23-folder-projects-plan.md`.
 - T2: earlier versions of notes and artifacts are kept; a change on both sides is kept as a copy.
 - T3: team settings and policies set on the server and received by every machine, which may tighten and not loosen them.
 - T4: specs and the roadmap shown on the site, read from the repository.
@@ -77,6 +77,17 @@ What a team shows to the person who decides about it: what the work cost and wha
 - V3: a run on the operations web shows the address of its deployed result as a link and a QR code.
 - V4: approve on the operations web. A person who may decide for a run approves its plan, a stage, a merge, a push, or a deploy on the site; the machine of the run's owner does it and records it. Until now the site only shows. The spec says who may approve what, how a machine agrees to take approvals from the site, and what someone who took over the server could then do. Approved 2026-12-10.
 - V5: the operations web as an app on a phone: it installs to the home screen, tells its user by a push notification when something waits for them, and opens at that item, where the user approves it (V4). No app for a store. Approved 2026-12-10, for 2026-12-17.
+
+## Phase W: One app, on a desktop or a server (approved 2026-12-22)
+
+One daemon per person holds Squad, the terminals and MCP; the web page, the desktop app and VS Code are windows onto it. The team shares its store through the operations web and the knowledge repository. Spec: `docs/specs/2026-12-22-standalone-server-design.md`.
+
+- W0: a daemon on a server, reached through an SSH tunnel.
+- W1: Squad, the SDLC workflow and MCP in the daemon (phase 2 of `docs/specs/2026-12-12-standalone-web-design.md`).
+- W2: the team's store in the daemon, with T2 and T6.
+- W3: a public `https` address, off by default, after a security review.
+- W4: the VS Code extension as a window onto the daemon.
+- W5: the daemon starts with the computer, on Linux first. Asked for by the reviewer on 2026-12-23. Spec: `docs/specs/2026-12-23-service-install-design.md`.
 
 A request that is not on this page gets a line here, approved by the reviewer, before its spec.
 

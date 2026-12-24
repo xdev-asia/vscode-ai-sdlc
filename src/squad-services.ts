@@ -200,10 +200,18 @@ export const commandSettings: Readonly<Record<string, string>> = {
   'xdevAi.squad.mcpServers': 'xDev AI starts these programs on this computer.'
 };
 
+/**
+ * A text of the settings as a question shows it: a character that is drawn as nothing, turns the direction of what follows, or breaks the
+ * line is written out, so that a command reads as what runs.
+ */
+export function visible(text: string): string {
+  return text.replace(/[^\P{Cc}\t]|[\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu, found => `\\u{${found.codePointAt(0)!.toString(16)}}`);
+}
+
 /** One line of text: JSON-quoted, so that a newline cannot draw a block of its own, and cut at 200 characters. */
 function quoted(value: unknown): string {
   if (typeof value !== 'string' && typeof value !== 'number') return '(not a command)';
-  const text = JSON.stringify(String(value));
+  const text = visible(JSON.stringify(String(value)));
   return text.length > 200 ? `${text.slice(0, 199)}…` : text;
 }
 

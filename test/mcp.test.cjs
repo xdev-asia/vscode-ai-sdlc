@@ -6,18 +6,15 @@ const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/cli
 const { startMcp } = require('../dist/mcp-transport.js');
 const { SquadChat } = require('../dist/squad-chat.js');
 const { SquadStore } = require('../dist/squad.js');
+const { stubHost } = require('./stub-host.cjs');
 
 test('MCP controls the shared workflow and requires approval for the current draft', { timeout: 10_000 }, async t => {
   let confirm;
   let prompt;
-  const vscode = { window: { showWarningMessage(title, options, label) {
+  const ports = stubHost({ answers: { notify: (_level, title, { buttons: [label], ...options }) => {
     prompt = { title, ...options, label };
     return new Promise(resolve => { confirm = resolve; });
-  } } };
-  const originalLoad = Module._load;
-  t.mock.method(Module, '_load', function (name, ...args) {
-    return name === 'vscode' ? vscode : originalLoad.call(this, name, ...args);
-  });
+  } } });
   const { xdevMcpTools } = require('../dist/mcp.js');
   const persisted = new Map();
   const storage = { get: key => persisted.get(key), update: async (key, value) => persisted.set(key, value) };
@@ -26,7 +23,7 @@ test('MCP controls the shared workflow and requires approval for the current dra
   ] }) };
   const profiles = { list: async () => [{ provider: 'claude', name: 'Personal', configDir: '/secret-location/id' }] };
   const squad = new SquadChat(storage, accounts, new SquadStore(storage), () => {});
-  const connection = await startMcp('0.0.0', xdevMcpTools(squad, accounts, profiles));
+  const connection = await startMcp('0.0.0', xdevMcpTools(squad, accounts, profiles, undefined, ports));
   t.after(() => connection.dispose());
   assert.equal((await fetch(connection.url, { method: 'POST' })).status, 401);
   assert.equal((await fetch(connection.url, { method: 'POST', headers: { ...connection.headers, Origin: 'https://example.com' } })).status, 403);

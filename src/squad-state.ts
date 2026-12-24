@@ -58,7 +58,7 @@ export class FileMemento implements Memento {
   }
 
   /** Writes the whole file atomically (temporary file, then rename), so readers never see half a write. */
-  update(key: string, value: unknown): Thenable<void> {
+  update(key: string, value: unknown): Promise<void> {
     const data = { ...this.load() };
     if (value === undefined) delete data[key];
     else data[key] = value;

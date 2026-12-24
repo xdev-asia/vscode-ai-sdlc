@@ -9,6 +9,7 @@ import type { McpTool } from './mcp-transport';
 import {
   approveAllKinds, approveBatch, batchKinds, batchText, pendingApprovals, snapshotMs, snapshotsKept, type ApproveRef, type ApproveSnapshots, type BatchOrigin
 } from './squad-approve-all';
+import { whyPerson } from './squad-auto';
 
 /** The text each snapshot was listed with, by store, so that the dialog of a call shows what the reviewer was told. */
 const listed = new WeakMap<ApproveSnapshots, Map<string, string>>();
@@ -26,12 +27,16 @@ const kindsOf = (items: readonly { kind: string }[]) => [...new Set(items.map(it
 const fallbackText = (items: readonly ApproveRef[]) =>
   `Approve all?\n${items.map((item, at) => `${at + 1}. ${item.ref}  ${item.title}`).join('\n')}\nTo approve all: count ${items.length}, kinds ${kindsOf(items).join(', ')}.`;
 
+/** The kinds xdevAi.squad.approveAllKinds allows, read at each call. */
+const kindsOn = ({ ports }: SquadContext) => () => approveAllKinds(ports?.settings.get<unknown>('xdevAi.squad.approveAllKinds'));
+
 /** xdev_squad_pending_approvals, at Squad control read or run: it changes nothing, so it is not an approval tool. */
 export function squadPendingTools(ctx: SquadContext): McpTool[] {
-  const { squad, vscode, squadReadTool } = ctx;
+  const { squad, squadReadTool } = ctx;
+  const kindsNow = kindsOn(ctx);
   return [
     squadReadTool('squad_pending_approvals', 'List what waits for the reviewer’s yes and can be approved together: plans, stages, and the start of steps (and merges of a checked run when xdevAi.squad.approveAllKinds allows them). Show the `text` to the reviewer as it is, ask once, and only after their yes call xdev_squad_approve_all with the snapshot, the refs, and the count and kinds the text ends with. What the list leaves out needs the reviewer one by one.', {}, () => {
-      const list = pendingApprovals(squad.pendingSource(), approveAllKinds(vscode.workspace.getConfiguration('xdevAi.squad').get<unknown>('approveAllKinds')));
+      const list = pendingApprovals(squad.pendingSource(), kindsNow());
       // A list with nothing to approve keeps no snapshot; the text says so.
       const snapshot = list.items.length ? squad.approveSnapshots.put(list) : undefined;
       const text = batchText(list);
@@ -51,7 +56,8 @@ export function squadPendingTools(ctx: SquadContext): McpTool[] {
  * prompt is the yes there. It is not wrapped by squadRunTool: the core writes the audit entries.
  */
 export function squadApproveAllTools(ctx: SquadContext): McpTool[] {
-  const { squad, host, squadLevel, confirm, vscode } = ctx;
+  const { squad, host, squadLevel, confirm } = ctx;
+  const kindsNow = kindsOn(ctx);
   return [
     tool('xdev_squad_approve_all', 'Approve everything of one xdev_squad_pending_approvals list at once, each item through the same code its own button uses. Call it only after the reviewer said yes to that list in this conversation. Pass the snapshot, the refs of the list, and the count and kinds that its text ends with; a call whose count or kinds do not match the refs is refused as a whole. Items that changed since the list are not approved.', 'write', {
       snapshot: { type: 'string', maxLength: 16, description: 'The snapshot id from xdev_squad_pending_approvals. It is used once and expires in ten minutes.' },
@@ -63,7 +69,6 @@ export function squadApproveAllTools(ctx: SquadContext): McpTool[] {
       const store = squad.approveSnapshots;
       const id = String(snapshot);
       const origin: BatchOrigin = { from: 'mcp', via: 'approve-all' };
-      const kindsNow = () => approveAllKinds(vscode.workspace.getConfiguration('xdevAi.squad').get<unknown>('approveAllKinds'));
       if (!kindsNow().length) {
         // Off says so, and which setting: it is not a snapshot problem. The refusal is on record, with nothing carried out.
         const reason = 'Approve all is off: xdevAi.squad.approveAllKinds names no kind. Nothing was done.';
@@ -78,7 +83,15 @@ export function squadApproveAllTools(ctx: SquadContext): McpTool[] {
         // Only a call tagged as a Remote SDLC Review session skips the dialog: there the client's Allow-once prompt is the yes.
         // Never deferred to xdev_confirm, whatever confirmIn says.
         ...(caller?.review === true ? {} : {
-          confirm: items => confirm(`Approve all (${items.length})?`, listed.get(store)?.get(id) ?? fallbackText(items), `Approve all (${items.length})`, signal)
+          confirm: items => {
+            // xdevAi.squad.autoApprove is the yes, except for a merge and a stage that needs a person. No person is named then.
+            const { autoApprove, workflow } = squad.snapshot();
+            if (autoApprove && !items.some(item => item.kind === 'merge' || (item.kind === 'stage' && workflow && whyPerson(squad, workflow)))) {
+              origin.auto = true;
+              return Promise.resolve(true);
+            }
+            return confirm(`Approve all (${items.length})?`, listed.get(store)?.get(id) ?? fallbackText(items), `Approve all (${items.length})`, signal);
+          }
         })
       }, id, refs as string[], origin, signal, {
         count: typeof count === 'number' && Number.isInteger(count) ? count : -1,

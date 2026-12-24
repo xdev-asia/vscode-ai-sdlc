@@ -4,7 +4,7 @@
  * opening of an account's CLI in the pty host. It is the flow of `prepareTerminal` and `perform` in ai-terminal.ts without VS Code:
  * the pure parts (`terminalLaunch`, `reserveCapture`, `holdSlot`, `quotaCaptureLimit`) are the extension's own. The quota slots
  * live in the pty host (control requests `reserveSlot` and `releaseSlot`), so they hold across every project and daemon restarts.
- * No MCP environment and no session restore here (phase 2).
+ * No session restore here.
  */
 import { readFileSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
@@ -18,6 +18,7 @@ import {
   findTerminalExecutable, terminalProfileEnv, terminalProfileId, terminalProviderIds, terminalProviders, TerminalProfiles, validTerminalProfileName,
   type TerminalProfile, type TerminalProvider
 } from '../terminal-profiles';
+import { emitter } from '../host-event';
 import type { DaemonProjects } from './projects';
 import type { DaemonSettings } from './settings';
 import type { DaemonTerminals, PublicTerminalInfo } from './terminals';
@@ -83,7 +84,13 @@ const actions: readonly LaunchAction[] = ['open', 'bypass', 'signIn'];
 const eligible = 'eligible';
 
 export class DaemonAccounts {
-  private readonly profiles: TerminalProfiles;
+  /** The terminal accounts of the data folder. */
+  readonly profiles: TerminalProfiles;
+  private readonly changes = emitter<void>();
+  /** An account was added, renamed or removed. */
+  readonly onDidChange = this.changes.event;
+  /** The address and token of the MCP server of a project, for its terminals; the daemon sets it. */
+  environment: ((project: string) => Promise<Record<string, string>>) | undefined;
 
   constructor(private readonly options: DaemonAccountsOptions) {
     this.profiles = new TerminalProfiles(options.dataFolder);
@@ -97,13 +104,16 @@ export class DaemonAccounts {
     const { provider, name } = body;
     if (typeof provider !== 'string' || !(terminalProviderIds as string[]).includes(provider)) throw new AccountsError(400, `provider must be one of ${terminalProviderIds.join(', ')}.`);
     const label = this.name(name);
-    return this.view(await this.profiles.add(provider as TerminalProvider, label));
+    const added = await this.profiles.add(provider as TerminalProvider, label);
+    this.changes.fire();
+    return this.view(added);
   }
 
   async rename(body: Record<string, unknown>): Promise<PublicAccount> {
     const profile = await this.find(body.account);
     const label = this.name(body.name);
     await this.profiles.rename(profile, label);
+    this.changes.fire();
     return this.view({ ...profile, name: label });
   }
 
@@ -117,6 +127,7 @@ export class DaemonAccounts {
       await this.options.terminals.closeWhere(env);
     }
     await this.profiles.remove(profile);
+    this.changes.fire();
     return { removed: true };
   }
 
@@ -145,6 +156,8 @@ export class DaemonAccounts {
     }
 
     const signIn = launchAction === 'signIn';
+    // As in VS Code: a terminal of a project finds the MCP server of that project, and no other one.
+    const mcp = root && trusted ? await this.environment?.(root) ?? {} : {};
     if (provider === 'claude' && signIn) await clearClaudeQuota(profile.configDir);
     const limit = quotaCaptureLimit(settings.get('xdevAi.quotaCapture.terminalsPerAccount', root ?? cwd));
     // The same eligibility as the extension (Claude, trusted, no status line of the project's own, not a Windows sign-in); the pty
@@ -165,7 +178,7 @@ export class DaemonAccounts {
         profile, action: launchAction, platform: process.platform, systemRoot: process.env.SystemRoot, cli, remote: false, capture, cwd
       });
       void this.profiles.touch(profile);
-      return terminals.open({ ...launch });
+      return terminals.open({ ...launch, env: { ...launch.env, ...mcp } });
     });
     return { terminal: opened!, capture: Boolean(slot) };
   }

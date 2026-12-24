@@ -5,8 +5,9 @@
  * checked and cut to a size before it is kept. One JSON file holds the records; documents are files beside it.
  */
 const { createHash } = require('node:crypto');
-const { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } = require('node:fs');
+const { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } = require('node:fs');
 const { join } = require('node:path');
+const { moveFile, replaceFile } = require('./files.cjs');
 
 const ROLES = ['Implement', 'Review', 'Tests'];
 const RUN_STATUS = ['active', 'done', 'stopped'];
@@ -29,6 +30,8 @@ const CHECK_ACTIONS = ['merge', 'push'];
 const checkActions = raw => Array.isArray(raw) && raw.length >= 1 && raw.length <= CHECK_ACTIONS.length && raw.every(item => CHECK_ACTIONS.includes(item)) && new Set(raw).size === raw.length
   ? CHECK_ACTIONS.filter(action => raw.includes(action)) : undefined;
 const staleMs = 15 * 60_000;
+/** A run or a workflow that no machine reported for this long is over: a workspace that is gone never says so. The next picture with it brings it back. */
+const silentMs = 30 * dayMs;
 /** What a machine can offer a person to say yes to on the web: 'all' is one yes for a list, read by `readAllOffer`. */
 const OFFER_KINDS = ['plan', 'step', 'stage', 'merge', 'push', 'deploy', 'all'];
 /** What a Lead or an Admin may say yes to on another person's machine: a merge, a push, and a deploy use the owner's git sign-in. */
@@ -47,7 +50,7 @@ const usernamePattern = /^[a-z0-9][a-z0-9._-]{1,31}$/;
 /** A string of exactly `size` lower-case hex digits: the id of an offer or a decision (16), a seal (64). */
 const isHex = (value, size) => typeof value === 'string' && value.length === size && /^[0-9a-f]+$/.test(value);
 const limits = {
-  runs: 50, steps: 40, deploys: 20, accounts: 40, audit: 300, documents: 12, documentChars: 200_000, live: 8, liveItems: 300,
+  runs: 50, elsewhere: 100, steps: 40, deploys: 20, accounts: 40, audit: 300, documents: 12, documentChars: 200_000, live: 8, liveItems: 300,
   /** Lines of one run's log: kept in its file, sent to a browser at once, and shown on the monitoring wall. */
   logFile: 4000, logServed: 1000, logTail: 14,
   served: { runs: 500, audit: 1000, days: 90, decisions: 1000 },
@@ -189,7 +192,11 @@ function readPayload(body, now = Date.now()) {
   return {
     extension: line(body.extension, 20),
     project: { id: project.id, name: line(project.name, 80) || project.id },
+    // Which workspace of the computer this is from; it says nothing else. Older versions of xDev AI send none.
+    source: isHex(body.source, 16) ? body.source : undefined,
     planTasks: count(body.planTasks, 99),
+    // Runs and workflows of this project that are still there, and that this window may not tell more of. Older versions of xDev AI send none.
+    elsewhere: (Array.isArray(body.elsewhere) ? body.elsewhere : []).filter(isId).slice(0, limits.elsewhere),
     runs: list(body.runs, limits.runs).filter(run => isId(run.id)).map(run => {
       const steps = list(run.steps, limits.steps).map(step => ({
         // Lead plans and does not run steps; a role this server does not know is counted with Implement.
@@ -214,7 +221,7 @@ function readPayload(body, now = Date.now()) {
       const delivered = moment(run.deliveredAt), runCost = typeof run.costUsd === 'number' && Number.isFinite(run.costUsd) && run.costUsd >= 0 ? amount(run.costUsd, 1e6) : undefined;
       return {
         ...(delivered && delivered <= now + dayMs ? { delivered } : {}), ...(isId(run.batch) ? { batch: run.batch } : {}),
-        ...(isId(run.combinedInto) ? { combinedInto: run.combinedInto } : {}), ...(runCost !== undefined ? { runCost } : {}),
+        ...(isId(run.combinedInto) ? { combinedInto: run.combinedInto } : {}), ...(runCost !== undefined ? { runCost } : {}), ...(run.spans === true ? { spans: true } : {}),
         id: run.id, title: line(run.title, 160) || 'Run', status,
         state: status === 'active' ? oneOf(run.state, RUN_STATES.slice(0, 5), 'waiting') : status,
         at: Math.min(Math.max(0, steps.length - 1), count(run.step, 99)), time: moment(run.startedAt) ?? now, finished: moment(run.finishedAt),
@@ -276,6 +283,15 @@ function accountTotals(steps) {
   return accounts;
 }
 
+/** Whether a workflow still goes on. */
+const openFlow = workflow => !workflow.closed && workflow.stage < workflow.stages.length;
+
+/** Under what the newest offers of a window are kept: its own id when it sends one, else its machine. */
+const offersKey = entry => entry.src ? `${entry.m}/${entry.src}/${entry.p}` : `${entry.machine}/${entry.p}`;
+
+/** An entry of the log once, also when VS Code and the daemon of one computer, two machines here, both send it. */
+const auditKey = (m, entry) => `${m}|${entry.t}|${entry.source}|${entry.action}`;
+
 class Store {
   constructor(dir, { now = Date.now, keepEventsDays = 730, keepAuditDays = 1095, keepLogDays = 90 } = {}) {
     this.dir = dir;
@@ -292,7 +308,7 @@ class Store {
     this.daily = new Map();
     this.audit = [];
     this.auditKeys = new Set();
-    /** The newest offers of each machine for each project, by `${machine}/${project}`, and the decisions people made on them. */
+    /** The newest offers of each window for each project, by `offersKey`, and the decisions people made on them. */
     this.offers = new Map();
     this.decisions = [];
     this.dirty = false;
@@ -317,8 +333,8 @@ class Store {
     for (const [id, value] of saved.machines ?? []) this.machines.set(id, value);
     for (const row of saved.daily ?? []) this.daily.set(`${row.day}|${row.p}|${row.m}`, { ...row, groups: new Map(row.groups), acct: new Map(row.acct ?? []) });
     this.audit = saved.audit ?? [];
-    for (const entry of this.audit) this.auditKeys.add(`${entry.machine}|${entry.t}|${entry.source}|${entry.action}`);
-    for (const entry of saved.offers ?? []) this.offers.set(`${entry.machine}/${entry.p}`, entry);
+    for (const entry of this.audit) this.auditKeys.add(auditKey(entry.m, entry));
+    for (const entry of saved.offers ?? []) this.offers.set(offersKey(entry), entry);
     this.decisions = saved.decisions ?? [];
   }
 
@@ -341,8 +357,7 @@ class Store {
       daily: [...this.daily.values()].map(row => ({ ...row, groups: [...row.groups], acct: [...row.acct] })), audit: this.audit,
       offers: [...this.offers.values()], decisions: this.decisions
     });
-    writeFileSync(`${this.file}.tmp`, data, { mode: 0o600 });
-    renameSync(`${this.file}.tmp`, this.file);
+    replaceFile(this.file, data);
   }
 
   day(day, p, m) {
@@ -391,7 +406,7 @@ class Store {
     lines.push(...added);
     if (lines.length > limits.logFile) {
       lines.splice(0, lines.length - limits.logFile / 2);
-      writeFileSync(file, `${lines.map(item => JSON.stringify(item)).join('\n')}\n`, { mode: 0o600 });
+      replaceFile(file, `${lines.map(item => JSON.stringify(item)).join('\n')}\n`);
     } else appendFileSync(file, `${added.map(item => JSON.stringify(item)).join('\n')}\n`, { mode: 0o600 });
     return fresh.length;
   }
@@ -409,13 +424,14 @@ class Store {
 
   /** Keeps what one machine sent for one project. `machine` is the token's record: its id and the user it belongs to. */
   ingest(machine, payload) {
-    const now = this.now(), m = machine.owner, p = payload.project.id;
+    const now = this.now(), m = machine.owner, p = payload.project.id, src = payload.source;
+    const own = item => item.p === p && this.sameSource(item, machine, src);
     this.touchProject(p, payload.project.name, m, machine.w);
     this.machines.set(machine.id, { ...this.machines.get(machine.id), last: now, version: payload.extension, project: p });
 
-    const seen = new Set();
+    const seen = new Set(), elsewhere = new Set(payload.elsewhere);
     for (const run of payload.runs) {
-      const key = `${p}/${m}/${run.id}`, old = this.runs.get(key);
+      const key = `${p}/${m}/${run.id}`, old = this.runs.get(key) ?? (src ? this.takeRun(key, run.id, p, m) : undefined);
       seen.add(key);
       const totals = groupTotals(run.steps), before = new Map(old?.groups ?? []);
       // What a run used since it was last seen belongs to today; a run seen for the first time belongs to the day it ended or began.
@@ -433,7 +449,7 @@ class Store {
         row.acct.set(account, sum);
       }
       const record = {
-        ...run, p, m, machine: machine.id, groups: [...totals], acct: [...used], counted: old?.counted === true, updated: now, finished: run.finished ?? old?.finished,
+        ...run, p, m, machine: machine.id, src, groups: [...totals], acct: [...used], counted: old?.counted === true, updated: now, finished: run.finished ?? old?.finished,
         log: old?.log, live: old?.live,
         // When the run came to the state it is in, so the page can say how long something has waited.
         changed: old && old.state === run.state && old.at === run.at ? old.changed : now,
@@ -450,9 +466,11 @@ class Store {
       }
       this.runs.set(key, record);
     }
-    // A run this machine no longer reports was removed there.
+    // A run that its window no longer reports was removed there. One that the window may not tell of stays as it was.
     for (const [key, run] of this.runs) {
-      if (run.machine === machine.id && run.p === p && run.status === 'active' && !seen.has(key)) Object.assign(run, { status: 'stopped', state: 'stopped', gone: true, updated: now });
+      if (!own(run) || run.status !== 'active' || seen.has(key)) continue;
+      if (elsewhere.has(run.id)) run.seen = now;
+      else Object.assign(run, { status: 'stopped', state: 'stopped', gone: true, updated: now });
     }
 
     let logged = 0;
@@ -468,13 +486,15 @@ class Store {
       this.workflows.set(current, {
         // The start the machine sent, apart from `time`, which falls back to when the server first saw the workflow.
         ...(next.time ?? old?.started ? { started: next.time ?? old.started } : {}),
-        ...next, p, m, machine: machine.id, time: next.time ?? old?.time ?? now, updated: moved ? now : old.updated, docs: old?.docs ?? [],
+        ...next, p, m, machine: machine.id, src, time: next.time ?? old?.time ?? now, updated: moved ? now : old.updated, seen: now, docs: old?.docs ?? [],
         planTasks: next.planWaiting ? payload.planTasks : 0
       });
     }
     // The window works on one workflow: an unfinished one it no longer reports was replaced.
     for (const [key, workflow] of this.workflows) {
-      if (workflow.machine === machine.id && workflow.p === p && key !== current && !workflow.closed && workflow.stage < workflow.stages.length) workflow.closed = true;
+      if (!own(workflow) || key === current || !openFlow(workflow)) continue;
+      if (elsewhere.has(workflow.id)) workflow.seen = now;
+      else workflow.closed = true;
     }
 
     let documents = 0;
@@ -484,8 +504,7 @@ class Store {
       const hash = createHash('sha256').update(document.text).digest('hex').slice(0, 16), known = workflow.docs.find(item => item.name === document.name);
       if (known?.hash === hash) continue;
       const file = this.documentFile(key, document.name);
-      mkdirSync(join(file, '..'), { recursive: true, mode: 0o700 });
-      writeFileSync(file, document.text, { mode: 0o600 });
+      replaceFile(file, document.text);
       const entry = { name: document.name, size: Buffer.byteLength(document.text), time: now, hash };
       workflow.docs = [...workflow.docs.filter(item => item.name !== document.name), entry];
       documents++;
@@ -495,34 +514,72 @@ class Store {
 
     let entries = 0;
     for (const entry of payload.audit) {
-      const key = `${machine.id}|${entry.t}|${entry.source}|${entry.action}`;
+      const key = auditKey(m, entry);
       if (this.auditKeys.has(key)) continue;
       this.auditKeys.add(key);
       this.audit.push({ ...entry, m, machine: machine.id, w: machine.w });
       entries++;
     }
     if (entries) this.audit.sort((a, b) => a.t - b.t);
-    this.takeOffers(machine, p, payload.offers ?? [], now);
-    this.answer(machine, payload.decided ?? [], now);
+    this.takeOffers(machine, p, payload.offers ?? [], now, src);
+    this.answer(machine, payload.decided ?? [], now, src);
     this.save();
     return { runs: payload.runs.length, workflow: Boolean(payload.workflow), documents, audit: entries, log: logged };
   }
 
   /**
-   * Keeps the newest offers of one machine for one project. Only these can be said yes to; an offer it no longer
+   * A run is in one project. One that a project has for the first time may be in another one of the same workspace: from before its folder was a
+   * project, or before that folder had its git remote. It comes along with its log, so it shows once and what it used is counted once.
+   * Only for a machine that says which workspace it is: with an older xDev AI everything stays as it was.
+   */
+  takeRun(key, id, p, m) {
+    const { w } = this.projects.get(p);
+    for (const project of this.projects.values()) {
+      const from = `${project.id}/${m}/${id}`, run = project.id !== p && project.w === w ? this.runs.get(from) : undefined;
+      if (!run) continue;
+      // The log first: when it cannot be moved, nothing has changed yet.
+      if (existsSync(this.logFile(from))) moveFile(this.logFile(from), this.logFile(key));
+      this.runs.delete(from);
+      this.tails.delete(from);
+      return run;
+    }
+    return undefined;
+  }
+
+  /**
+   * Whether something kept is of the window that sends now. Windows of one computer share a token, so each says which workspace it is; VS Code
+   * and the daemon say the same for the same one. Where one side has no source, from an older xDev AI or an older server, the machine decides.
+   */
+  sameSource(item, machine, src) {
+    return src && item.src ? item.src === src && item.m === machine.owner : item.machine === machine.id;
+  }
+
+  /**
+   * Keeps the newest offers of one window for one project. Only these can be said yes to; an offer it no longer
    * sends is remembered as gone for a while, so a late yes is told the offer changed rather than that it never was.
    */
-  takeOffers(machine, p, offers, now) {
-    const key = `${machine.id}/${p}`, old = this.offers.get(key), ids = new Set(offers.map(offer => offer.id));
-    const gone = [...(old?.list ?? []).map(({ id, kind }) => ({ id, kind })), ...(old?.gone ?? [])].filter((item, index, all) => !ids.has(item.id) && all.findIndex(other => other.id === item.id) === index).slice(0, 100);
-    if (!offers.length && !gone.length) this.offers.delete(key);
-    else this.offers.set(key, { machine: machine.id, m: machine.owner, w: machine.w, p, at: now, list: offers, gone });
+  takeOffers(machine, p, offers, now, src) {
+    const next = { machine: machine.id, src, m: machine.owner, w: machine.w, p, at: now, list: offers }, ids = new Set(offers.map(offer => offer.id));
+    const old = [...this.offers].filter(([, entry]) => entry.p === p && this.sameSource(entry, machine, src));
+    const gone = [...old.flatMap(([, entry]) => entry.list.map(({ id, kind }) => ({ id, kind }))), ...old.flatMap(([, entry]) => entry.gone)].filter((item, index, all) => !ids.has(item.id) && all.findIndex(other => other.id === item.id) === index).slice(0, 100);
+    // VS Code and the daemon of one computer hold the same runs and take turns: an offer is of the one that sent it last, and so is
+    // a yes that the other one has not fetched.
+    for (const [key] of old) this.offers.delete(key);
+    for (const [other, entry] of this.offers) {
+      if (entry.p !== p || entry.m !== machine.owner || entry.w !== machine.w || !entry.list.some(offer => ids.has(offer.id))) continue;
+      entry.list = entry.list.filter(offer => !ids.has(offer.id));
+      if (!entry.list.length && !entry.gone.length) this.offers.delete(other);
+    }
+    for (const decision of this.decisions) {
+      if (decision.state === 'waiting' && decision.p === p && decision.m === machine.owner && decision.w === machine.w && ids.has(decision.offer)) Object.assign(decision, { machine: machine.id, src });
+    }
+    if (offers.length || gone.length) this.offers.set(offersKey(next), { ...next, gone });
   }
 
   /** What a machine says it did with decisions: done, or refused with its reason. A decision is answered once. */
-  answer(machine, decided, now) {
+  answer(machine, decided, now, src) {
     for (const item of decided) {
-      const decision = this.decisions.find(entry => entry.id === item.id && entry.machine === machine.id);
+      const decision = this.decisions.find(entry => entry.id === item.id && entry.machine === machine.id && (!entry.src || entry.src === src));
       if (!decision || decision.state === 'done' || decision.state === 'refused') continue;
       decision.state = item.ok ? 'done' : 'refused';
       decision.result = { ok: item.ok, message: item.message, t: now };
@@ -539,18 +596,26 @@ class Store {
     }
   }
 
+  /** When the window of these offers last sent this project; an older xDev AI does not say which window it is, and its machine counts. */
+  offersSent(entry) {
+    return entry.src ? entry.at : this.machines.get(entry.machine)?.last ?? 0;
+  }
+
   /**
    * The offer with this id among the newest ones of the machines `user` may see in the workspace open, with what
    * the machine sent it with; `{ gone }` when the machine sent it before but no longer does.
    */
   findOffer(user, id) {
     const scope = this.scope(user);
+    let past;
     for (const entry of this.offers.values()) {
       if (entry.w !== user.w || !scope.project(entry.p)) continue;
       const offer = entry.list.find(item => item.id === id), gone = entry.gone.find(item => item.id === id);
-      if (offer || gone) return { entry, offer, gone, last: this.machines.get(entry.machine)?.last ?? 0 };
+      const found = { entry, offer, gone, last: this.offersSent(entry) };
+      if (offer) return found;
+      if (gone) past ??= found;
     }
-    return undefined;
+    return past;
   }
 
   /**
@@ -590,7 +655,7 @@ class Store {
   /** Records a yes. The machine that made the offer fetches it; `id` is made by the caller. */
   decide(id, user, { entry, offer }, { from, unchecked, refs }) {
     const decision = {
-      id, offer: offer.id, seal: offer.seal, kind: offer.kind, p: entry.p, m: entry.m, machine: entry.machine, w: entry.w,
+      id, offer: offer.id, seal: offer.seal, kind: offer.kind, p: entry.p, m: entry.m, machine: entry.machine, src: entry.src, w: entry.w,
       ...(offer.run ? { run: offer.run } : {}), ...(offer.plan ? { plan: offer.plan } : {}), ...(offer.workflow ? { workflow: offer.workflow } : {}),
       // Only a yes to a list keeps the refs the person said yes to; any other offer's yes ignores them.
       ...(offer.kind === ALL_KIND && Array.isArray(refs) ? { refs: [...refs] } : {}),
@@ -602,11 +667,17 @@ class Store {
     return decision;
   }
 
-  /** The decisions one machine has to carry out for one project, with their age by this server's clock; each is then taken. */
-  decisionsFor(machine, p) {
+  /** The decisions that wait for one window of a machine, or that it fetched and did not answer yet. The yes to the offer of another window is not for it. */
+  openDecisions(machine, p, src) {
+    return this.decisions.filter(decision => decision.machine === machine && decision.p === p && (!decision.src || decision.src === src)
+      && (decision.state === 'waiting' || decision.state === 'taken'));
+  }
+
+  /** The decisions one window has to carry out for one project, with their age by this server's clock; each is then taken. */
+  decisionsFor(machine, p, src) {
     const now = this.now();
     this.expire(now);
-    const open = this.decisions.filter(decision => decision.machine === machine && decision.p === p && (decision.state === 'waiting' || decision.state === 'taken'));
+    const open = this.openDecisions(machine, p, src);
     for (const decision of open) {
       if (decision.state !== 'waiting') continue;
       decision.state = 'taken';
@@ -627,11 +698,17 @@ class Store {
     return total;
   }
 
-  /** Drops what is older than the time each kind is kept. Documents and the workflows that hold them stay. */
+  /** Ends what is silent for long, and drops what is older than the time each kind is kept. Documents and the workflows that hold them stay. */
   prune() {
     const now = this.now(), events = now - this.keep.eventsDays * dayMs, audit = now - this.keep.auditDays * dayMs, firstDay = dayOf(events);
-    const logs = now - this.keep.logDays * dayMs;
+    const logs = now - this.keep.logDays * dayMs, silent = item => Math.max(item.updated, item.seen ?? 0) < now - silentMs;
     let changed = false;
+    for (const run of this.runs.values()) {
+      if (run.status !== 'active' || !silent(run)) continue;
+      Object.assign(run, { status: 'stopped', state: 'stopped', gone: true, updated: now });
+      changed = true;
+    }
+    for (const workflow of this.workflows.values()) if (openFlow(workflow) && silent(workflow)) changed = workflow.closed = true;
     for (const [key, run] of this.runs) {
       const old = run.status !== 'active' && run.updated < events;
       if (run.log && (old || (run.status !== 'active' && run.updated < logs))) {
@@ -649,7 +726,7 @@ class Store {
     const kept = this.audit.filter(entry => entry.t >= audit);
     if (kept.length !== this.audit.length) {
       this.audit = kept;
-      this.auditKeys = new Set(kept.map(entry => `${entry.machine}|${entry.t}|${entry.source}|${entry.action}`));
+      this.auditKeys = new Set(kept.map(entry => auditKey(entry.m, entry)));
       changed = true;
     }
     // The record of decisions is kept as long as audit entries.
@@ -740,10 +817,10 @@ class Store {
         id: owner, name: names.get(owner) ?? owner, projects: projects.filter(project => project.members.includes(owner)).map(project => project.id), last: lastOf(owner)
       })).sort((a, b) => a.name.localeCompare(b.name)),
       runs: [...this.runs.values()].filter(run => scope.project(run.p)).sort((a, b) => b.time - a.time).slice(0, limits.served.runs)
-        .map(({ groups, acct, counted, machine, gone, log, live, ...run }) => {
+        .map(({ groups, acct, counted, machine, src, gone, seen: _seen, log, live, ...run }) => {
           const key = `${run.p}/${run.m}/${run.id}`, working = run.state === 'working' && live && details;
           return {
-            ...run, key, machine: label(machine), stale: run.status === 'active' && now - seen(machine) > staleMs, lines: details ? log?.seq ?? 0 : 0,
+            ...run, key, machine: label(machine), stale: run.status === 'active' && now - (src ? run.updated : seen(machine)) > staleMs, lines: details ? log?.seq ?? 0 : 0,
             // Which account a step ran on is shown to those who may see that person's accounts.
             steps: scope.machineOf(run.m) ? run.steps : run.steps.map(({ account, ...step }) => step),
             // The wall shows the end of a working step's log; the whole log is asked for by itself.
@@ -751,7 +828,7 @@ class Store {
           };
         }),
       workflows: [...this.workflows.values()].filter(workflow => scope.project(workflow.p)).sort((a, b) => b.updated - a.updated)
-        .map(({ machine, docs, ...workflow }) => ({ ...workflow, key: `${workflow.p}/${workflow.m}/${workflow.id}`, docs: docs.map(({ name, size, time }) => ({ name, size, time })) })),
+        .map(({ machine, src, seen: _seen, docs, ...workflow }) => ({ ...workflow, key: `${workflow.p}/${workflow.m}/${workflow.id}`, docs: docs.map(({ name, size, time }) => ({ name, size, time })) })),
       accounts: [...this.accounts].filter(([, value]) => value.w === user.w && scope.machineOf(value.m)).flatMap(([id, value]) => value.list.map(account => ({ ...account, m: value.m, machine: label(id), at: value.at }))),
       audit: this.audit.filter(entry => entry.w === user.w && scope.machineOf(entry.m)).slice(-limits.served.audit).reverse().map(({ machine, ...entry }) => ({ ...entry, machine: label(machine) })),
       daily: [...this.daily.values()].filter(row => row.day >= firstDay && scope.project(row.p)).map(({ groups, acct, ...row }) => ({
@@ -781,7 +858,7 @@ class Store {
   approvals(user, scope, machines, label, now) {
     this.expire(now);
     const lead = user.role === 'Admin' || user.role === 'Lead';
-    const live = entry => entry.w === user.w && scope.project(entry.p) && machines.has(entry.machine) && now - (this.machines.get(entry.machine)?.last ?? 0) <= staleMs;
+    const live = entry => entry.w === user.w && scope.project(entry.p) && machines.has(entry.machine) && now - this.offersSent(entry) <= staleMs;
     // A list of approve-all is about no one run, workflow or plan: its key is its own id, which no other offer's key is.
     const keyOf = (item, subject) => subject.kind === ALL_KIND ? subject.offer ?? subject.id : `${item.p}/${item.m}/${subject.run ?? subject.workflow ?? subject.plan}`;
     // A stage's draft is a document: it is read by itself from /api/offer, and here only its size is sent.
@@ -792,7 +869,7 @@ class Store {
         .map(offer => ({ ...withoutDraft(offer), key: keyOf(entry, offer), p: entry.p, m: entry.m, machine: label(entry.machine), at: entry.at }))),
       decisions: user.role === 'Viewer' ? [] : this.decisions.filter(decision => decision.w === user.w && scope.project(decision.p) && (lead || decision.m === user.username))
         .slice(-limits.served.decisions).reverse()
-        .map(({ machine, from, w, seal, ...decision }) => ({ ...decision, key: keyOf(decision, decision), machine: label(machine), ...(lead ? { from } : {}) }))
+        .map(({ machine, src, from, w, seal, ...decision }) => ({ ...decision, key: keyOf(decision, decision), machine: label(machine), ...(lead ? { from } : {}) }))
     };
   }
 

@@ -211,6 +211,21 @@ test('check 7: add stores the repository and at most three path prefixes; merge 
   assert.deepEqual([bad.repo, bad.paths, bad.roles, bad.tags], [undefined, undefined, undefined, undefined]);
 });
 
+test('with 200 notes a new one makes room by the oldest, and a merge pushes nothing out: it names what it left', async () => {
+  const memory = new SquadMemory(memento(Array.from({ length: 200 }, (_, index) => ({ id: `n-${index}`, text: `Old ${index}`, source: 'You', pinned: index === 199, time: 1_000 - index }))));
+  assert.deepEqual(await memory.addChecked(['The new fact'], 'Lead'), { added: 1, refused: [], pruned: 0 });
+  const ids = memory.read().map(({ id }) => id);
+  assert.equal(ids.length, 200);
+  assert.equal(memory.read()[0].text, 'The new fact');
+  assert.ok(ids.includes('n-199') && !ids.includes('n-198'), 'the oldest one that is not pinned made room');
+  const left = [], incoming = [{ id: 'x-1', text: 'From the folder', source: 'Lan', time: Date.now() + 5_000 }, { id: 'n-3', text: 'Old 3' }, { id: 'x-2', text: 'Old 4' }];
+  assert.equal(await memory.merge(incoming, undefined, note => left.push(note)), 0);
+  assert.deepEqual(memory.read().map(({ id }) => id), ids);
+  assert.deepEqual(left, [incoming[0]], 'a note that is here already is not left out');
+  await memory.remove('n-3');
+  assert.equal(await memory.merge(incoming), 1);
+});
+
 test('check 8: edit accepts the new fields with limits and refuses a glob that leaves the repository', async () => {
   const memory = new SquadMemory(memento([note('Plain note')]));
   const [{ id }] = memory.read();

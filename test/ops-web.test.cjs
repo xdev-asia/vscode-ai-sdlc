@@ -564,11 +564,50 @@ test('the page works in one workspace at a time: an owner makes one, shares to t
   await page.go('Thư viện');
   await page.until(() => /Conventions/.test(page.text()), 'its library');
   [...document.querySelectorAll('#main tr')].find(row => /Conventions/.test(row.textContent)).querySelector('.acts .danger').click();
-  await page.until(() => !/Conventions/.test(page.text()), 'taking the document back');
+  await page.until(() => /Đã xoá · 1/.test(page.text()), 'taking the document back');
+  assert.deepEqual([...document.querySelectorAll('#main tr')].filter(row => /Conventions/.test(row.textContent)).map(row => Boolean(row.querySelector('.acts'))), [false], 'only the list of removed items names it');
 
   for (const selector of ['img', 'script:not([src])', 'i']) assert.deepEqual([...document.querySelectorAll(`#main ${selector}, #drawer ${selector}, header ${selector}, select ${selector}`)].map(node => node.outerHTML), [], selector);
   assert.equal(page.window.pwned, undefined);
   assert.deepEqual(page.problems, []);
+});
+
+test('the library shows the earlier versions of an item, also of a removed one, as text; an admin takes them away', { timeout: 60_000 }, async t => {
+  const { open, send, ops } = await site(t);
+  await ops.createUser({ username: 'member', name: 'Member', role: 'Member', projects: 'all', password });
+  const change = body => send('/api/machine/library', { v: 1, project, ...body });
+  await change({ memory: { upsert: [{ id: 'n-1', text: 'Note two', source: 'You' }] }, artifacts: { upsert: [{ name: 'Design doc', kind: 'markdown', description: '', content: '# Two' }] } });
+  await change({ memory: { remove: ['n-1'] } });
+  const member = await open();
+  await member.signIn('member');
+  await member.go('Thư viện');
+  await member.until(() => /Đã xoá · 1/.test(member.text()), 'the removed note');
+  const drawer = member.document.getElementById('drawer'), row = pattern => [...member.document.querySelectorAll('#main tr')].find(item => pattern.test(item.textContent));
+  assert.equal(row(/Skill <img/).querySelector('.acts'), null, 'one version: nothing to show');
+  assert.deepEqual([...row(/Design doc/).querySelectorAll('.acts button')].map(button => button.textContent), ['Bản cũ'], 'a member shares nothing');
+  row(/Design doc/).querySelector('.acts button').click();
+  await member.until(() => !drawer.hidden && /Bản 1/.test(drawer.textContent), 'the versions');
+  assert.equal(drawer.querySelector('pre').textContent, hostile);
+  assert.match(drawer.textContent, /đang dùng bản 2/);
+  assert.equal(drawer.querySelector('#versions-forget'), null);
+  row(/Note two/).click();
+  await member.until(() => /không còn trong thư viện/.test(drawer.textContent), 'the versions of the removed note');
+  assert.deepEqual([...drawer.querySelectorAll('summary .t')].map(item => item.textContent), ['Bản 2', 'Bản 1']);
+  assert.match(drawer.textContent, /Note <img/);
+  for (const selector of ['img', 'script', 'i']) assert.equal(drawer.querySelector(selector), null, selector);
+  assert.equal(member.window.pwned, undefined);
+  assert.deepEqual(member.problems, []);
+
+  const admin = await open();
+  await admin.signIn('admin');
+  admin.window.confirm = () => true;
+  await admin.go('Thư viện');
+  await admin.until(() => /Đã xoá · 1/.test(admin.text()), 'the removed note');
+  [...admin.document.querySelectorAll('#main tr')].find(item => /Note two/.test(item.textContent)).click();
+  await admin.until(() => admin.document.getElementById('versions-forget'), 'the button that takes them away');
+  admin.document.getElementById('versions-forget').click();
+  await admin.until(() => !/Đã xoá/.test(admin.text()) && admin.document.getElementById('drawer').hidden, 'the list without it');
+  assert.deepEqual(admin.problems, []);
 });
 
 test('a viewer gets no admin view, no logs, and nothing to open in the library', { timeout: 60_000 }, async t => {

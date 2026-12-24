@@ -6,75 +6,9 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 const { setTimeout: wait } = require('node:timers/promises');
 const { Library } = require('../server/library.cjs');
-const { createOps } = require('../server/ops-server.cjs');
 const { readPayload, PayloadError } = require('../server/store.cjs');
 
-const projectA = 'a'.repeat(16), projectB = 'b'.repeat(16);
-const password = 'correct horse 1';
-
-/** A server on a free port with its own data folder, and a clock the test moves. */
-async function serve(t, dataDir = mkdtempSync(join(tmpdir(), 'xdev-ops-'))) {
-  const clock = { now: Date.parse('2026-12-09T08:00:00Z') };
-  const ops = createOps({ dataDir, scryptN: 1024, log: () => {}, now: () => clock.now });
-  const server = http.createServer(ops.handle);
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  let stopped = false;
-  const stop = async () => {
-    if (stopped) return;
-    stopped = true;
-    ops.close();
-    server.closeAllConnections();
-    await new Promise(resolve => server.close(resolve));
-  };
-  t.after(async () => {
-    await stop();
-    rmSync(dataDir, { recursive: true, force: true });
-  });
-  const base = `http://127.0.0.1:${server.address().port}`;
-  /** One browser: keeps its cookie and sends the header the page sends. */
-  const browser = () => {
-    const jar = { cookie: '' };
-    const call = async (path, body, method, headers = {}) => {
-      const response = await fetch(base + path, {
-        method: method ?? (body ? 'POST' : 'GET'),
-        headers: { 'X-Requested-With': 'xdev-ops', ...(body ? { 'Content-Type': 'application/json' } : {}), ...(jar.cookie ? { Cookie: jar.cookie } : {}), ...headers },
-        body: body ? JSON.stringify(body) : undefined
-      });
-      const set = response.headers.get('set-cookie');
-      if (set) jar.cookie = set.split(';')[0];
-      return { status: response.status, data: await response.json().catch(() => null), headers: response.headers };
-    };
-    call.jar = jar;
-    return call;
-  };
-  /** One machine: sends with its token. */
-  const machine = token => async (path, body) => {
-    const response = await fetch(base + path, {
-      method: body ? 'POST' : 'GET', headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined
-    });
-    return { status: response.status, data: await response.json().catch(() => null) };
-  };
-  return { ops, base, clock, dataDir, browser, machine, stop };
-}
-
-async function withAdmin(t, dataDir) {
-  const site = await serve(t, dataDir);
-  const admin = site.browser();
-  const made = await admin('/api/setup', { code: site.ops.setupCode(), username: 'admin', name: 'Quản trị', password });
-  assert.equal(made.status, 200);
-  const addUser = async (username, role, projects) => {
-    assert.equal((await admin('/api/admin/users', { username, name: username.toUpperCase(), role, password, ...(projects ? { projects } : {}) })).status, 200);
-    const page = site.browser();
-    assert.equal((await page('/api/login', { username, password })).status, 200);
-    return page;
-  };
-  const addMachine = async (owner, label = `${owner}-pc`) => {
-    const { data } = await admin('/api/admin/machines', { label, owner });
-    assert.match(data.token, /^xdo_[A-Za-z0-9_-]{43}$/);
-    return { id: data.machine.id, token: data.token, send: site.machine(data.token) };
-  };
-  return { ...site, admin, addUser, addMachine };
-}
+const { serve, withAdmin, projectA, projectB, password } = require('./ops-site.cjs');
 
 function picture(now, project, extra = {}) {
   return {
@@ -1593,6 +1527,47 @@ test('a decision waits ten minutes; the record of decisions is kept with the aud
   await again.site.stop();
 });
 
+test('a yes that waits goes to the other host of the person also when the token of the first one is withdrawn', async t => {
+  const { clock, admin, addUser, addMachine } = await withAdmin(t);
+  const linh = await addUser('linh', 'Member'), code = await addMachine('linh'), page = await addMachine('linh', 'linh-pc (xDev AI web)');
+  await addUser('khoa', 'Member');
+  const other = await addMachine('khoa'), offers = offered(), shot = () => picture(clock.now, projectA, { offers });
+  await code.send('/api/ingest', shot());
+  assert.equal((await linh('/api/decide', { offer: offers[0].id, seal: offers[0].seal })).status, 200);
+  assert.equal((await admin(`/api/admin/machines/${code.id}`, undefined, 'DELETE')).status, 200);
+  clock.now += 5_000;
+  const waiting = async machine => (await machine.send(`/api/machine/decisions?project=${projectA}`)).data.decisions.map(({ offer }) => offer);
+  // Another person with the same offer gets nothing.
+  await other.send('/api/ingest', shot());
+  assert.deepEqual(await waiting(other), []);
+  await page.send('/api/ingest', shot());
+  assert.deepEqual(await waiting(page), [offers[0].id]);
+});
+
+test('when another host of the same person goes on with a project, its offers and the yes that waits are its own, and an entry of the log is there once', async t => {
+  const { clock, addUser, addMachine } = await withAdmin(t);
+  const linh = await addUser('linh', 'Member'), code = await addMachine('linh'), page = await addMachine('linh', 'linh-pc (xDev AI web)');
+  const offers = offered(), shot = () => picture(clock.now, projectA, { offers });
+  const log = shot();
+  assert.equal((await code.send('/api/ingest', log)).status, 200);
+  assert.equal((await linh('/api/decide', { offer: offers[0].id, seal: offers[0].seal })).status, 200);
+  // VS Code closes before it asks; the page sends the same offers.
+  clock.now += 5_000;
+  assert.equal((await page.send('/api/ingest', { ...shot(), audit: log.audit })).status, 200);
+  const state = (await linh('/api/state')).data;
+  assert.deepEqual([...new Set(state.offers.map(({ machine }) => machine))], ['linh-pc (xDev AI web)']);
+  assert.equal(state.offers.length, offers.length);
+  assert.equal(state.audit.length, log.audit.length);
+  assert.equal((await linh('/api/decide', { offer: offers[1].id, seal: offers[1].seal })).status, 200);
+  const waiting = async machine => (await machine.send(`/api/machine/decisions?project=${projectA}`)).data.decisions.map(({ offer }) => offer);
+  assert.deepEqual(await waiting(code), []);
+  assert.deepEqual(await waiting(page), [offers[0].id, offers[1].id]);
+  // One that a machine has taken is not started on another.
+  clock.now += 1_000;
+  await code.send('/api/ingest', shot());
+  assert.deepEqual(await waiting(code), []);
+});
+
 test('a user of another workspace sees no offer and cannot decide one', async t => {
   const site = await withAdmin(t), { admin, clock } = site;
   const second = (await admin('/api/admin/workspaces', { name: 'Team B' })).data.workspace.id;
@@ -1659,6 +1634,7 @@ test('the site installs as an app: the manifest, the worker, and the icons are s
   // Kubernetes gets every file the site serves, and the server's push module.
   const kustomization = readFileSync(join(__dirname, '..', 'server', 'kustomization.yaml'), 'utf8');
   // A checkout on Windows may end the lines with \r\n.
+  for (const name of readdirSync(join(__dirname, '..', 'server')).filter(file => file.endsWith('.cjs') && file !== 'demo.cjs')) assert.match(kustomization, new RegExp(`- ${name.replace('.', '\\.')}\\r?\\n`), name);
   for (const name of readdirSync(join(__dirname, '..', 'server', 'public'))) assert.match(kustomization, new RegExp(`- public/${name.replace('.', '\\.')}\\r?\\n`), name);
   assert.match(kustomization, /- push\.cjs\r?\n/);
 });

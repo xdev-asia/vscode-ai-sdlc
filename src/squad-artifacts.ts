@@ -45,6 +45,8 @@ export interface SquadArtifact {
   author: string;
   /** The Squad run it came from, if any. */
   run?: string;
+  /** The repositories it tells of, where Squad knows them: it is sent to the operations web only when the folder of each is. */
+  repos?: string[];
   time: number;
   updated: number;
   /** How many times it was saved. */
@@ -83,6 +85,9 @@ export function artifactLink(input: unknown): string | undefined {
   return url.toString();
 }
 
+/** Says whether the artifact that is here now, if any, is the one a change was made for. */
+export type StillThere = (there: { kind: ArtifactKind; description: string; content: string } | undefined) => boolean;
+
 /**
  * Documents every account of a project can read and write: a design, a report, a spec. A page published on
  * claude.ai belongs to the account that made it, so the content is kept here and the page is only linked.
@@ -114,6 +119,15 @@ export class SquadArtifacts {
     }
   }
 
+  /** Whether the list of artifacts can be read. `list` gives none for a lost or damaged one, which must not look like artifacts that were deleted. */
+  async readable(): Promise<boolean> {
+    try {
+      return Array.isArray(JSON.parse(await readFile(join(this.dir, 'index.json'), 'utf8')));
+    } catch {
+      return false;
+    }
+  }
+
   /** The file that holds an artifact's content, for a worker to read. */
   file(artifact: Pick<SquadArtifact, 'id' | 'kind'>): string {
     return join(this.dir, `${artifact.id}.${extensions[artifact.kind]}`);
@@ -137,10 +151,12 @@ export class SquadArtifacts {
 
   /**
    * Adds an artifact, or replaces the one with the same name. `quiet` is for a copy that came from a sync: listeners are not told.
+   * With `still`, the text is taken as it is, also without a description, and only when the artifact here is the one that was looked at.
    * The name prefix `Digest: ` is reserved for `saveDigest`: no other caller can create or replace a digest.
+   * `repos` are the repositories the text tells of; null when they are not known. Without it they stay as they were.
    */
-  async save(input: ArtifactInput, author: string, run?: string, quiet = false): Promise<SquadArtifact> {
-    return this.put(input, author, run, quiet);
+  async save(input: ArtifactInput, author: string, run?: string, quiet = false, still?: StillThere, repos?: readonly string[] | null): Promise<SquadArtifact> {
+    return this.put(input, author, run, quiet, undefined, still, repos);
   }
 
   /**
@@ -166,7 +182,7 @@ export class SquadArtifacts {
     });
   }
 
-  private async put(input: ArtifactInput, author: string, run: string | undefined, quiet: boolean, finished?: (planId: string) => boolean): Promise<SquadArtifact> {
+  private async put(input: ArtifactInput, author: string, run: string | undefined, quiet: boolean, finished?: (planId: string) => boolean, still?: StillThere, repos?: readonly string[] | null): Promise<SquadArtifact> {
     const name = nameOf(input?.name);
     if (!finished && isDigestName(name)) throw new Error(`The name prefix “${digestPrefix}” is reserved for the spec digests Squad makes. Choose another name.`);
     const content = typeof input?.content === 'string' ? input.content : '';
@@ -178,6 +194,7 @@ export class SquadArtifacts {
     const by = author.replace(/\s+/g, ' ').trim().slice(0, 60) || 'Unknown';
     const artifact = await this.update(async artifacts => {
       const existing = artifacts.find(item => item.name.toLowerCase() === name.toLowerCase());
+      if (still) await this.check(existing, name, still);
       // Never replace someone's artifact: a digest of the same name is skipped, and the prompt keeps its digest.
       if (existing && finished && existing.author !== digestAuthor) throw new Error(`“${existing.name}” is not a digest made by Squad (another author saved it), so it is left as it is.`);
       if (!existing && finished) {
@@ -191,15 +208,15 @@ export class SquadArtifacts {
         }
       }
       if (!existing && artifacts.length >= artifactLimit) throw new Error(`A project keeps ${artifactLimit} artifacts. Remove one first.`);
-      const now = Date.now();
+      const now = Date.now(), about = repos === undefined ? existing?.repos : repos;
       const next: SquadArtifact = {
         id: existing?.id ?? randomUUID(), name, kind: kind ?? existing?.kind ?? 'markdown',
-        description: description || existing?.description || '', author: by, time: existing?.time ?? now, updated: now,
+        description: description || (still ? '' : existing?.description) || '', author: by, time: existing?.time ?? now, updated: now,
         version: (existing?.version ?? 0) + 1, size: content.length,
         // A save without a link keeps the page only for its own author, who can update that page. When another
         // account replaces the content, the page still shows the old document, so the link is dropped.
         ...(link ?? (existing?.author === by ? existing.link : undefined) ? { link: link ?? existing?.link } : {}),
-        ...(run ?? existing?.run ? { run: run ?? existing?.run } : {})
+        ...(run ?? existing?.run ? { run: run ?? existing?.run } : {}), ...(about ? { repos: [...about] } : {})
       };
       if (existing && existing.kind !== next.kind) await rm(this.file(existing), { force: true });
       await writeFile(this.file(next), content, 'utf8');
@@ -230,10 +247,22 @@ export class SquadArtifacts {
     return saved;
   }
 
-  async remove(key: unknown): Promise<void> {
+  /** How many artifacts with a new name can still be saved. */
+  async room(): Promise<number> {
+    return Math.max(0, artifactLimit - (await this.list()).length);
+  }
+
+  /** Whether the artifact here is still the one a sync looked at, asked while no other change can come in between. */
+  private async check(artifact: SquadArtifact | undefined, name: string, still: StillThere): Promise<void> {
+    const content = artifact && await readFile(this.file(artifact), 'utf8').catch(() => '');
+    if (!still(artifact && { kind: artifact.kind, description: artifact.description ?? '', content: content ?? '' })) throw new Error(`“${name}” changed meanwhile.`);
+  }
+
+  async remove(key: unknown, still?: StillThere): Promise<void> {
     const artifact = await this.find(key);
     await this.update(async artifacts => {
       const index = artifacts.findIndex(item => item.id === artifact.id);
+      if (still) await this.check(artifacts[index], artifact.name, still);
       if (index >= 0) artifacts.splice(index, 1);
       await rm(this.file(artifact), { force: true });
     });

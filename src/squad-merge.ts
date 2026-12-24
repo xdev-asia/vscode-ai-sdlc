@@ -15,7 +15,7 @@ import { noRoomFrom } from './squad-plan';
 import { retryLine, retryRaise, retryRung } from './squad-worker';
 import { isDelivered } from './squad-templates';
 import {
-  addGate, claudeAgent, disposableRun, gitAnswer, insertSteps, inVsCode, keptRuns, runLimit, runName, shorten, type CombinedRun, type GateOrigin, type RunRecord,
+  addGate, claudeAgent, disposableRun, gitAnswer, insertSteps, inVsCode, keptRuns, runLimit, runName, setRuns, shorten, type CombinedRun, type GateOrigin, type RunRecord,
   type RunStep, type RunTree, type StartedRun, type Thread, type WorkerHost
 } from './squad-types';
 
@@ -130,11 +130,11 @@ export async function combine(chat: SquadChat, input: unknown, signal?: AbortSig
     const request = `Combine: ${results.map(result => result.title).join('; ')}`;
     const record: RunRecord = {
       id: runId, request, title: `Combine ${merged.length} changes`, prompt: shorten(`Combined: ${summary}`, 500), time: Date.now(), status: 'active',
-      approver: sources[0].approver ?? 'human', costUsd: 0, sessions: [], steps, trees, combined: results
+      approver: sources[0].approver ?? 'human', ...(sources[0].autoApprove ? { autoApprove: true } : {}), costUsd: 0, sessions: [], steps, trees, combined: results
     };
     await chat.write(state => {
-      state.runs = keptRuns([record, ...(state.runs ?? [])]);
-      for (const saved of state.runs) if (merged.some(result => result.run === saved.id)) saved.combinedInto = runId;
+      setRuns(state, keptRuns([record, ...(state.runs ?? [])]));
+      for (const saved of state.runs ?? []) if (merged.some(result => result.run === saved.id)) saved.combinedInto = runId;
       state.entries.push({
         author: 'Squad', run: runId,
         text: `Combined ${merged.length} of ${results.length} runs on branch ${trees[0].branch}, in a separate worktree; your checkout is not changed.${left.length
@@ -347,7 +347,8 @@ export async function gateBy(
   if (asked && folder) names?.set(folder, asked);
   const read = await asked;
   const by = origin.auto ? '' : (origin.by ?? read ?? '').replace(/\s+/g, ' ').trim().slice(0, 100);
-  return { from: origin.from, ...(origin.client ? { client: origin.client.slice(0, 100) } : {}), ...(origin.auto ? { auto: true } : {}), ...(by ? { by } : {}), ...(origin.via ? { via: origin.via } : {}) };
+  const from = origin.from === 'vscode' ? host?.here ?? 'vscode' : origin.from;
+  return { from, ...(origin.client ? { client: origin.client.slice(0, 100) } : {}), ...(origin.auto ? { auto: true } : {}), ...(by ? { by } : {}), ...(origin.via ? { via: origin.via } : {}) };
 }
 
 /** The folder of a run's repository, where git is asked who the person is. */

@@ -1,12 +1,16 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { AuditLog } from '../audit';
 import { DaemonAccounts } from './accounts';
 import { loadOrCreateKey, redact, Sessions, sessionsFile } from './auth';
 import { logCrashes } from './crash-log';
 import { createDaemonServer, type DaemonServer } from './http';
-import { daemonFile, defaultPort, lockFile, type DaemonInfo } from './paths';
+import { bootFile, daemonFile, defaultPort, lockFile, makeDataFolder, type DaemonInfo } from './paths';
+import { ProjectCores } from './project-core';
 import { DaemonProjects } from './projects';
+import { FileSecrets } from './secrets';
 import { DaemonSettings } from './settings';
+import { ShellUi } from './shell-ui';
 import { DaemonTerminals } from './terminals';
 
 /** The daemon process (spec part 3.1): one per user per computer, a lock file and a port file in the data folder. */
@@ -38,6 +42,8 @@ export interface RunningDaemon {
   accounts: DaemonAccounts;
   /** The projects of the page and their trust (`projects.json`, `trust.json`). */
   projects: DaemonProjects;
+  /** Squad and MCP of the projects the page has open. */
+  cores: ProjectCores;
   /** Resolves when the daemon has stopped, by `stop()` or by `/local/stop`. */
   stopped: Promise<void>;
   stop(): Promise<void>;
@@ -54,50 +60,87 @@ function alive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
 }
 
-/** Takes the data folder's lock, or throws when a live daemon holds it. */
+/** A live daemon holds the lock of the data folder. Its process ends with `alreadyRunsCode`, after which systemd does not start it again. */
+export class DaemonRuns extends Error {}
+export const alreadyRunsCode = 4;
+
+/** The id Linux gives each start of the computer; undefined elsewhere. */
+function bootId(): string | undefined {
+  try {
+    return readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether a lock is from before the computer started, as after a power cut: its number can belong to any program now. The id is in a file of its own,
+ * because an older version reads the whole lock as a number. Not by the time of the file: a clock that is set after the start would make a new lock look old.
+ */
+function fromEarlierBoot(data: string, holder: number): boolean {
+  const now = bootId();
+  if (!now) return false;
+  try {
+    const kept = JSON.parse(readFileSync(join(data, bootFile), 'utf8')) as { pid?: unknown; boot?: unknown } | null;
+    return kept?.pid === holder && typeof kept.boot === 'string' && kept.boot !== now;
+  } catch {
+    return false;
+  }
+}
+
+/** Takes the data folder's lock, or throws `DaemonRuns` when a live daemon holds it. */
 function lock(data: string): void {
-  const path = join(data, lockFile);
+  const path = join(data, lockFile), boot = bootId();
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       writeFileSync(path, String(process.pid), { flag: 'wx' });
+      if (boot) writeFileSync(join(data, bootFile), JSON.stringify({ pid: process.pid, boot }));
       return;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       const holder = Number(readFileSync(path, 'utf8').trim());
-      if (holder && holder !== process.pid && alive(holder)) throw new Error(`An xDev AI daemon already runs for ${data} (process ${holder}).`);
+      if (holder && holder !== process.pid && alive(holder) && !fromEarlierBoot(data, holder)) throw new DaemonRuns(`An xDev AI daemon already runs for ${data} (process ${holder}).`);
       rmSync(path, { force: true });
     }
   }
   throw new Error(`Could not take the lock ${path}.`);
 }
 
+function unlock(data: string): void {
+  rmSync(join(data, bootFile), { force: true });
+  rmSync(join(data, lockFile), { force: true });
+}
+
 export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon> {
   const data = options.data;
-  mkdirSync(data, { recursive: true });
+  makeDataFolder(data);
   lock(data);
   const log = (line: string) => (options.log ?? (text => process.stderr.write(`${text}\n`)))(redact(line));
   let server: DaemonServer | undefined;
   let terminals: DaemonTerminals | undefined;
+  let cores: ProjectCores | undefined;
   try {
     const key = loadOrCreateKey(data);
     const sessions = new Sessions(join(data, sessionsFile), { log, ...(options.now ? { now: options.now } : {}) });
     const version = packageVersion();
-    if (options.ptyHost !== false) terminals = new DaemonTerminals({ dataFolder: data, key, log, ...(options.ptyHost ?? {}) });
+    const settings = new DaemonSettings({ dataFolder: data });
+    if (options.ptyHost !== false) terminals = new DaemonTerminals({ dataFolder: data, key, log, hostPort: () => settings.terminalPort(), ...(options.ptyHost ?? {}) });
     let finish!: () => void;
     const stopped = new Promise<void>(resolve => { finish = resolve; });
     let stopping: Promise<void> | undefined;
     const stop = () => (stopping ??= (async () => {
+      // The workers of the projects end with the daemon, as they do with a window.
+      await cores?.dispose();
       // The control connection closes; the pty host and its terminals keep running (part 3.5).
       await terminals?.dispose();
       await server!.close();
       const info = join(data, daemonFile);
       try { if (existsSync(info) && JSON.parse(readFileSync(info, 'utf8')).pid === process.pid) rmSync(info, { force: true }); } catch { /* left for the next start */ }
-      rmSync(join(data, lockFile), { force: true });
+      unlock(data);
       log('daemon: stopped');
       finish();
     })());
     const mediaFolder = options.mediaFolder ?? join(__dirname, '..', '..', 'media');
-    const settings = new DaemonSettings({ dataFolder: data });
     const projects = new DaemonProjects({ dataFolder: data });
     const accounts = new DaemonAccounts({ dataFolder: data, mediaFolder, settings, projects, terminals });
     const context = {
@@ -109,6 +152,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     server = createDaemonServer(context);
     const sockets = server.sockets;
     if (terminals) terminals.onEvent = event => sockets.broadcast('events', event);
+    const ui = new ShellUi(sockets);
+    if (terminals) terminals.onShow = terminal => ui.navigate('terminals', { terminal });
+    cores = new ProjectCores({
+      dataFolder: data, mediaFolder, version, settings, projects, accounts, secrets: new FileSecrets(data), terminals, audit: new AuditLog(join(data, 'audit', 'audit.jsonl')), sockets, ui, log
+    });
     const preferred = options.port ?? defaultPort;
     let port: number;
     try {
@@ -125,11 +173,14 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     // The pty host needs the daemon's port: it accepts terminal streams only from the shell's origin http://127.0.0.1:<P>.
     // A daemon whose pty host cannot start still serves its page; the terminals API answers 503 and tries again.
     await terminals?.start(port).catch((error: unknown) => log(`terminals: ${error instanceof Error ? error.message : String(error)}`));
-    return { port, server, terminals, settings, accounts, projects, stopped, stop };
+    // The projects that are sent to the operations web go on without a page. A project that cannot be opened now is opened by its page.
+    void cores.openConnected().catch((error: unknown) => log(`operations web: ${error instanceof Error ? error.message : String(error)}`));
+    return { port, server, terminals, settings, accounts, projects, cores, stopped, stop };
   } catch (error) {
+    await cores?.dispose().catch(() => undefined);
     await terminals?.dispose().catch(() => undefined);
     await server?.close().catch(() => undefined);
-    rmSync(join(data, lockFile), { force: true });
+    unlock(data);
     throw error;
   }
 }
@@ -145,7 +196,7 @@ async function main(argv: string[]): Promise<void> {
   if (!data) throw new Error('--data is required.');
   const port = argument(argv, '--port');
   const logFile = join(data, 'daemon.log');
-  mkdirSync(data, { recursive: true });
+  makeDataFolder(data);
   const log = (line: string) => { try { appendFileSync(logFile, `${new Date().toISOString()} ${redact(line)}\n`); } catch { /* no log */ } };
   logCrashes(process, log);
   const daemon = await startDaemon({ data, port: port === undefined ? undefined : Number(port), log });
@@ -154,8 +205,9 @@ async function main(argv: string[]): Promise<void> {
 }
 
 if (require.main === module) {
-  main(process.argv.slice(2)).catch(error => {
+  // It ends at once when it has stopped: `xdev-ai stop` waits for that where systemd starts it.
+  main(process.argv.slice(2)).then(() => process.exit(0), error => {
     process.stderr.write(`${redact(String(error?.message ?? error))}\n`);
-    process.exit(1);
+    process.exit(error instanceof DaemonRuns ? alreadyRunsCode : 1);
   });
 }

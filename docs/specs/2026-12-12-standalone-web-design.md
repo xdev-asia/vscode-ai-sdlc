@@ -21,7 +21,7 @@ The extension keeps working. Both are hosts of one core.
 ## Non-goals
 
 - A desktop app (Electron, Tauri) or an app store package.
-- Exposing the daemon on the network. It listens on the loopback address only (part 3.10). Use from a phone goes through the paths that exist today (part 1.1).
+- Exposing the daemon on the network. It listens on the loopback address only (part 3.10). Use from a phone goes through the paths that exist today (part 1.1). Changed on 2026-12-22: `docs/specs/2026-12-22-standalone-server-design.md` adds an SSH tunnel first and a public address later.
 - An editor. The page shows files and diffs read-only, and offers to open a file in the editor the user names.
 - The VS Code language model features: the `@xdev` chat participant, the Squad tools for VS Code's agent mode, and the API profiles as chat models (part 2).
 - Merging the daemon with the operations web in `server/` (part 4).
@@ -77,22 +77,22 @@ The core already reaches the host through interfaces in several places: `WorkerH
 | `accounts.ts` | 90 | `SecretStorage` type | Unchanged; given a `HostSecrets` | 3 |
 | `ai-terminal.ts` | 724 | terminals and profile providers, `creationOptions.env` (terminal id `:186-191`, account removal `:415-421`), exit reasons (`:640-650`), accounts tree, status bar, 9 commands, dialogs, `workspaceState` (open terminals), `globalStorageUri`, `asAbsolutePath` (quota hook), `uiKind`, `remoteName`, save and open dialogs | Split: launch options (CLI, arguments, env, `.cmd` wrapping, quota hook, session resume) move to a pure `terminal-launch.ts`; the rest becomes the VS Code adapter and the daemon's terminal service | 0a |
 | `chat-model-provider.ts` | 41 | `lm.registerLanguageModelChatProvider` | Not ported | |
-| `command-agreement-command.ts` | 544 | settings `inspect` per level, `workspaceState`, `SecretStorage` (hash key), trust, dialogs | Logic over ports; a page lists the commands to agree to | 3 |
+| `command-agreement-command.ts` | 544 | settings `inspect` per level, `workspaceState`, `SecretStorage` (hash key), trust, dialogs | Logic over ports; a page lists the commands to agree to. **Built 2026-12-23** ([plan](2026-12-23-page-command-agreement-plan.md)): `command-agreement-ask.ts`, and the Project tab | 3 |
 | `extension.ts` | 292 | activation, API Profiles tree, 7 input boxes, 3 quick picks, messages, `showTextDocument` (audit log), output channel, `secrets.onDidChange`, commands | Stays the VS Code entry; the daemon has its own entry (`src/daemon/main.ts`) | |
-| `knowledge-command.ts` | 371 | settings write (workspace), `workspaceState`, quick pick, progress, trust | Logic over ports | 3 |
-| `mcp.ts` | 605 | settings read and write, `SecretStorage` (token), status bar, quick picks, clipboard, folder events, trust | Logic over ports; confirmations on the page (part 3.9) | 2 |
+| `knowledge-command.ts` | 371 | settings write (workspace), `workspaceState`, quick pick, progress, trust | Logic over ports. **Built 2026-12-23** in `knowledge-manage.ts` ([plan](2026-12-23-team-store-plan.md)) | 3 |
+| `mcp.ts` | 511 | settings read and write, `SecretStorage` (token), status bar, quick picks, clipboard, folder events, trust | Logic over ports; confirmations on the page (part 3.9); **built**: the core takes a `Host`, its VS Code menu and status bar are in `mcp-vscode.ts` (217) | 2 |
 | `notion-command.ts` | 269 | `SecretStorage` (token), input boxes, open dialog, active editor | Logic over ports; "the open file" becomes a file chosen on the page | 3 |
-| `observe-command.ts` | 897 | `workspaceState` (consent, decided ids), `SecretStorage` (link), `openExternal` (sign-in), `hostname()` as the machine label (`:153`), dialogs, settings write | Logic over ports; part 4 | 3 |
+| `observe-command.ts` | 897 | `workspaceState` (consent, decided ids), `SecretStorage` (link), `openExternal` (sign-in), `hostname()` as the machine label (`:153`), dialogs, settings write | Logic over ports; part 4. **Built 2026-12-23** in `observe-link.ts` ([plan](2026-12-23-team-store-plan.md)) | 3 |
 | `overview-command.ts` | 135 | webview panel, terminal events, settings (`:36`, `:46`), `executeCommand` (`:86`, `:91`) | Overview page with `media/overview.js` | 3 |
 | `panel.ts` | 209 | webview panel (chat with an API profile) | Chat page with `media/chat.js` | 3 |
 | `remote-review-command.ts` | 324 | terminals and their exit reason, dialogs, `openExternal` | Over `HostTerminals` and `HostUi` | 3 |
 | `spec-kit-command.ts` | 133 | `createTerminal`, `sendText`, `show`, quick pick | Over `HostTerminals` | 3 |
 | `squad.ts`, `squad-chat.ts`, `squad-customizations.ts`, `squad-memory.ts`, `squad-state.ts` | 123, 986, 159, 127, 99 | `Memento` type | Unchanged; `Memento` becomes a local type of the same shape | 0a |
-| `squad-host.ts` | 136 | settings, trust, one warning | Takes the `Host` | 2 |
-| `squad-messages.ts` | 420 | `executeCommand` (10), modal warnings, `openExternal`, clipboard, `showTextDocument`, open dialog, `vscode.openFolder`, `uriScheme` | Over `HostUi`; `MessageView` is already an interface | 2 |
-| `squad-settings.ts` | 362 | settings, trust, folders, workspace file (33 exported functions; imported only by `squad-host.ts`, `squad-messages.ts`, `squad-view.ts`) | Every function takes the `Host` | 2 |
+| `squad-host.ts` | 160 | settings, trust, one warning | Takes the `Host`; **built** | 2 |
+| `squad-messages.ts` | 531 | `executeCommand` (10), modal warnings, `openExternal`, clipboard, `showTextDocument`, open dialog, `vscode.openFolder`, `uriScheme` | Over `HostUi`; `MessageView` is already an interface; **built** | 2 |
+| `squad-settings.ts` | 552 | settings, trust, folders, workspace file (33 exported functions; imported only by `squad-host.ts`, `squad-messages.ts`, `squad-view.ts`) | Every function takes the `Host`; **built** | 2 |
 | `squad-tools.ts` | 200 | `lm.registerTool` | Not ported | |
-| `squad-view.ts` | 1,931 | webview view, Squad Board panel, 14 commands, settings write, `openTextDocument`, `vscode.diff`, step terminals, dialogs, window state, `secrets.onDidChange` (`:146`), `globalStorageUri` (`squad-state`, `squad-worktrees`, `squad-artifacts`, `team` at `:1166`, `:1194`), `storageUri` | Split: a host-free controller (the `MessageView` methods: merge, push, deploy, health, terminal step, team board) and two thin views, VS Code and web | 2 |
+| `squad-view.ts` | 190 | webview view, Squad Board panel, 14 commands, settings write, `openTextDocument`, `vscode.diff`, step terminals, dialogs, window state, `secrets.onDidChange` (`:146`), `globalStorageUri` (`squad-state`, `squad-worktrees`, `squad-artifacts`, `team` at `:1166`, `:1194`), `storageUri` | Split: a host-free controller (the `MessageView` methods: merge, push, deploy, health, terminal step, team board) and two thin views, VS Code and web; **built**: the rest is `squad-controller.ts` (2,172) | 2 |
 | `stale-window.ts` | 119 | `extensions.onDidChange`, window state | The page reloads itself when the daemon's version changes | 3 |
 | `usage-status.ts` | 212 | status bar, window state, settings, trust; exports the pure `highestUse` and `planLabel` | Pure functions move to `account-usage.ts`, so `mcp-accounts.ts` stops loading `vscode`; the status becomes the page header | 0a |
 | `xdev-participant.ts` | 108 | `chat.createChatParticipant` | Not ported; `xdev-chat.ts` (pure) can back a chat box later | |
@@ -438,7 +438,7 @@ First 0c: the other `*-command.ts` files, `observe-command.ts`, `panel.ts`, `sta
 2. **Shared data with the extension.** Recommended: the daemon offers the extension's global storage folder when it finds one (part 3.7), so accounts and runs are the same; API profiles, the MCP token, and links in VS Code's secret storage are entered again once, and VS Code's user settings are copied with `import-settings`. The other choice is a separate folder.
 3. **Package name and where it is published.** **Decided (reviewer, 2026-12-15): `@xdev-asia/ai-web` on the public npm registry**, built by `scripts/pack-web.cjs` and published by `.github/workflows/publish-web.yml` on a tag `ai-web-v<version>`; the first publish is asked separately. (Was: for example `@xdev-asia/xdev-ai`.)
 4. **Secrets in a `0600` file until phase 4.** Recommended: yes, with a note on the Settings page.
-5. **A remote mode later** (TLS, pairing a phone with a code), or the phone stays with the operations web and Remote Control. Recommended: stay with them; revisit after phase 3.
+5. **A remote mode later** (TLS, pairing a phone with a code), or the phone stays with the operations web and Remote Control. Recommended: stay with them; revisit after phase 3. **Decided (reviewer, 2026-12-22):** `docs/specs/2026-12-22-standalone-server-design.md`.
 6. **Language of the page.** **Decided (reviewer, 2026-12-15): English, kept**, as the extension and the views it reuses.
 7. **The VS Code-only features** (the `@xdev` participant, the tools for VS Code's agent mode, API profiles as chat models) are left out of the daemon. Confirm.
 8. **How the shell is built.** **Decided with the plan of step E, which the reviewer approved on 2026-12-14: React with `@xdev-asia/ui`**, bundled with esbuild into `dist/daemon/web/` (phase 1, step E). (Was: plain TypeScript bundled with esbuild, like `media/`.) The reused views of `media/` stay as they are, in sandboxed frames.

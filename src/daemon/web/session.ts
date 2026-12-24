@@ -227,7 +227,7 @@ export interface EventsHandlers {
  * The `/ws` socket of the page. Each connect proves the daemon first; a close with 4401 (the secret was refused) signs the page
  * out, any other close reconnects after 0.5 s, doubling up to 10 s.
  */
-export function connectEvents(env: SessionEnv, session: StoredSession, handlers: EventsHandlers, link: DaemonLink = new DaemonLink()): { close(): void } {
+export function connectEvents(env: SessionEnv, session: StoredSession, handlers: EventsHandlers, link: DaemonLink = new DaemonLink()): { send(message: Record<string, unknown>): void; close(): void } {
   let retry = 500, closed = false, socket: WebSocket | undefined, timer: ReturnType<typeof setTimeout> | undefined;
   async function connect(): Promise<void> {
     if (closed) return;
@@ -263,6 +263,8 @@ export function connectEvents(env: SessionEnv, session: StoredSession, handlers:
   handlers.onState('connecting');
   void connect();
   return {
+    /** Dropped while the socket is not open: what must be known after a reconnect is said again on `open`. */
+    send(message) { if (socket?.readyState === 1) socket.send(JSON.stringify(message)); },
     close() {
       closed = true;
       if (timer) clearTimeout(timer);

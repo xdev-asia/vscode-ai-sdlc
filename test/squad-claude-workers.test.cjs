@@ -2462,27 +2462,10 @@ test('one read of the setting for each action: what runs is the entry whose stat
   assert.equal(calls.at(-1).command, `docker compose rm -sf db-${short}`);
 });
 
-/** The real gateSettings of src/squad-settings.ts, read with a stand-in VS Code whose settings are `config`. */
-let gateConfig = {};
-function realGate(config) {
-  const Module = require('node:module');
-  const load = Module._load;
-  const noop = () => ({ dispose() {} });
-  const emitter = class { constructor() { this.event = noop; } fire() {} dispose() {} };
-  const base = {
-    EventEmitter: emitter,
-    workspace: {
-      isTrusted: true, workspaceFolders: [], getConfiguration: () => ({ get: key => gateConfig[key] }),
-      onDidChangeConfiguration: noop, onDidGrantWorkspaceTrust: noop, onDidChangeWorkspaceFolders: noop
-    }
-  };
-  const vscode = new Proxy(base, { get: (target, key) => key in target ? target[key] : new Proxy(function () {}, { get: () => noop, apply: noop }) });
-  Module._load = function (name, ...args) { return name === 'vscode' ? vscode : load.call(this, name, ...args); };
-  try {
-    const { gateSettings } = require('../dist/squad-settings.js');
-    return (base, codex) => { gateConfig = config; return gateSettings(base, codex); };
-  } finally { Module._load = load; }
-}
+/** The real settings of src/squad-settings.ts over a host whose xdevAi.squad settings are `config`. */
+const settingsOf = config => require('../dist/squad-settings.js').squadSettings(
+  require('./stub-host.cjs').stubHost({ settings: Object.fromEntries(Object.entries(config).map(([key, value]) => [`xdevAi.squad.${key}`, value])) }));
+const realGate = config => settingsOf(config).gateSettings;
 
 function gateHost(config) {
   const gateSettings = realGate(config);
@@ -2784,9 +2767,7 @@ test('B2 check 5 (view): a stopped step shows Continue and Start over, sends fre
 test('B2 setting: xdevAi.squad.maxContinues is an application setting from 0 to 5, 2 by default, and is read within those bounds', () => {
   const setting = require('../package.json').contributes.configuration.properties['xdevAi.squad.maxContinues'];
   assert.deepEqual([setting.type, setting.default, setting.minimum, setting.maximum, setting.scope], ['integer', 2, 0, 5, 'application']);
-  realGate({});
-  const { maxContinues } = require('../dist/squad-settings.js');
-  const read = value => { gateConfig = value === undefined ? {} : { maxContinues: value }; return maxContinues(); };
+  const read = value => settingsOf(value === undefined ? {} : { maxContinues: value }).maxContinues();
   assert.deepEqual([read(undefined), read(0), read(3), read(9), read(-1), read(2.7), read('x')], [2, 0, 3, 5, 0, 2, 2]);
 });
 

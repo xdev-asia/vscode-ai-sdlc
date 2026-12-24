@@ -1,10 +1,10 @@
 /** The xDev AI MCP tools of accounts (xdevAi.mcp.accountControl): terminal accounts, API profiles, AI terminals, and settings. */
 
 import { chat, providers, type Provider } from './core';
-import { clip, declined, maxWaitSeconds, sharedTextNote, tool, type McpContext } from './mcp-shared';
+import { clip, maxWaitSeconds, sharedTextNote, tool, type McpContext } from './mcp-shared';
 import type { McpTool } from './mcp-transport';
 import { chatPromptLimit, poolModes, workerProviders, type PoolMode } from './squad-chat';
-import { commandBlock } from './squad-services';
+import { commandBlock, visible } from './squad-services';
 import { folderLines, listShownWhole, servicesShownWhole, settingAgreementSentence, settingKind } from './command-agreement';
 import { maxNoteLength, maxTags, terminalProfileId, terminalProviderIds, type TerminalProfile, type TerminalProvider } from './terminal-profiles';
 import { highestUse } from './account-usage';
@@ -70,7 +70,7 @@ export function accountReadTools(ctx: McpContext): McpTool[] {
 /** Tools that change accounts, AI terminals, settings, and API profiles, and xdev_chat: account control manage. */
 export function accountManageTools(ctx: McpContext): McpTool[] {
   const { squad, accounts, profiles, host, findTerminal, describe, list, needs, requireManage, auditArgs, manageTool, confirm, afterYes,
-    transcriptView, viaClient, defer } = ctx;
+    transcriptView, viaClient, defer, declined } = ctx;
   const changedProfile = async (profile: Promise<TerminalProfile>) => {
     const next = await profile;
     host?.changed?.();
@@ -157,7 +157,7 @@ export function accountManageTools(ctx: McpContext): McpTool[] {
       const block = agreement && withFolders ? withFolders.text.replace(/\n\n$/, ` ${settingAgreementSentence}\n\n`) : commands.text;
       // The client sees the first 4,000 characters: what is cut is the JSON after the commands and the sentence that says they run.
       const room = Math.max(200, Math.min(1_500, Math.floor((3_900 - block.length) / 2)));
-      const showCut = (item: unknown) => clip(item === undefined ? '(default)' : JSON.stringify(item, null, 2), room);
+      const showCut = (item: unknown) => clip(item === undefined ? '(default)' : JSON.stringify(item, null, 2).split('\n').map(visible).join('\n'), room);
       return afterYes('settings_set', auditArgs('settings_set', { key, value }), `Change the setting ${String(key)}?`, `${block}From:\n${showCut(change.from)}\n\nTo:\n${showCut(value ?? undefined)}`, agreement ? 'Change Setting and Agree' : 'Change Setting', signal,
         async () => {
           // Checked again: the user may have changed things while this waited.

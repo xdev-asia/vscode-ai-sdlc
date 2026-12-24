@@ -7,6 +7,7 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 const vm = require('node:vm');
 const { createOps } = require('../server/ops-server.cjs');
+const { Push } = require('../server/push.cjs');
 
 const password = 'correct horse 1';
 const project = { id: 'd'.repeat(16), name: 'shop-api' };
@@ -133,6 +134,28 @@ test('the key signs a JWT for the push service that verifies, names the endpoint
   assert.equal(again.ops.push.publicKey, data.key, 'the key pair is kept in the data folder');
   assert.equal(JSON.parse(Buffer.from(again.ops.push.jwt('https://web.push.apple.com').split('.')[1], 'base64url')).sub, 'https://github.com/xdev-asia/vscode-ai-sdlc', 'the default subject names the repository');
   assert.throws(() => createOps({ dataDir, scryptN: 1024, pushSubject: 'ops@example.com' }), /push-subject/);
+});
+
+test('what waits is told once when another host of the same person goes on with the project, and again when it waits anew', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'xdev-push-')), told = new Push(dir, { now: () => Date.parse('2026-12-10T08:00:00Z') });
+  t.after(() => { told.flush(); rmSync(dir, { recursive: true, force: true }); });
+  const hosts = { code: ['page'], page: ['code'], laptop: ['code', 'page'] };
+  const send = (machine, runs, others = hosts[machine]) => told.picture({ machine, others, w: 'w', p: 'p', m: 'linh', project: 'shop', payload: picture(runs) }, () => ['lead']).length;
+  const waits = id => ({ ...run(id, 'waiting'), at: 0 });
+  assert.deepEqual([send('page', []), send('code', []), send('laptop', [])], [0, 0, 0]);
+  assert.equal(send('code', [waits('r1')]), 1);
+  assert.equal(send('page', [waits('r1')]), 0, 'VS Code told of it');
+  assert.equal(send('page', []), 0);
+  assert.equal(send('page', [waits('r1')]), 1, 'it waits again');
+  assert.equal(send('laptop', [waits('r2')]), 1, 'another run on another computer');
+  assert.equal(send('code', [waits('r1')]), 0);
+  // What the page told of was answered before VS Code goes on: when the same step waits again, it is told again.
+  assert.equal(send('page', [waits('r1')]), 0);
+  assert.equal(send('code', [{ ...run('r1', 'working'), at: 0 }]), 0);
+  assert.equal(send('code', [waits('r1')]), 1);
+  // A plan without a workflow has no name of its own: one on the laptop is not the one here.
+  const plan = machine => told.picture({ machine, others: hosts[machine], w: 'w', p: 'p', m: 'linh', project: 'shop', payload: picture([], { planTasks: 3 }) }, () => ['lead']).length;
+  assert.deepEqual([plan('laptop'), plan('code')], [1, 1]);
 });
 
 test('a phone subscribes only with an https endpoint of a known push service, at most ten per person; a viewer may subscribe', async t => {

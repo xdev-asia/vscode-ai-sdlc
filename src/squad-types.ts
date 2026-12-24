@@ -1,5 +1,6 @@
 /** The shared types, constants, and small helpers of Squad's chat (squad-chat.ts) and the modules that hold its methods. */
 import { randomUUID } from 'node:crypto';
+import type { ObserveLine } from './observe-link';
 import type { TeamBoard, TeamMemberSummary } from './team-board';
 import type { Account } from './accounts';
 import type { HolderState } from './git-bash-holder';
@@ -132,6 +133,8 @@ export interface SquadOptions {
   /** 'auto' approves Lead's plan and runs its first step; later steps follow `approver`. */
   planApproval: 'manual' | 'auto';
   approver: Approver;
+  /** The stages of a workflow and the two MCP approvals go on without a person (xdevAi.squad.autoApprove). It brings `planApproval` 'auto' and the approver 'ai'. */
+  autoApprove?: boolean;
   /** 'role' uses each role's account; the others spread worker steps over the account pool. */
   accountPool: PoolMode;
   /** Account names or ids in the pool; empty uses every Claude Code account. A Codex account is in the pool only when named. */
@@ -266,10 +269,11 @@ export const limitMemoryMs = 30 * 60_000;
 export const parallelLimit = 8;
 
 /**
- * Reads the two settings that let a run go on without the user. Automation is opt-in: a value that is
- * unset or unknown means the user approves each plan and starts each step.
+ * Reads the settings that let a run go on without the user. Automation is opt-in: a value that is
+ * unset or unknown means the user approves each plan and starts each step. `autoApprove` decides the other two.
  */
-export function approvalSettings(read: (key: 'planApproval' | 'approver') => unknown): Pick<SquadOptions, 'planApproval' | 'approver'> {
+export function approvalSettings(read: (key: 'planApproval' | 'approver' | 'autoApprove') => unknown): Pick<SquadOptions, 'planApproval' | 'approver' | 'autoApprove'> {
+  if (read('autoApprove') === true) return { planApproval: 'auto', approver: 'ai', autoApprove: true };
   const approver = read('approver');
   return {
     planApproval: read('planApproval') === 'auto' ? 'auto' : 'manual',
@@ -346,6 +350,8 @@ export interface RunStep extends Job {
   problems?: number;
   /** Commands that did not run because Git Bash could not start, over all attempts. */
   shellCrashed?: number;
+  /** Someone who continued the step in a terminal marked it done: they looked at it, and no review did. */
+  marked?: boolean;
   /** The step was added from review feedback on the changes. */
   feedback?: boolean;
   /** What a blocked worker asked, until the step runs again. */
@@ -430,6 +436,8 @@ export interface RunRecord {
   time: number;
   status: 'active' | 'done' | 'stopped';
   approver?: Approver;
+  /** The approver is the one xdevAi.squad.autoApprove brought: once that is off, the steps follow xdevAi.squad.approver again. */
+  autoApprove?: boolean;
   steps: RunStep[];
   trees?: RunTree[];
   /** When the run was committed. */
@@ -475,11 +483,13 @@ export interface GateOrigin {
   client?: string;
   by?: string;
   auto?: boolean;
+  /** The one who said yes named the approver of the run. Without it, "ai" is the choice of xdevAi.squad.autoApprove while that is on. */
+  chosen?: boolean;
   /** The yes was one of an approve-all batch. */
   via?: 'approve-all';
 }
 
-/** A yes that nothing else is said about was given in VS Code, at this computer. */
+/** A yes that nothing else is said about was given in VS Code, at this computer; `WorkerHost.here` names another place. */
 export const inVsCode: GateOrigin = { from: 'vscode' };
 
 /** How a person who said yes on the operations web is named on a gate or a stage, as a teammate on the board is `team: <name>`. */
@@ -499,7 +509,7 @@ export function gitAnswer(read: () => Promise<string | undefined>): Promise<stri
 }
 
 /** Adds a gate to a run. A merge, push, or deploy of a run that is not checked keeps the state and the reasons, as `override` does. */
-export function addGate(saved: RunRecord, kind: RunGate['kind'], who: Pick<RunGate, 'by' | 'from' | 'client' | 'auto' | 'via'>, repo?: string): void {
+export function addGate(saved: RunRecord, kind: RunGate['kind'], who: Pick<RunGate, 'by' | 'from' | 'client' | 'auto' | 'setting' | 'via'>, repo?: string): void {
   // What the run is without the person's earlier yes: that yes is why the gate went ahead, not a check.
   const check = kind === 'plan' ? undefined : runCheckState({ ...saved, override: undefined });
   saved.gates = [...(saved.gates ?? []), {
@@ -640,6 +650,8 @@ export interface ActiveRun {
   claims: Set<string>;
   controller: AbortController;
   signal: AbortSignal;
+  /** `SquadChat.stopSignal()` of the moment this work began. */
+  stop: AbortSignal;
   entries: SquadChatEntry[];
   status: string;
   live?: LiveActivity;
@@ -722,6 +734,8 @@ export interface WorkerHost {
   /** The CLI to start for an account of this provider; Claude Code when none is given. */
   executable(provider?: TerminalProvider): Promise<string>;
   folder(): string | undefined;
+  /** Where a yes that would be recorded as given in VS Code was given, when this host is not VS Code. */
+  here?: 'page';
   /** Worker settings for a role, with the allowed commands of the repository the step works in. */
   settings(role: Role, repo?: string): WorkerSettings;
   /** Lead's settings (`base`) with the model and effort set for the AI review; `codex` for a Codex reviewer. Lead's own when absent. */
@@ -843,6 +857,15 @@ export function disposableRun(record: RunRecord): boolean {
  */
 export function keptRuns(runs: readonly RunRecord[]): RunRecord[] {
   return runs.filter((record, index) => index < runLimit || !disposableRun(record) || (record.services ?? []).some(item => item.started && !item.stopped));
+}
+
+/** Replaces the list of runs. One that leaves it tells its workflow when it began and where it worked: nothing else knows it from then on. */
+export function setRuns(state: Pick<Thread, 'runs' | 'workflow'>, runs: RunRecord[]): void {
+  const { workflow } = state;
+  for (const run of state.runs ?? []) {
+    if (workflow?.runs?.includes(run.id) && !runs.some(kept => kept.id === run.id)) workflow.left = { ...workflow.left, [run.id]: { time: run.time, trees: (run.trees ?? []).map(({ repo }) => ({ repo })) } };
+  }
+  state.runs = runs;
 }
 
 /** When a disposable run last changed: its last merge or push, else when it finished or started. */
@@ -1121,7 +1144,10 @@ export interface SquadObserve {
   /** Sends the picture of this window now and, when the library is shared, syncs it. Throws when not connected. */
   push(): Promise<Record<string, unknown>>;
   /** Syncs skills, Squad memory and shared artifacts with the operations web now. Throws when the library is not shared. */
-  syncLibrary(): Promise<Record<string, unknown>>;
+  /** With `take`, notes of the memory folder that have an earlier text here get the team's. */
+  syncLibrary(take?: boolean): Promise<Record<string, unknown>>;
+  /** What the section Team of the Project tab shows of it. */
+  line?(): Promise<ObserveLine>;
 }
 
 /** Notion for shared documents, in a window where it is registered. */

@@ -1,8 +1,8 @@
 /** The VS Code adapter of the ports in host.ts. It stays: the daemon has its own adapter. */
 import * as vscode from 'vscode';
 import type {
-  Host, HostPaths, HostSettings, HostStore, HostTerminals, HostUi, HostWorkspace,
-  SettingLevel, TerminalEnv, TerminalExitReason, TerminalHandle
+  DiffSide, Host, HostCommands, HostPaths, HostSecrets, HostSettings, HostStore, HostTerminals, HostUi, HostWorkspace,
+  PickItem, PickOptions, SettingLevel, TerminalEnv, TerminalExitReason, TerminalHandle
 } from './host';
 
 function split(key: string): [string, string] {
@@ -16,9 +16,11 @@ function target(level: SettingLevel): vscode.ConfigurationTarget {
 }
 
 function settings(): HostSettings {
+  // The uri VS Code itself has for a folder of the workspace; another one is read from its text.
+  const scopeOf = (folder: string) => vscode.workspace.workspaceFolders?.find(({ uri }) => uri.toString() === folder)?.uri ?? vscode.Uri.parse(folder);
   const configuration = (key: string, folder?: string) => {
     const [section, name] = split(key);
-    return { name, config: vscode.workspace.getConfiguration(section || undefined, folder ? vscode.Uri.parse(folder) : undefined) };
+    return { name, config: vscode.workspace.getConfiguration(section || undefined, folder ? scopeOf(folder) : undefined) };
   };
   return {
     get<T>(key: string, defaultValue?: T) {
@@ -46,7 +48,10 @@ function settings(): HostSettings {
 
 function workspace(): HostWorkspace {
   return {
-    folders: () => (vscode.workspace.workspaceFolders ?? []).map(folder => ({ name: folder.name, path: folder.uri.fsPath, uri: folder.uri.toString() })),
+    folders: () => (vscode.workspace.workspaceFolders ?? []).map(folder => ({
+      name: folder.name, path: folder.uri.fsPath, uri: folder.uri.toString(), local: folder.uri.scheme === 'file'
+    })),
+    name: () => vscode.workspace.name,
     workspaceFile: () => vscode.workspace.workspaceFile?.toString(),
     identity: () => vscode.workspace.workspaceFile?.scheme === 'file' ? vscode.workspace.workspaceFile.toString()
       : vscode.workspace.workspaceFolders?.[0]?.uri.toString(),
@@ -122,6 +127,32 @@ function terminals(): HostTerminals {
   };
 }
 
+/** The options of `showTextDocument`; undefined when there is nothing to say, so that VS Code's own defaults stand. */
+function showOptions({ line, preview, beside }: { line?: number; preview?: boolean; beside?: boolean } = {}): vscode.TextDocumentShowOptions | undefined {
+  const at = line === undefined ? undefined : Math.max(0, line - 1);
+  const options = {
+    ...(preview === undefined ? {} : { preview }),
+    ...(beside ? { viewColumn: vscode.ViewColumn.Beside } : {}),
+    ...(at === undefined ? {} : { selection: new vscode.Range(at, 0, at, 0) })
+  };
+  return Object.keys(options).length ? options : undefined;
+}
+
+/** The items as VS Code draws them: the icon is a part of the label. The others are shown as they are. */
+function shownItems<T extends PickItem>(items: readonly T[]): T[] {
+  return items.map(item => (item.icon ? { ...item, label: `$(${item.icon}) ${item.label}` } : item));
+}
+
+function pickOptions(options: PickOptions | undefined): vscode.QuickPickOptions | undefined {
+  if (!options?.keepOpen) return options;
+  const { keepOpen: _, ...rest } = options;
+  return { ...rest, ignoreFocusOut: true };
+}
+
+async function sideUri(side: DiffSide): Promise<vscode.Uri> {
+  return 'path' in side ? vscode.Uri.file(side.path) : (await vscode.workspace.openTextDocument({ content: side.content })).uri;
+}
+
 function ui(): HostUi {
   return {
     notify(level, text, { buttons = [], modal = false, detail } = {}) {
@@ -129,7 +160,68 @@ function ui(): HostUi {
         : level === 'warning' ? vscode.window.showWarningMessage : vscode.window.showInformationMessage;
       return modal ? show(text, { modal: true, ...(detail === undefined ? {} : { detail }) }, ...buttons) : show(text, ...buttons);
     },
-    pick: (items, options) => vscode.window.showQuickPick(items, options)
+    async pick(items, options) {
+      const shown = shownItems(items);
+      const chosen = await vscode.window.showQuickPick(shown, pickOptions(options));
+      return chosen && items[shown.indexOf(chosen)];
+    },
+    async pickMany(items, options) {
+      const shown = shownItems(items);
+      return (await vscode.window.showQuickPick(shown, { ...pickOptions(options), canPickMany: true }))?.map(item => items[shown.indexOf(item)]);
+    },
+    input({ keepOpen, validate, ...rest }) {
+      return vscode.window.showInputBox({ ...rest, ...(keepOpen ? { ignoreFocusOut: true } : {}), ...(validate ? { validateInput: validate } : {}) });
+    },
+    progress: (options, task) => vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, ...options }, (progress, token) => {
+      const controller = new AbortController();
+      token?.onCancellationRequested(() => controller.abort());
+      return task(controller.signal, message => progress.report({ message }));
+    }),
+    openExternal: url => vscode.env.openExternal(vscode.Uri.parse(url)),
+    async openFile(path, options) {
+      const show = showOptions(options);
+      await (show ? vscode.window.showTextDocument(vscode.Uri.file(path), show) : vscode.window.showTextDocument(vscode.Uri.file(path)));
+    },
+    async showText(content, { language, preview, beside } = {}) {
+      const document = await vscode.workspace.openTextDocument({ ...(language ? { language } : {}), content });
+      await vscode.window.showTextDocument(document, showOptions({ preview, beside }));
+    },
+    async showDiff(left, right, title) {
+      const from = await sideUri(left);
+      await vscode.commands.executeCommand('vscode.diff', from, await sideUri(right), title, { preview: true });
+    },
+    copy: text => vscode.env.clipboard.writeText(text),
+    async pickFile({ folders = false, ...rest }) {
+      const picked = await vscode.window.showOpenDialog({ ...rest, canSelectFiles: !folders, canSelectFolders: folders, canSelectMany: false });
+      // The callers read the path with node:fs, which reaches no other file system of VS Code.
+      if (picked?.[0] && picked[0].scheme !== 'file') throw new Error(`Choose a ${folders ? 'folder' : 'file'} on the computer xDev AI runs on.`);
+      return picked?.[0]?.fsPath;
+    }
+  };
+}
+
+/** Reads `context.secrets` only when a secret is asked for: the tests of files that keep none run without it. */
+function secrets(context: vscode.ExtensionContext): HostSecrets {
+  return {
+    get: key => context.secrets.get(key),
+    store: (key, value) => context.secrets.store(key, value),
+    delete: key => context.secrets.delete(key),
+    onDidChange: listener => context.secrets.onDidChange(({ key }) => listener({ key }))
+  };
+}
+
+function commands(): HostCommands {
+  const run = async (id: string, ...args: unknown[]) => { await vscode.commands.executeCommand(id, ...args); };
+  return {
+    openSettings: target => 'file' in target ? run('workbench.action.openWorkspaceSettingsFile') : run('workbench.action.openSettings', target.query),
+    showAuditLog: () => run('xdevAi.showAuditLog'),
+    openFolder: path => run('vscode.openFolder', vscode.Uri.file(path), { forceNewWindow: true }),
+    addAccount: () => run('xdevAi.addAiAccount'),
+    openTerminal: profileId => profileId === undefined ? run('xdevAi.openTerminal') : run('xdevAi.openTerminal', profileId),
+    checkUsage: profileId => run('xdevAi.checkUsage', profileId),
+    knowledge: action => run(`xdevAi.knowledge.${action}`),
+    observe: action => run(`xdevAi.observe.${action}`),
+    nativeCustomizations: page => vscode.env.openExternal(vscode.Uri.parse(`${vscode.env.uriScheme}://chat-customizations/open?page=${page}`))
   };
 }
 
@@ -147,5 +239,8 @@ function paths(context: vscode.ExtensionContext): HostPaths {
 
 /** The Host over the VS Code API for one extension context. */
 export function createVscodeHost(context: vscode.ExtensionContext): Host {
-  return { settings: settings(), workspace: workspace(), store: store(context), paths: paths(context), terminals: terminals(), ui: ui() };
+  return {
+    settings: settings(), workspace: workspace(), store: store(context), paths: paths(context), terminals: terminals(), ui: ui(),
+    secrets: secrets(context), commands: commands()
+  };
 }

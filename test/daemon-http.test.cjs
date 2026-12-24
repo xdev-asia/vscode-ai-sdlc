@@ -157,6 +157,7 @@ describe('unauthenticated routes (follow-up S1)', () => {
     assert.deepEqual(open, [
       'static GET /',
       'static GET /^\\/web\\/(app\\.js|app\\.css)$/',
+      'static GET /media/xdev-view-theme.css',
       'static GET /^\\/media\\/([A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*(\\.js|\\.css|\\.png|\\.svg))$/',
       'static GET /^\\/view\\/([a-z]+)$/',
       'bootstrap POST /api/session',
@@ -251,6 +252,23 @@ describe('local endpoints and the daemon challenge (follow-up S5)', () => {
       for (const origin of [server.origin, 'null', 'https://evil.example']) {
         for (const path of ['/local/hello', '/local/code', '/local/status', '/local/stop']) {
           assert.equal((await call(server.port, path, { method: 'POST', headers: { Origin: origin }, body: { challenge: token() } })).status, 403, `${path} ${origin}`);
+        }
+      }
+      assert.equal(server.context.stopped, undefined);
+    } finally { await server.close(); }
+  });
+
+  test('/local/code, /local/status and /local/stop answer nothing without the proof, or with a wrong one', async () => {
+    const server = await start().listen();
+    try {
+      for (const path of ['/local/code', '/local/status', '/local/stop']) {
+        const client = token();
+        const hello = await call(server.port, '/local/hello', { method: 'POST', body: { challenge: client } });
+        const wrong = proof(Buffer.alloc(32), 'client', server.port, hello.json.challenge, client);
+        for (const body of [{}, { challenge: token(), proof: token() }, { challenge: hello.json.challenge, proof: wrong }]) {
+          const answer = await call(server.port, path, { method: 'POST', body });
+          assert.equal(answer.status, 403, `${path} ${Object.keys(body)}`);
+          assert.deepEqual(Object.keys(answer.json), ['error'], 'a refusal tells nothing else');
         }
       }
       assert.equal(server.context.stopped, undefined);

@@ -217,7 +217,10 @@ function meter(value, label) {
 }
 const open = run => run.status === 'active';
 const flowRuns = () => S.runs.filter(run => pass(run.p, run.m) && (open(run) || mins(run.finished ?? run.changed ?? run.time) <= F.range * 1440));
-const openFlows = () => S.workflows.filter(flow => pass(flow.p, flow.m) && !flow.closed && flow.stage < flow.stages.length);
+/* Workflow có run ở dự án khác thì dự án ấy cũng có tên nó, không kèm bản nháp và tài liệu. Xem nhiều dự án cùng lúc thì chỉ giữ bản chính. */
+const mainFlow = flow => flow.draft || flow.planWaiting || flow.docs.length > 0;
+const flowsOnce = flows => flows.filter((flow, at) => mainFlow(flow) || !flows.some((other, index) => index !== at && other.id === flow.id && other.m === flow.m && (mainFlow(other) || index < at)));
+const openFlows = () => flowsOnce(S.workflows.filter(flow => pass(flow.p, flow.m) && !flow.closed && flow.stage < flow.stages.length));
 const stepOf = run => run.steps[Math.min(run.at, run.steps.length - 1)];
 const where = item => `${projectOf(item.p)} · ${nameOf(item.m)}`;
 const short = id => id.length > 10 ? id.slice(0, 8) : id;
@@ -396,7 +399,7 @@ const VIEWS = {
     const cash = value => value == null ? '–' : `${value.toLocaleString('en-US', { maximumFractionDigits: 2 })} ${baseline.currency}`;
     const stamp = text => { const at = new Date(text); return `${pad(at.getDate())}/${pad(at.getMonth() + 1)} ${pad(at.getHours())}:${pad(at.getMinutes())}`; };
     // Ô tiết kiệm nói vì sao trống: chưa có baseline, hay thay đổi không được tính.
-    const savings = row => !baseline ? Array(3).fill('Chưa có baseline') : !row.counted ? Array(3).fill(VALUE_WHY[row.reason] ?? '')
+    const savings = row => !baseline ? Array(3).fill('Chưa có baseline') : !row.counted ? Array(3).fill(VALUE_WHY[row.reason] ?? '') : row.spans ? Array(3).fill(VALUE_WHY.spans)
       : [row.fasterHours == null ? '' : hrs(row.fasterHours), hrs(row.savedHours), row.costMissing ? 'Thiếu chi phí' : cash(row.savedMoney)];
     const columns = [['Thay đổi'], ['Yêu cầu → MR', true], ['Worker chạy', true], ['Chờ người (tối đa)', true], ['Chi phí AI', true], ['Lần thử', true], ['Kiểm tra'],
       ...(one ? [['Nhanh hơn baseline', true], ['Giờ tiết kiệm', true], ['Tiền tiết kiệm', true]] : [])];
@@ -410,7 +413,7 @@ const VIEWS = {
         priced && [
           stat('Nhanh hơn baseline (trung vị)', baseline.leadHours ? hrs(totals.fasterMedianHours) : '–', baseline.leadHours ? 'Giờ trên đồng hồ của baseline − Yêu cầu → MR' : 'Baseline chưa có giờ trên đồng hồ'),
           stat('Giờ tiết kiệm (tối thiểu, theo số đo)', hrs(totals.savedHours), 'Giờ người của baseline − Chờ người'),
-          stat('Tiền tiết kiệm (theo số đo)', cash(totals.savedMoney), `Chưa gồm chi phí các lượt của Lead.${totals.moneyLeftOut ? ` ${totals.moneyLeftOut} thay đổi thiếu chi phí không được cộng.` : ''}`)
+          stat('Tiền tiết kiệm (theo số đo)', cash(totals.savedMoney), `Chưa gồm chi phí các lượt của Lead.${totals.moneyLeftOut ? ` ${totals.moneyLeftOut} thay đổi thiếu chi phí không được cộng.` : ''}${totals.spans ? ` ${totals.spans} thay đổi làm ở nhiều dự án không được cộng.` : ''}`)
         ]),
       card('', `Thay đổi trong ${VALUE.days} ngày · ${rows.length}`, el('a', { class: 'btn', id: 'value-csv', href: `/api/value.csv?${query}`, download: '', text: 'Tải CSV' }),
         table(columns, rows.map(row => ({ cells: [
@@ -448,11 +451,16 @@ const VIEWS = {
       : kind === 'note' ? common.memory.find(other => other.id === item.id) : common.artifacts.find(other => other.name.toLowerCase() === item.name.toLowerCase());
     const same = (item, other, kind) => kind === 'skill' ? item.description === other.description && item.size === other.size && item.instructions === other.instructions
       : kind === 'note' ? item.text === other.text && item.pinned === other.pinned : item.hash === other.hash;
-    const act = (item, kind, key) => !LIB.canShare ? null : twin(item, kind) && same(item, twin(item, kind), kind) ? el('span', { class: 'acts' }, el('span', { class: 'sub nw', style: 'font-size:12px', text: 'Đã dùng chung' })) : el('span', { class: 'acts' },
+    // Bản cũ của một mục: máy chủ giữ lại chữ của bản bị thay hoặc bị xoá.
+    const older = (item, kind, key) => S.me.details && item.version > 1 && el('button', { class: 'btn small nw', type: 'button', text: 'Bản cũ', title: 'Các bản trước của mục này: ai lưu, lúc nào, nội dung gì',
+      onclick: event => { event.stopPropagation(); void openVersions(item.p, kind, key, `${kindWords[kind]} · ${fromText(item)}`); } });
+    const act = (item, kind, key) => !LIB.canShare ? older(item, kind, key) ? el('span', { class: 'acts' }, older(item, kind, key)) : null
+      : twin(item, kind) && same(item, twin(item, kind), kind) ? el('span', { class: 'acts' }, older(item, kind, key), el('span', { class: 'sub nw', style: 'font-size:12px', text: 'Đã dùng chung' })) : el('span', { class: 'acts' }, older(item, kind, key),
       isCommon(item) && kind === 'artifact' && el('button', { class: 'btn small', type: 'button', text: 'Sửa', onclick: event => { event.stopPropagation(); void editShared(item); } }),
       el('button', { class: `btn small nw ${isCommon(item) ? 'danger' : ''}`, type: 'button', text: isCommon(item) ? 'Bỏ' : twin(item, kind) ? 'Cập nhật bản chung' : 'Dùng chung', title: isCommon(item) ? 'Bỏ khỏi thư viện dùng chung của workspace' : 'Đưa lên thư viện dùng chung của workspace',
         onclick: event => { event.stopPropagation(); void share(isCommon(item) ? { remove: { kind, key } } : { add: { project: item.p, kind, key } }, isCommon(item) && `Bỏ “${kind === 'note' ? item.text.slice(0, 60) : key}” khỏi thư viện dùng chung? Máy của mọi dự án sẽ thôi nhận mục này.`); } }));
-    const more = LIB.canShare ? [['', true]] : [];
+    const more = S.me.details ? [['', true]] : [];
+    const removed = each(shelf => shelf.removed ?? []).sort((a, b) => b.at - a.at);
     // Kho tri thức của workspace: danh mục đọc từ git, chỉ đường dẫn và tiêu đề. Tài liệu chỉ sửa trong git.
     const know = LIB.knowledge, knowCard = [];
     if (know) {
@@ -486,15 +494,18 @@ const VIEWS = {
     return [
       el('p', { class: 'banner', text: `Máy nào bật xdevAi.observe.library sẽ gửi skills, bộ nhớ Squad và tài liệu dự án lên đây, và tự nhận phần của đồng đội về. Mục gắn “Cả workspace” là của chung ${common?.name ?? 'workspace'}: máy của mọi dự án đều nhận.${LIB.canShare ? '' : ' Admin và Lead quản lý phần dùng chung.'}` }),
       card('c7', `Skills · ${skills.length}`, el('span', { class: 'sub', text: 'Worker và Lead nhận khi skill đang bật' }), table([['Skill'], ['Thuộc'], ['Cỡ', true], ['Cập nhật', true], ...more],
-        skills.map(skill => ({ cells: [two(skill.name, skill.description || 'Chưa có mô tả'), from(skill), el('span', { class: 'nw', text: `${compact(skill.size)} ký tự` }), el('span', { class: 'nw', text: by(skill) }), ...(LIB.canShare ? [act(skill, 'skill', skill.name)] : [])],
+        skills.map(skill => ({ cells: [two(skill.name, skill.description || 'Chưa có mô tả'), from(skill), el('span', { class: 'nw', text: `${compact(skill.size)} ký tự` }), el('span', { class: 'nw', text: by(skill) }), ...(more.length ? [act(skill, 'skill', skill.name)] : [])],
           open: skill.instructions ? () => openText(skill.name, `Skill · ${fromText(skill)} · ${by(skill)}`, skill.instructions) : undefined })), 'Chưa có skill nào được gửi lên.')),
       card('c5', `Bộ nhớ Squad · ${notes.length}`, el('span', { class: 'sub', text: 'Ghi chú mọi agent nhận kèm task' }), notes.length ? el('div', { class: 'memo' }, notes.slice(0, 60).map(note => el('div', { class: `row ${note.pinned ? 'info' : ''}` },
         el('span', {}, note.text, el('span', { class: 's', text: `${fromText(note)} · ${note.source && note.source !== note.by ? `${note.source} · ` : ''}${by(note)}` })), note.pinned && el('span', { class: 'tag', text: 'Ghim' }), act(note, 'note', note.id)))) : nothing('Chưa có ghi chú nào được gửi lên.')),
       card('', `Tài liệu · ${docs.length}`, LIB.canShare ? el('button', { class: 'btn', type: 'button', id: 'shared-add', text: 'Thêm tài liệu dùng chung', onclick: () => sharedForm() }) : el('span', { class: 'sub', text: 'Artifact dùng chung: design, report, spec' }),
         table([['Tài liệu'], ['Thuộc'], ['Loại'], ['Bản', true], ['Cỡ', true], ['Cập nhật', true], ...more],
-          docs.map(doc => ({ cells: [two(doc.name, doc.description || 'Chưa có mô tả'), from(doc), el('span', { class: 'tag', text: doc.kind }), `v${doc.version}`, `${compact(doc.size)} ký tự`, by(doc), ...(LIB.canShare ? [act(doc, 'artifact', doc.name)] : [])],
+          docs.map(doc => ({ cells: [two(doc.name, doc.description || 'Chưa có mô tả'), from(doc), el('span', { class: 'tag', text: doc.kind }), `v${doc.version}`, `${compact(doc.size)} ký tự`, by(doc), ...(more.length ? [act(doc, 'artifact', doc.name)] : [])],
             open: S.me.details ? () => openRemote(doc.name, `Tài liệu · ${fromText(doc)} · ${by(doc)}`, `/api/artifact?project=${doc.p}&name=${encodeURIComponent(doc.name)}`, data => data.artifact.content) : undefined })),
           'Chưa có tài liệu nào. Tài liệu phân tích, thiết kế, quy ước dùng cho mọi dự án thì thêm ở đây; tài liệu của một dự án thì lưu thành artifact trong VS Code.')),
+      ...(removed.length ? [card('', `Đã xoá · ${removed.length}`, el('span', { class: 'sub', text: 'Bản cũ còn đọc được trong 90 ngày' }), table([['Mục'], ['Thuộc'], ['Xoá', true]],
+        removed.map(item => ({ cells: [two(item.name, kindWords[item.kind]), from(item), el('span', { class: 'nw', text: `${item.by} · ${ago(mins(item.at))}` })],
+          open: () => openVersions(item.p, item.kind, item.key, `${kindWords[item.kind]} đã xoá · ${fromText(item)}`) }))))] : []),
       ...knowCard
     ];
   }],
@@ -599,7 +610,7 @@ const ACCESS_PERIODS = [7, 30, 90, 365];
 const ACCESS_WHAT = {
   document: ['Đọc tài liệu giai đoạn'], artifact: ['Đọc tài liệu dùng chung'], log: ['Đọc log của run'], library: ['Đọc thư viện'], draft: ['Đọc bản nháp'], export: ['Xuất CSV'],
   signin: ['Đăng nhập'], signout: ['Đăng xuất'], recheck: ['Đăng nhập lại để duyệt'], password: ['Mật khẩu'], breakglass: ['Break-glass'], setup: ['Tạo Admin đầu tiên'],
-  account: ['Tài khoản'], waiting: ['Chờ Admin'], link: ['Liên kết danh tính'], lock: ['Khoá danh tính'], machine: ['Máy'], workspace: ['Workspace'], project: ['Dự án'], dropped: ['Bản ghi bị bỏ vì quá hạn mức']
+  account: ['Tài khoản'], waiting: ['Chờ Admin'], link: ['Liên kết danh tính'], lock: ['Khoá danh tính'], machine: ['Máy'], workspace: ['Workspace'], project: ['Dự án'], versions: ['Xoá các bản cũ'], dropped: ['Bản ghi bị bỏ vì quá hạn mức']
 };
 const accessQuery = () => {
   const params = new URLSearchParams({ w: SPACE, days: String(ACC.days) });
@@ -641,7 +652,7 @@ const detailText = detail => Object.entries(detail ?? {}).map(([key, value]) => 
 function accessRow(entry) {
   const what = ACCESS_WHAT[entry.what]?.[0] ?? String(entry.what), object = entry.object ?? {}, security = entry.kind === 'security';
   const method = entry.method === 'oidc' ? ' · tài khoản công ty' : entry.method === 'password' ? ' · mật khẩu' : '';
-  const thing = [entry.p ? projectOf(entry.p) : '', object.title, object.name, object.run, object.workflow, object.offer, object.stage].filter(Boolean).join(' · ');
+  const thing = [entry.p ? projectOf(entry.p) : '', object.title, object.name, object.run, object.workflow, object.offer, object.stage, object.versions && 'các bản cũ'].filter(Boolean).join(' · ');
   const reasons = entry.reasons?.length ? entry.reasons.join(', ') : entry.reason;
   const failed = entry.ok === false;
   return [
@@ -928,6 +939,23 @@ async function openRemote(title, sub, path, pick) {
   showDrawer(true, drawerHead(title, sub), body);
   try { body.textContent = pick((await api(path)).data); } catch (error) { body.textContent = error.message; }
 }
+const kindWords = { skill: 'Skill', note: 'Ghi chú', artifact: 'Tài liệu' };
+/* Các bản cũ của một mục trong thư viện, mới nhất trước. Admin và Lead xoá được chúng, như khi một mật khẩu bị lưu nhầm. */
+async function openVersions(shelf, kind, key, sub) {
+  const query = `shelf=${encodeURIComponent(shelf)}&kind=${kind}&key=${encodeURIComponent(key)}`;
+  let found;
+  try { found = (await api(`/api/library/versions?${query}`)).data; } catch (error) { alert(error.message); return; }
+  const count = found.versions.length;
+  showDrawer(true, drawerHead(found.name, `${sub} · ${found.current ? `đang dùng bản ${found.current}` : 'không còn trong thư viện'}`),
+    el('p', { class: 'note', text: count ? 'Muốn dùng lại một bản cũ thì chép nội dung và lưu lại trong VS Code hoặc trên trang của xDev AI.' : 'Không có bản cũ nào được giữ.' }),
+    found.versions.map((version, index) => el('details', { class: 'fold', open: index === 0 },
+      el('summary', {}, el('span', { class: 't', text: `Bản ${version.version}` }), el('span', { class: 'sub', text: ` ${version.by} · ${ago(mins(version.updated))}${version.pinned ? ' · ghim' : ''}${version.description ? ` · ${version.description}` : ''}` })),
+      el('pre', { class: 'doc', tabindex: 0, text: version.content ?? version.instructions ?? version.text }))),
+    count && LIB?.canShare ? el('button', { class: 'btn danger', type: 'button', id: 'versions-forget', text: 'Xoá các bản cũ', onclick: async () => {
+      if (!confirm(`Xoá ${count} bản cũ của “${found.name.slice(0, 60)}”? Không khôi phục được. Bản đang dùng không đổi, và một bản sao đang có trong thư viện, như “(kept copy)”, cũng vậy.`)) return;
+      try { await api('/api/library/versions/forget', { shelf, kind, key }); closeDrawer(); await loadLibrary(true); } catch (error) { alert(error.message); }
+    } }) : null);
+}
 function openFlow(flow) {
   const body = el('pre', { class: 'doc', tabindex: 0, text: 'Chọn một tài liệu ở trên.' });
   const pick = async doc => { body.textContent = 'Đang tải…'; try { body.textContent = (await api(`/api/document?workflow=${encodeURIComponent(flow.key)}&name=${encodeURIComponent(doc.name)}`)).data.text; } catch (error) { body.textContent = error.message; } };
@@ -1181,7 +1209,7 @@ async function openRequest(params = new URLSearchParams(location.search), fromAd
   if (space && space !== SPACE && SPACES.some(item => item.id === space)) await switchSpace(space);
   if (!wanted) return;
   const [kind, ...rest] = wanted.split('/'), id = rest.join('/');
-  const run = kind === 'run' && S.runs.find(item => item.id === id), flow = kind === 'flow' && S.workflows.find(item => item.id === id);
+  const run = kind === 'run' && S.runs.find(item => item.id === id), flow = kind === 'flow' && flowsOnce(S.workflows.filter(item => item.id === id))[0];
   // offer/<mã>: sau khi đăng nhập lại ở nhà cung cấp, hộp duyệt của việc ấy mở lại; người duyệt bấm nút một lần nữa.
   const offer = kind === 'offer' && (S.offers ?? []).find(item => item.id === id);
   if (run) return openRun(run);
@@ -1315,7 +1343,7 @@ async function loadLibrary(force) {
   } catch { /* Shown as still loading; the next round tries again. */ }
 }
 /* Trang Giá trị: vì sao ô tiết kiệm trống, và cách tính từng con số. */
-const VALUE_WHY = { active: 'Chưa xong', notDelivered: 'Chưa giao', unknownDelivery: 'Không rõ lúc giao', failed: 'Kiểm tra hỏng', unchecked: 'Chưa kiểm', overridden: 'Giao khi chưa kiểm' };
+const VALUE_WHY = { active: 'Chưa xong', notDelivered: 'Chưa giao', unknownDelivery: 'Không rõ lúc giao', failed: 'Kiểm tra hỏng', unchecked: 'Chưa kiểm', overridden: 'Giao khi chưa kiểm', spans: 'Thay đổi làm ở nhiều dự án' };
 const VALUE_HOW = [
   'Một thay đổi là các run của một dự án và một người cùng thuộc một yêu cầu: cùng một workflow, cùng một plan chạy song song, hoặc đã gộp vào nhau. Run không thuộc gì là một thay đổi riêng. Thay đổi vào kỳ theo lúc giao; chưa giao thì theo lúc xong, rồi lúc bắt đầu.',
   'Lúc yêu cầu: lúc workflow bắt đầu; thay đổi không có workflow thì từ lúc duyệt plan. Lúc giao: lần merge hoặc push cuối cùng của các run cần giao, khi mọi worktree đã merge hoặc push sau lần commit cuối của run. Run đã gộp vào một run khác của thay đổi thì giao cùng run đó.',
@@ -1330,6 +1358,7 @@ const VALUE_HOW = [
   'Nhanh hơn baseline = giờ trên đồng hồ của baseline − Yêu cầu → MR theo giờ. Cả hai là giờ trên đồng hồ, một bên nhập, một bên đo. Nên nêu con số này trước.',
   'Giờ tiết kiệm (tối thiểu, theo số đo) = giờ người của baseline − Chờ người (tối đa) theo giờ. Chờ người là mức trên của thời gian của người, nên đây là mức ít nhất thay đổi tiết kiệm được; thay đổi chờ qua đêm có thể dưới 0.',
   'Tiền tiết kiệm (theo số đo) = Giờ tiết kiệm × giá một giờ người − Chi phí AI × số tiền của 1 USD. Không tính cho thay đổi thiếu chi phí. Chưa gồm chi phí các lượt của Lead.',
+  'Thay đổi làm ở nhiều dự án: mỗi dự án có một dòng với thời gian và chi phí của phần mình. Baseline là của cả thay đổi, nên các dòng này không có phần tiết kiệm.',
   'Một baseline cho mọi thay đổi của dự án. Tổng là phép cộng thẳng trên các thay đổi được tính; số âm giữ nguyên.'
 ];
 const valueQuery = () => `w=${SPACE}&days=${F.range}&project=${encodeURIComponent(F.project)}&member=${encodeURIComponent(F.member)}`;

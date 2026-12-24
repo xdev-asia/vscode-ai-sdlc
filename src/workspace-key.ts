@@ -4,7 +4,7 @@ import { workspaceKey } from './squad-state';
 
 /**
  * The workspace identity for a folder or a .code-workspace file, as the daemon computes it: the same string
- * `workspaceIdentity` in squad-settings.ts gets from VS Code (`Uri.toString()`), so both hosts hash to the same key.
+ * `identity` of host-vscode.ts gets from VS Code (`Uri.toString()`), so both hosts hash to the same key.
  * The path is taken as VS Code takes it: it must be absolute, keeps the platform's separators, loses a trailing
  * separator, and is never resolved through symlinks or junctions. This file must not import `vscode`.
  */

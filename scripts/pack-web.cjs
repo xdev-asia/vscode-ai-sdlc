@@ -81,10 +81,11 @@ function readme(version) {
   return `# @xdev-asia/ai-web
 
 xDev AI as a web page on your own computer, without VS Code: a small local daemon (a Node.js process) and a page in your browser with
-Terminals for Claude Code, Codex and Gemini CLI, Accounts with their quota, Projects with trust, and Settings.
+Squad and its Board, Terminals for Claude Code, Codex and Gemini CLI, Accounts with their quota, Projects with trust, and Settings.
 
-**Preview (${version}).** This is phase 1 of the standalone version: terminals, accounts, projects and settings. The Squad, Kanban and chat
-views of the VS Code extension are not in it yet.
+**Preview (${version}).** This is phase 2 of the standalone version: terminals, accounts, projects, settings, Squad with its SDLC workflow, the MCP
+server, and of phase 3 the link to the operations web and the knowledge repository. Of the VS Code extension it does not have yet: the project
+overview, API profiles and their chat, Notion, Spec Kit, and the audit log page.
 
 ## Use
 
@@ -99,16 +100,68 @@ With no command this starts the daemon when none runs and opens the page in your
 | --- | --- |
 | \`start [--port <port>] [--no-open]\` | Start the daemon when none runs, then open the page |
 | \`stop [--terminals]\` | Stop the daemon; the terminals keep running. With \`--terminals\`, also the pty host and every terminal |
-| \`open\` | Open the page with a new one-time code |
-| \`status\` | Show whether the daemon runs, and where |
+| \`open [--print]\` | Open the page with a new one-time code; with \`--print\`, print the address with the code instead |
+| \`status\` | Show whether the daemon runs, and where, and the \`ssh\` command that reaches it from another computer |
+| \`service install [--port <port>] [--dry-run]\` | On Linux with systemd: have the daemon start with the computer, see **On a server** |
+| \`service remove\` | Take that back; a daemon that runs goes on |
 | \`import-settings <file>\` | Copy the \`xdevAi.*\` keys of a VS Code user \`settings.json\`; asks y/N for each key that names a program, or that MCP, observe or knowledge use |
 
 Every command takes \`--data <folder>\`; any other option is refused with the usage. \`xdev-ai --version\` prints the version. To install the command: \`npm install -g @xdev-asia/ai-web\`, then run \`xdev-ai\`.
 
+## Squad and MCP
+
+Add the project's folder in **Projects** and trust it, then choose it at the top of **Squad**. The view and the Board are those of the extension, with the
+same state when both use one data folder; a run that VS Code works on shows here as running elsewhere, and the other way round. In a project that is
+not trusted you can look at both, and Squad starts nothing; taking the trust back stops what runs there and closes its questions.
+A step goes on with every page closed, until the daemon stops; a step started in VS Code ends with its window.
+
+- **Questions come up on the page**, on every page that is open; the first answer counts. With no page open a question that changes something is refused,
+  and a confirmation that an MCP client waits for stays until a page opens.
+- **MCP.** Each trusted project has its own MCP server with its own token while \`xdevAi.mcp.autoStart\` is on or you start it in the **MCP** tab. The terminals of
+  the project get \`XDEV_AI_MCP_URL\` and \`XDEV_AI_MCP_TOKEN\`. "VS Code" in \`xdevAi.mcp.confirmIn\` means this page here. The projects share the setting of the fixed port, so
+  only the first server that starts has it: a client you start yourself finds the server of another project through the variables, not through the port.
+- **Auto approve** is on the **Workflow** tab: **Turn on auto approve…** asks once and says what goes on without a question and what still asks. It holds for every
+  project of this data folder, and a project cannot turn it on.
+- **The team's operations web and knowledge repository** are in the section **Team** on the **Project** tab. **Connect** asks for the address, lets this machine in
+  with the browser or a token, and shows what is sent before anything is. A connected project goes on without a page, also after the daemon starts again.
+  With the team library, skills, Squad memory and artifacts are the same on every machine of the project. When the documents are in a repository beside the code, add a
+  \`.code-workspace\` file with both folders as the project, then press **Choose**. When VS Code uses the same data folder, one of the two sends a project at a time.
+- **Open a run's folder.** Set \`xdevAi.web.editorCommand\` to a program such as \`code\`; without it the folder is only named.
+- **Commands from the project's own settings** (service, worktree set-up and check commands in its \`.vscode/settings.json\` or workspace file) run after you read and
+  agree to them: with the button of the notice, or **Review Workspace Commands** on the **Project** tab of Squad, where you can also withdraw it. A changed command asks
+  again. An agreement given in VS Code does not count here. Commands in your own settings (**Settings**, level User) run without it.
+
+## On a server
+
+The daemon listens on \`127.0.0.1\` only. From another computer you reach it through an SSH tunnel:
+
+1. On the server: \`xdev-ai start --no-open\`. Without a display no browser is started in any case.
+2. Once: set \`xdevAi.web.terminalPort\` to a fixed port, for example \`{ "xdevAi.web.terminalPort": 8791 }\` in \`settings.json\` of the data folder, then
+   run \`xdev-ai stop --terminals\` (it ends every terminal) and \`xdev-ai start --no-open\`. Without it the terminals' port changes when their host starts again.
+3. On the server: \`xdev-ai status\`. Run the \`ssh\` command it prints on your computer. Both ends must use the same port numbers: the daemon
+   answers only to its own address. When \`ssh\` says that it cannot listen to a port, your computer uses that port already, for example for
+   the desktop app: start the server's daemon with another \`--port\`. With \`-o ExitOnForwardFailure=yes\` \`ssh\` stops then, instead of going
+   on without that port.
+4. On the server: \`xdev-ai open --print\`. Open the address on your computer within 60 seconds; it is good once.
+
+**Start with the computer.** On the server, once: \`xdev-ai service install\` (with \`--port\` when you use another one). After a restart of the server, a
+power cut or a crash, the daemon then runs again without anybody signing in. It is a systemd service of your user and needs no administrator, except where the
+computer keeps people from running services while they are signed out; the command says so. \`--dry-run\` shows what it would do.
+
+- **What a restart ends.** Terminals and working steps end with the computer. Start a step again yourself. Projects that are sent to the operations web go on by themselves; another
+  one, and its MCP server, start when you open it on the page.
+- The daemon then runs while you are signed out, with the sign-ins and tokens in its data folder.
+- \`xdev-ai stop\` still stops it, until \`xdev-ai start\` or the next restart. \`xdev-ai status\` says whether it starts with the computer.
+- It keeps the \`PATH\` and the proxy settings of the shell you installed it from. Run the command again after you change them, after an update of Node.js by a version
+  manager, or to change the port; it counts after \`xdev-ai stop\` and \`xdev-ai start\`, and the terminals keep running. It does not have your SSH agent: a push with a key that needs the agent can fail.
+
+Terminals run on when you close the browser or the tunnel. Several people on one server each use their own user, with their own \`--port\` and
+\`xdevAi.web.terminalPort\`.
+
 ## Data folder
 
 By default the daemon uses the folder xDev AI keeps in VS Code's global storage when it finds one, so accounts and runs are shared with the
-extension; with several editors it asks you to choose one with \`--data\`. Without VS Code it uses its own folder
+extension; with several editors, code-server among them, it asks you to choose one with \`--data\`. Without VS Code it uses its own folder
 (\`%LOCALAPPDATA%\\xdev-ai\` on Windows, \`~/Library/Application Support/xdev-ai\` on macOS, \`$XDG_DATA_HOME/xdev-ai\` or \`~/.local/share/xdev-ai\` on Linux). It holds \`daemon.key\`
 (proves the daemon to the command), \`daemon.json\`, \`settings.json\`, \`projects.json\`, \`trust.json\`, and the logs. Keep it private: the
 files that hold keys are readable by your user only.
@@ -118,8 +171,7 @@ files that hold keys are readable by your user only.
 - Node.js 20.3 or newer.
 - Windows, macOS, or Linux, on x64 or arm64. The terminals use \`@lydell/node-pty\`, which lists prebuilt binaries for these six combinations;
   nothing is compiled when you install. Install without \`--omit=optional\`: the binary for your platform is an optional dependency.
-- **Linux:** the page is opened with \`xdg-open\`. Without it (a server, a container) the page cannot open by itself, and the daemon
-  listens on this computer only, so use it from a desktop session on the same computer. **Preview status:** this package was run on Windows only. macOS and Linux use the same code and the prebuilt binaries, but were not run.
+- **Linux:** the page is opened with \`xdg-open\`. Without a display (a server, a container) use \`open --print\` and a tunnel, as above. **Preview status:** this package was run on Windows, and by its tests on Linux x64. macOS uses the same code and the prebuilt binaries, but was not run.
 
 If no pty library loads, the pty host cannot start: the Terminals page shows its reason, which names your platform and CPU and where to
 report it (https://github.com/xdev-asia/vscode-ai-sdlc/issues), and \`ptyhost.log\` in the data folder holds the whole text.
@@ -151,7 +203,7 @@ async function buildPackage({ out = defaultOut } = {}) {
   await writeFile(join(out, 'THIRD-PARTY-NOTICES.txt'), `${notices.join('\n\n---\n\n')}\n\nThe page (dist/daemon/web/app.js) bundles the code listed in dist/daemon/web/app.js.LICENSE.txt.\n`);
 
   await mkdir(join(out, 'dist', 'daemon', 'web'), { recursive: true });
-  for (const name of ['app.js', 'app.css', 'app.js.LICENSE.txt']) await cp(join(dist, 'daemon', 'web', name), join(out, 'dist', 'daemon', 'web', name));
+  for (const name of ['app.js', 'app.css', 'view-theme.css', 'app.js.LICENSE.txt']) await cp(join(dist, 'daemon', 'web', name), join(out, 'dist', 'daemon', 'web', name));
   await cp(join(root, 'media'), join(out, 'media'), { recursive: true });
   await cp(join(root, 'LICENSE'), join(out, 'LICENSE'));
   await writeFile(join(out, 'README.md'), readme(rootPackage.version));

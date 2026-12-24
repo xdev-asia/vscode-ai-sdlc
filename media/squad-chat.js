@@ -837,11 +837,12 @@ function mountSquadChat(vscode, roles) {
     }
     const mode = [
       state.leadSession ? `Lead session ${state.leadSession.turns}/${state.leadSession.max}` : '',
-      state.planApproval === 'auto' ? 'auto start' : '',
+      state.planApproval === 'auto' && !state.autoApprove ? 'auto start' : '',
       state.accountPool && state.accountPool !== 'role' ? `pool: ${state.accountPool === 'quota' ? 'most quota left' : 'round robin'}` : '',
       state.onLimit === 'switch' ? 'switches account at a usage limit' : ''
     ].filter(Boolean).join(' · ');
     byId('chat-mode').textContent = mode;
+    byId('chat-auto').hidden = !state.autoApprove;
   }
 
   function updateControls() {
@@ -894,13 +895,14 @@ function mountSquadChat(vscode, roles) {
     }
   });
   byId('approve-plan').addEventListener('click', () => send('approve', {
-    id: snapshot.plan.id, approver: byId('plan-approver').value,
+    id: snapshot.plan.id, approver: byId('plan-approver').dataset.touched ? byId('plan-approver').value : undefined,
     repos: (snapshot.plan.repos ?? []).length > 1 ? snapshot.plan.jobs.map((job, index) => job.kind === 'claude' ? jobRepo(job, index) : '') : undefined
   }));
   byId('chat-assign-all').addEventListener('click', () => { if (assignAccount) send('assignAll', { account: assignAccount }); });
   byId('plan-approver').addEventListener('change', () => { byId('plan-approver').dataset.touched = '1'; render(lastState); });
   byId('discard-plan').addEventListener('click', () => send('discard', { id: snapshot.plan.id }));
   byId('stop-chat').addEventListener('click', () => send('stop'));
+  byId('chat-auto-off').addEventListener('click', () => send('autoApproveOff'));
   byId('new-chat').addEventListener('click', () => send('newChat'));
   byId('chat-session').addEventListener('change', event => send('openChat', { id: event.target.value }));
   byId('delete-chat').addEventListener('click', () => {

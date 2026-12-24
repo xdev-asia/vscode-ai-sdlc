@@ -5,6 +5,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { AuditEntry } from './audit';
+import type { RunPlaces } from './observe-projects';
 import type { Overview } from './overview';
 import { readOpen } from './deploy-link';
 import { deliveryCheck, shownCheck } from './run-check';
@@ -37,16 +38,24 @@ export interface ObservePayload {
   v: 1;
   sentAt: string;
   extension: string;
+  /** Which workspace of this computer the picture is from, as a random id: the site compares it with the last one from there only. */
+  source?: string;
   project: { id: string; name: string };
   /** Tasks of a plan that waits for approval; 0 for none. */
   planTasks: number;
+  /**
+   * The ids of runs and of a workflow of this project of which this host may not tell more: the other host of the computer may, by an
+   * agreement of its own, and tells of them when it has the turn. The site leaves them as they are instead of taking them for removed.
+   */
+  elsewhere?: string[];
   runs: {
     id: string; title: string; status: RunRecord['status']; state: string; step: number; startedAt: string; finishedAt?: string;
     branch?: string; note?: string; mergeRequest?: string; verify?: { at: string; passed: number; failed: number };
     /**
      * Whether anything checked the work: the state and up to five reasons, and for an overridden run the action that was
      * confirmed. Failed checks are one reason that counts them: the text of a command never leaves the machine. Not
-     * sent for an active run or a run without a worktree.
+     * sent for an active run or a run without a worktree. A run that went into one of another project has the state of
+     * that one, without a reason: that is the work that was checked.
      */
     check?: { state: string; reasons: string[]; actions?: ('merge' | 'push')[] };
     /**
@@ -58,6 +67,8 @@ export interface ObservePayload {
     batch?: string;
     combinedInto?: string;
     costUsd?: number;
+    /** The change this run is part of has runs that are not in this project: what it saved cannot be said here. */
+    spans?: true;
     /**
      * What the run deployed, one entry per repository: its branches, the deploy merge request, the address a person
      * opens, the last health status, and what GitLab says of the deploy (`state`, when it was merged and went live, and
@@ -221,7 +232,14 @@ export interface ObserveSource {
   now?: number;
   /** The version of xDev AI. */
   extension: string;
+  source?: string;
   project: { id: string; name: string };
+  /** What the repository at a path is called, for a deploy of the first folder of the workspace (default: the project). */
+  nameOf?(repository: string): string | undefined;
+  /** The ids that `ObservePayload.elsewhere` names. */
+  elsewhere?: readonly string[];
+  /** Where the runs of the workspace go, when they go to several projects. */
+  places?: RunPlaces;
   overview: Pick<Overview, 'accounts' | 'runs'>;
   runs: readonly RunRecord[];
   /** The index of a run's current step. */
@@ -258,7 +276,9 @@ export function redactSecrets(text: string): string {
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 ***')
     .replace(/\b((?:api[_-]?key|access[_-]?key|token|secret|password|passwd|pwd|authorization)\w*\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)/gi, '$1***')
     .replace(/(\s--?(?:api[_-]?key|access[_-]?key|token|secret|password|passwd|pwd)[\w-]*\s+)("[^"]*"|'[^']*'|[^\s-]\S*)/gi, '$1***')
-    .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|xdo_[A-Za-z0-9_-]{20,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,})/g, '***');
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|xdo_[A-Za-z0-9_-]{20,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,})/g, '***')
+    // The start of one, where the text was cut.
+    .replace(/\b(?:sk-|gh[pousr]_|github_pat_|glpat-|xox[abprs]-|AKIA|xdo_|eyJ)[\w.-]*(?=…$)/, '***');
 }
 
 /** An account is often named by its email address; the web gets the name with the address shortened. */
@@ -319,16 +339,21 @@ export function observeDocuments(workflow: Workflow | undefined, report?: string
   return documents;
 }
 
-/** The four fields of a run that the value page reads: two ids, one time and one number, each only when the run has it. */
-function valueFields(run: RunRecord): Pick<ObservePayload['runs'][number], 'deliveredAt' | 'batch' | 'combinedInto' | 'costUsd'> {
-  const delivered = deliveryTime(run);
+/** The fields of a run that the value page reads: two ids, one time, one number and one mark, each only when the run has it. */
+function valueFields(run: RunRecord, places?: RunPlaces): Pick<ObservePayload['runs'][number], 'deliveredAt' | 'batch' | 'combinedInto' | 'costUsd' | 'spans'> {
+  // A run that went into one of another project is delivered with that one: the site cannot follow it there.
+  const into = places?.wentInto.get(run.id), delivered = deliveryTime(into ?? run);
   return {
     ...(delivered !== undefined ? { deliveredAt: new Date(delivered).toISOString() } : {}),
     ...(run.batch ? { batch: run.batch } : {}),
-    ...(run.combinedInto ? { combinedInto: run.combinedInto } : {}),
+    ...(run.combinedInto && !(into && !places!.of.has(run.combinedInto)) ? { combinedInto: run.combinedInto } : {}),
+    ...(places?.spans.has(run.id) ? { spans: true as const } : {}),
     ...(typeof run.costUsd === 'number' && Number.isFinite(run.costUsd) ? { costUsd: Number(run.costUsd.toFixed(4)) } : {})
   };
 }
+
+/** The title of the issue or the spec a workflow is for, or the start of its brief. */
+const titleOf = (workflow: Workflow) => redactSecrets(workflow.issue?.title ?? workflow.spec?.title ?? clip(redactSecrets(workflow.brief), 120));
 
 /** What this window sends: the runs with each step's role, model, effort, state and use, the workflow's stage, quotas, and audit entries. */
 export function observePayload(source: ObserveSource): ObservePayload {
@@ -343,12 +368,12 @@ export function observePayload(source: ObserveSource): ObservePayload {
     const verify = run.verify && !run.verify.running ? {
       at: new Date(run.verify.time).toISOString(), passed: run.verify.checks.filter(check => check.ok).length, failed: run.verify.checks.filter(check => !check.ok).length
     } : undefined;
-    const found = shownCheck(run);
+    const into = source.places?.wentInto.get(run.id), whole = into && shownCheck(into), found = whole ?? shownCheck(run);
     // A verify command can hold a secret in a shape the redaction does not know, so failed checks are only counted.
     const commandsFailed = found?.state === 'failed' || (found?.state === 'overridden' && run.override?.state === 'failed');
     const check = found ? {
       state: found.state,
-      reasons: commandsFailed ? [`${found.reasons.length} verify command${found.reasons.length === 1 ? '' : 's'} failed.`]
+      reasons: whole ? [] : commandsFailed ? [`${found.reasons.length} verify command${found.reasons.length === 1 ? '' : 's'} failed.`]
         : found.reasons.slice(0, 5).map(reason => clip(redactSecrets(reason), 200)),
       ...(found.state === 'overridden' && found.actions?.length ? { actions: found.actions } : {})
     } : undefined;
@@ -359,7 +384,7 @@ export function observePayload(source: ObserveSource): ObservePayload {
       const open = readOpen(deploy.open).open;
       const pipeline = readOpen(deploy.pipeline?.url).open;
       return [{
-        repo: tree.target === '.' ? source.project.name : tree.target, from: deploy.from, ...(deploy.to ? { to: deploy.to } : {}),
+        repo: tree.target === '.' ? source.nameOf?.(tree.repo) ?? source.project.name : tree.target, from: deploy.from, ...(deploy.to ? { to: deploy.to } : {}),
         ...(deploy.url ? { mergeRequest: deploy.url } : {}), ...(open ? { open } : {}), time: iso(deploy.time),
         ...(deploy.health && iso(deploy.health.time) ? { health: { status: deploy.health.status, time: iso(deploy.health.time)! } } : {}),
         ...(deploy.state ? { state: deploy.state } : {}), ...(iso(deploy.mergedAt) ? { mergedAt: iso(deploy.mergedAt) } : {}), ...(iso(deploy.liveAt) ? { liveAt: iso(deploy.liveAt) } : {}),
@@ -367,11 +392,11 @@ export function observePayload(source: ObserveSource): ObservePayload {
       }];
     });
     return {
-      id: run.id, title: redactSecrets(view?.title ?? clip(run.title ?? run.prompt, 120)), status: run.status, state, step: Math.max(0, current),
+      id: run.id, title: redactSecrets(view?.title ?? clip(redactSecrets(run.title ?? run.prompt), 120)), status: run.status, state, step: Math.max(0, current),
       startedAt: new Date(run.time).toISOString(), finishedAt: iso(run.finished), branch: run.trees?.[0]?.branch,
       note: note ? clip(redactSecrets(note), 200) : undefined,
       mergeRequest: run.trees?.map(tree => tree.pushed?.url).find(Boolean), verify, ...(check ? { check } : {}), ...(deploys.length ? { deploys } : {}),
-      ...valueFields(run),
+      ...valueFields(run, source.places),
       steps: run.steps.map(item => {
         const ran = Boolean(item.attempts || item.costUsd || item.tokens || item.ms);
         return {
@@ -384,9 +409,10 @@ export function observePayload(source: ObserveSource): ObservePayload {
   });
   const workflow = source.workflow;
   return {
-    v: 1, sentAt: new Date(now).toISOString(), extension: source.extension, project: source.project, planTasks: source.planTasks, runs,
+    v: 1, sentAt: new Date(now).toISOString(), extension: source.extension, ...(source.source ? { source: source.source } : {}), project: source.project, planTasks: source.planTasks,
+    ...(source.elsewhere?.length ? { elsewhere: [...source.elsewhere] } : {}), runs,
     workflow: workflow ? {
-      id: workflow.id, title: redactSecrets(workflow.issue?.title ?? workflow.spec?.title ?? clip(workflow.brief, 120)), stages: stagesOf(workflow).map(stage => stage.name),
+      id: workflow.id, title: titleOf(workflow), stages: stagesOf(workflow).map(stage => stage.name),
       stage: workflow.approved.length, draft: Boolean(workflow.draft), planWaiting: Boolean(workflow.planId), startedAt: iso(workflow.time),
       issue: workflow.issue ? `#${workflow.issue.number}` : undefined, runs: workflow.runs ?? []
     } : null,
@@ -397,7 +423,7 @@ export function observePayload(source: ObserveSource): ObservePayload {
     // The details of an entry hold the arguments of a tool call, which may quote a request: they stay on the machine.
     audit: source.audit.slice(-auditEntries).map(({ at, source: by, action, ok, error }) => ({ at, source: by, action, ok, error: error ? clip(redactSecrets(error), 200) : undefined })),
     ...(source.live?.length ? { live: source.live.map(item => ({ ...item, items: item.items.map(entry => ({ ...entry, text: clip(redactSecrets(entry.text), 240) })) })) } : {}),
-    ...(source.documents?.length ? { documents: source.documents } : {}),
+    ...(source.documents?.length ? { documents: source.documents.map(item => ({ ...item, text: redactSecrets(item.text) })) } : {}),
     ...(source.offers?.length ? { offers: source.offers } : {}),
     ...(source.decided?.length ? { decided: source.decided } : {})
   };
@@ -427,14 +453,13 @@ export function observeOffers(source: OfferSource): ObserveOffer[] {
     const seal = createHash('sha256').update(JSON.stringify([offer.kind, offerSubject(offer), facts])).digest('hex');
     offers.push({ id: hashOf(`${offer.kind}\n${offerSubject(offer)}\n${seal}`), seal, ...offer });
   };
-  const runTitle = (run: RunRecord) => redactSecrets(clip(run.title ?? run.prompt, 120));
-  const workflowTitle = (workflow: Workflow) => redactSecrets(workflow.issue?.title ?? workflow.spec?.title ?? clip(workflow.brief, 120));
+  const runTitle = (run: RunRecord) => clip(redactSecrets(run.title ?? run.prompt), 120);
   const plan = source.plan, workflow = source.workflow;
   if (plan && allowed.has('plan') && plan.jobs.length) {
     const findings = Array.isArray(plan.preflight) ? plan.preflight : [];
     add({
       kind: 'plan', plan: plan.id, ...(workflow?.planId === plan.id ? { workflow: workflow.id } : {}),
-      title: workflow?.planId === plan.id ? workflowTitle(workflow) : `${plan.jobs.length} task${plan.jobs.length === 1 ? '' : 's'}`,
+      title: workflow?.planId === plan.id ? titleOf(workflow) : `${plan.jobs.length} task${plan.jobs.length === 1 ? '' : 's'}`,
       shown: {
         tasks: plan.jobs.map(job => ({ role: job.role, title: taskTitle(job.brief), ...(job.repo ? { repo: job.repo } : {}), ...(job.model ? { model: job.model } : {}) })),
         ...(findings.length ? { findings: findings.slice(0, 20).map(finding => ({ level: finding.level, text: clip(redactSecrets(finding.text), 300) })) } : {}),
@@ -447,7 +472,7 @@ export function observeOffers(source: OfferSource): ObserveOffer[] {
   if (workflow?.draft && allowed.has('stage')) {
     const index = workflow.approved.length, stage = stagesOf(workflow)[index];
     if (stage) {
-      add({ kind: 'stage', workflow: workflow.id, title: workflowTitle(workflow), shown: { stage: { name: stage.name, index, kind: stage.kind, draft: redactSecrets(workflow.draft) } } },
+      add({ kind: 'stage', workflow: workflow.id, title: titleOf(workflow), shown: { stage: { name: stage.name, index, kind: stage.kind, draft: redactSecrets(workflow.draft) } } },
         [index, stage.name, workflow.draft]);
     }
   }
@@ -477,7 +502,7 @@ export function observeOffers(source: OfferSource): ObserveOffer[] {
     const push = source.pushes?.[run.id];
     if (push && committed.some(tree => !tree.pushed) && allowed.has('push')) {
       const check = checkOf('push'), full = deliveryCheck(run, 'push');
-      add({ kind: 'push', run: run.id, title: runTitle(run), check, shown: { trees: treesOf(committed), ...(push.target ? { target: push.target } : {}), title: clip(push.title, 200) } },
+      add({ kind: 'push', run: run.id, title: runTitle(run), check, shown: { trees: treesOf(committed), ...(push.target ? { target: push.target } : {}), title: clip(redactSecrets(push.title), 200) } },
         [committed.map(tree => [tree.target, tree.branch, tree.commit, Boolean(tree.pushed)]), push.target ?? '', push.title, full.state, full.reasons]);
     }
     // A deploy is offered for a push that was not deployed yet.
@@ -571,8 +596,9 @@ export class ObserveSender {
 }
 
 /** What the user is told before the first send, and what the setting descriptions repeat. */
-export function observeConsent(options: { activity: boolean; documents: boolean; library: boolean; approvals?: boolean; approvalKinds?: readonly string[] }): string {
+export function observeConsent(options: { activity: boolean; documents: boolean; library: boolean; approvals?: boolean; approvalKinds?: readonly string[]; folders?: string }): string {
   return [
+    options.folders ?? '',
     'Sent for this project: run titles; each step’s role, model, effort, state, tokens, cost, time and the name of the account it ran on; the question of a blocked step and the summary of a failed one; '
       + 'branch names and merge request links; for a deploy, its branches, the address of a deployed result, what GitLab says of the deploy with the link of its pipeline, and the status of its last health check, not the health address; '
       + 'the workflow’s title and stage; account names with their quota percentages; and the audit log’s actions without their details.',
@@ -582,7 +608,7 @@ export function observeConsent(options: { activity: boolean; documents: boolean;
     options.library ? 'Also this project’s skills, Squad memory, and shared artifacts. Teammates’ skills, notes, and artifacts come down to this machine, and your agents receive those skills and notes as instructions. '
       + 'With a knowledge repository chosen here, also the paths and titles of its documents, not their content.' : '',
     options.approvals ? 'Approvals from the web: People who may approve on that site can then start work on this computer, and, for the kinds you add, merge, push with your git sign-in, and ask for a deploy. So can someone who takes over that site. '
-      + `Allowed here: ${options.approvalKinds?.length ? options.approvalKinds.join(', ') : 'nothing yet'}. So that a person sees what they approve, the site also gets the tasks of a waiting plan (each task’s role, title, repository and model, not its brief: the full plan is read in VS Code or in the Lead session) `
+      + `Allowed here: ${options.approvalKinds?.length ? options.approvalKinds.join(', ') : 'nothing yet'}. So that a person sees what they approve, the site also gets the tasks of a waiting plan (each task’s role, title, repository and model, not its brief: the full plan is read in Squad on this computer or in the Lead session) `
       + 'and the draft of a stage. Every yes from the web shows a notice here and is written to the audit log.' : '',
     'Never sent: API keys, sign-in data, source code, diffs, prompts, or chat text. Everyone who signs in to that web and may see this project sees the data.'
   ].filter(Boolean).join('\n\n');

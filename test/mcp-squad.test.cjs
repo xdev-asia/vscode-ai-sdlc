@@ -1,8 +1,9 @@
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
-const Module = require('node:module');
 const { setImmediate: tick } = require('node:timers/promises');
 const { test } = require('node:test');
+const { stubHost } = require('./stub-host.cjs');
+const { xdevMcpTools } = require('../dist/mcp.js');
 const { Accounts } = require('../dist/accounts.js');
 const { SquadChat } = require('../dist/squad-chat.js');
 const { SquadStore } = require('../dist/squad.js');
@@ -19,12 +20,10 @@ function report(output, extra = {}) {
   return JSON.stringify({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.1, num_turns: 2, structured_output: output, ...extra });
 }
 
-function loadTools(t, vscode = { window: { showWarningMessage: async () => undefined } }) {
-  const originalLoad = Module._load;
-  t.mock.method(Module, '_load', function (name, ...args) {
-    return name === 'vscode' ? vscode : originalLoad.call(this, name, ...args);
-  });
-  return require('../dist/mcp.js').xdevMcpTools;
+/** xdevMcpTools over a host whose questions `window.showWarningMessage` answers, as VS Code's dialog does. */
+function loadTools(_t, { window } = { window: { showWarningMessage: async () => undefined } }) {
+  const ports = stubHost({ answers: { notify: (_level, text, { buttons = [], ...options } = {}) => window.showWarningMessage(text, options, ...buttons) } });
+  return (squad, accounts, profiles, host) => xdevMcpTools(squad, accounts, profiles, host, ports);
 }
 
 /** A Squad with one Claude Code account per role; `seats` limits which roles have an account assigned. */
@@ -1125,11 +1124,6 @@ test('Verify is approved with failing checks through MCP only after the user\'s 
 });
 
 test('a stage approved through MCP records the person git names and MCP, whether the user says yes in VS Code or in the client', { timeout: 20_000 }, async t => {
-  // mcp.js keeps the `vscode` it was first loaded with: load it with this one, and give the later tests theirs back.
-  const path = require.resolve('../dist/mcp.js');
-  const loaded = require.cache[path];
-  delete require.cache[path];
-  t.after(() => { if (loaded) require.cache[path] = loaded; else delete require.cache[path]; });
   const xdevMcpTools = loadTools(t, { window: { showWarningMessage: async (_title, _options, label) => label } });
   const { chat, accounts, profiles } = await squadWith();
   const asked = [];

@@ -12,7 +12,9 @@ configMapGenerator:
     files:
       - ops-server.cjs
       - store.cjs
+      - files.cjs
       - library.cjs
+      - backup.cjs
       - value.cjs
       - push.cjs
       - oidc.cjs

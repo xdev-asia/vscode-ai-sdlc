@@ -2,18 +2,22 @@ import { roles, noteLimit, taskLimit, taskStatuses } from './squad';
 import { chatPromptLimit } from './squad-chat';
 import { skillDescriptionLimit, skillInstructionsLimit, skillNameLimit, squadTools } from './squad-customizations';
 import { memoryTextLimit } from './squad-memory';
+import { reviewTitle } from './command-agreement';
 import { workflowBriefLimit, workflowOutputLimit, workflowStages } from './workflow';
 
-/** The Squad webview page. Kept free of the VS Code API so tests can render it. */
-export function squadPage({ cspSource, nonce, script, chatScript, workspaceScript, style }: {
-  cspSource: string; nonce: string; script: string; chatScript: string; workspaceScript: string; style: string;
+/**
+ * The Squad webview page. Kept free of the VS Code API so tests can render it. `prelude` is markup of the host before the styles and
+ * scripts of the view: the daemon's page has one, VS Code brings its own.
+ */
+export function squadPage({ cspSource, nonce, script, chatScript, workspaceScript, style, prelude }: {
+  cspSource: string; nonce: string; script: string; chatScript: string; workspaceScript: string; style: string; prelude?: string;
 }): string {
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource}; script-src 'nonce-${nonce}'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource}; script-src 'nonce-${nonce}'">${prelude ? `\n  ${prelude}` : ''}
   <link rel="stylesheet" href="${style}">
   <title>Squad</title>
 </head>
@@ -37,6 +41,7 @@ export function squadPage({ cspSource, nonce, script, chatScript, workspaceScrip
       <button type="button" id="delete-chat" title="Delete this chat; its worker runs are kept">Delete</button>
       <small id="chat-mode" class="subtle"></small>
     </div>
+    <p id="chat-auto" class="auto-approve" hidden><span class="on">Auto approve is on</span> <button type="button" id="chat-auto-off">Turn off</button></p>
     <section id="squad-board" class="squad-board" aria-label="Squad team"></section>
     <div id="chat-messages" role="log" aria-label="Squad conversation"></div>
     <section id="chat-plan" aria-labelledby="plan-title" hidden>
@@ -134,6 +139,7 @@ export function squadPage({ cspSource, nonce, script, chatScript, workspaceScrip
     <ol id="workflow-stages" class="workflow-stages" aria-label="SDLC stages">${workflowStages.map(stage =>
       `<li data-stage="${stage.name}" data-role="${stage.role}" data-kind="${stage.kind}" title="${stage.name} · ${stage.role}"><strong>${stage.name}</strong><small>${stage.role}</small></li>`
     ).join('')}</ol>
+    <p class="auto-approve"><span id="workflow-auto-text"></span> <button type="button" id="workflow-auto"></button></p>
     <form id="workflow-start" class="detail" hidden>
       <label>Issue <small class="subtle">optional</small> <input id="workflow-issue" type="text" maxlength="500"
         placeholder="GitHub or GitLab issue URL, owner/repo#12, or #12"></label>
@@ -222,7 +228,7 @@ export function squadPage({ cspSource, nonce, script, chatScript, workspaceScrip
         <label>New note <input id="memory-text" maxlength="${memoryTextLimit}" required placeholder="e.g. API errors use the Problem Details format"></label>
         <button type="submit" id="memory-submit" class="primary">Add</button>
       </form>
-      <p id="memory-gone-line" class="subtle" hidden><span id="memory-gone"></span> <button type="button" id="memory-dismiss">Dismiss</button></p>
+      <p id="memory-gone-line" class="subtle" hidden><span id="memory-gone"></span> <button type="button" id="memory-dismiss" title="Hides this line. With a shared library, the team’s copies of these notes are then written here again as new files, and git can refuse to switch back until you move those files away.">Dismiss</button></p>
       <p id="memory-local-line" class="subtle" hidden><span></span> <button type="button" id="memory-move">Move</button></p>
       <ul id="memory-list" class="workspace-list"></ul>
       <h3 id="memory-local-heading" hidden>Local, not moved</h3>
@@ -246,6 +252,31 @@ export function squadPage({ cspSource, nonce, script, chatScript, workspaceScrip
       <div class="workspace-heading"><h2 id="project-name">Project</h2><button type="button" id="project-edit">Edit project settings</button></div>
       <p class="subtle">Squad roles, runs, memory, and these settings belong to this project. Values set in the project's <code>.vscode/settings.json</code> are marked “project”; the rest come from your user settings or defaults.</p>
       <dl id="project-settings" class="project-settings"></dl>
+    </section>
+    <section class="detail">
+      <div class="workspace-heading"><h2>Commands of this project</h2><button type="button" id="project-review">${reviewTitle}</button></div>
+      <p class="subtle">Squad runs the check, worktree set-up and service commands of a project by itself. Those that come from the project's own settings run on this computer only after you read them and agree; a change asks again.</p>
+      <ul id="project-commands" class="workspace-list"></ul>
+      <div class="actions"><button type="button" id="project-withdraw">Withdraw agreement…</button></div>
+    </section>
+    <section class="detail" id="project-team">
+      <div class="workspace-heading"><h2>Team</h2></div>
+      <p class="subtle">The operations web is your team's shared site. It shows the runs, workflow, cost and quotas of this project, and keeps skills, Squad memory and shared artifacts in step between everyone's computers. Nothing is sent before you agree to what goes there.</p>
+      <p id="team-web" role="status"></p>
+      <p id="team-library" class="subtle"></p>
+      <div class="actions" id="team-web-actions">
+        <button type="button" id="team-connect" class="primary">Connect</button>
+        <button type="button" id="team-sync">Sync now</button>
+        <button type="button" id="team-open">Open</button>
+        <button type="button" id="team-folders">Folders…</button>
+        <button type="button" id="team-disconnect">Disconnect</button>
+      </div>
+      <p class="subtle">The knowledge repository is a git repository of shared documents that Lead and every worker may read.</p>
+      <p id="team-knowledge" role="status"></p>
+      <div class="actions">
+        <button type="button" id="team-choose">Choose</button>
+        <button type="button" id="team-update">Update</button>
+      </div>
     </section>
     <section class="detail">
       <div class="workspace-heading"><h2>MCP servers for workers</h2><button type="button" id="project-open-mcp">Open the MCP tab</button></div>

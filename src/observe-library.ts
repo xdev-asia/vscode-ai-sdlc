@@ -3,10 +3,10 @@
  * server and brought to every machine that works on the project. This decides what one sync sends, takes and
  * removes. Kept free of the VS Code API so tests can run it.
  */
-import { createHash } from 'node:crypto';
-import { mergeSkills, skillHash } from './skill-sync';
+import { hashOf, noteHash } from './note-hash';
+import { isSyncCopy, mergeSkills, skillHash } from './skill-sync';
 import type { ArtifactKind } from './squad-artifacts';
-import type { Skill } from './squad-customizations';
+import { skillLimit, type Skill } from './squad-customizations';
 import type { MemoryNote } from './squad-memory';
 
 export type LibrarySkill = Pick<Skill, 'name' | 'description' | 'instructions'>;
@@ -21,6 +21,10 @@ export interface LibraryArtifact {
 /** What the server holds for a project. A document comes without its content. */
 export interface LibraryIndex {
   rev: number;
+  /** When the site's library came back from a backup; absent for one that never did, and from a site of before. */
+  restored?: number;
+  /** The version of each item and when it was saved, by `libraryItem`. */
+  stamps?: ReadonlyMap<string, { version: number; updated: number }>;
   skills: LibrarySkill[];
   memory: MemoryNote[];
   artifacts: LibraryArtifact[];
@@ -35,10 +39,9 @@ export interface LibraryBase {
 
 export const emptyLibraryBase = (): LibraryBase => ({ skills: {}, memory: {}, artifacts: {} });
 
-const hashOf = (...parts: unknown[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16);
 /** The same hash the server gives a document, so both sides can tell whether theirs differ. */
 export const artifactHash = (kind: string, description: string, content: string) => hashOf(kind, description, content);
-export const noteHash = (note: Pick<MemoryNote, 'text' | 'pinned'>) => hashOf(note.text, note.pinned === true);
+export { noteHash };
 const noteText = (text: string) => text.toLowerCase().replace(/\s+/g, ' ').trim();
 
 export type SyncAction = 'same' | 'push' | 'pull' | 'removeLocal' | 'removeRemote';
@@ -71,6 +74,9 @@ export interface LibraryPlan {
     remove: string[];
     pulled: number;
     conflicts: number;
+    /** Conflicts whose text of the teammate, and skills of the team, that found no room among the skills of this machine. */
+    uncopied: number;
+    left: string[];
     /** Skills a teammate deleted, which leave this machine too. */
     removedLocal: number;
   };
@@ -79,36 +85,40 @@ export interface LibraryPlan {
   artifacts: { upsert: string[]; remove: string[]; pull: LibraryArtifact[]; removeLocal: string[] };
 }
 
-const syncCopy = (name: string) => name.endsWith('(sync copy)');
-
 export function planLibrarySync(local: LibraryLocal, remote: LibraryIndex, base: LibraryBase): LibraryPlan {
-  const merge = mergeSkills(local.skills, remote.skills, base.skills);
-  const wanted = merge.skills.filter(skill => !syncCopy(skill.name));
+  const merge = mergeSkills(local.skills, remote.skills, base.skills, skillLimit);
+  const wanted = merge.skills.filter(skill => !isSyncCopy(skill.name));
+  const left = merge.left.map(skill => skill.name), kept = new Set(left);
   const remoteSkills = new Map(remote.skills.map(skill => [skill.name.toLowerCase(), skill]));
   const wantedNames = new Set(wanted.map(skill => skill.name.toLowerCase()));
   const skills: LibraryPlan['skills'] = {
-    merged: merge.skills, pulled: merge.pulled, conflicts: merge.conflicts,
+    merged: merge.skills, pulled: merge.pulled, conflicts: merge.conflicts, uncopied: merge.uncopied.length, left,
     changed: JSON.stringify(merge.skills) !== JSON.stringify(local.skills),
     removedLocal: local.skills.filter(skill => !merge.skills.some(kept => kept.id === skill.id)).length,
     upsert: wanted.filter(skill => {
       const theirs = remoteSkills.get(skill.name.toLowerCase());
       return !theirs || skillHash(theirs) !== skillHash(skill);
     }).map(({ name, description, instructions }) => ({ name, description: description ?? '', instructions })),
-    remove: remote.skills.filter(skill => !wantedNames.has(skill.name.toLowerCase())).map(skill => skill.name)
+    remove: remote.skills.filter(skill => !wantedNames.has(skill.name.toLowerCase()) && !kept.has(skill.name)).map(skill => skill.name)
   };
 
   const memory: LibraryPlan['memory'] = { upsert: [], remove: [], pull: [], removeLocal: [] };
   const localNotes = new Map(local.memory.map(note => [note.id, note]));
   const remoteNotes = new Map(remote.memory.map(note => [note.id, note]));
-  // Two machines that noted the same thing by themselves hold it under two ids: neither copy travels.
-  const sameText = (notes: readonly MemoryNote[], note: MemoryNote) => notes.some(other => other.id !== note.id && noteText(other.text) === noteText(note.text));
-  for (const id of new Set([...localNotes.keys(), ...remoteNotes.keys()])) {
+  const actions = new Map([...new Set([...localNotes.keys(), ...remoteNotes.keys()])].map(id => {
     const mine = localNotes.get(id), theirs = remoteNotes.get(id);
-    const action = syncAction(mine && noteHash(mine), theirs && noteHash(theirs), base.memory[id]);
+    return [id, syncAction(mine && noteHash(mine), theirs && noteHash(theirs), base.memory[id])] as const;
+  }));
+  // Two machines that noted the same thing by themselves hold it under two ids: neither copy travels. A note this sync replaces
+  // or removes does not count: the text it had until now is the one a copy brings back.
+  const said = (notes: readonly MemoryNote[], going: readonly SyncAction[], note: MemoryNote) =>
+    notes.some(other => other.id !== note.id && !going.includes(actions.get(other.id)!) && noteText(other.text) === noteText(note.text));
+  for (const [id, action] of actions) {
+    const mine = localNotes.get(id), theirs = remoteNotes.get(id);
     if (action === 'push') {
-      if (theirs || !sameText(remote.memory, mine!)) memory.upsert.push(mine!);
+      if (theirs || !said(remote.memory, ['push', 'removeRemote'], mine!)) memory.upsert.push(mine!);
     } else if (action === 'pull') {
-      if (mine || !sameText(local.memory, theirs!)) memory.pull.push(theirs!);
+      if (mine || !said(local.memory, ['pull', 'removeLocal'], theirs!)) memory.pull.push(theirs!);
     }
     else if (action === 'removeLocal') memory.removeLocal.push(id);
     else if (action === 'removeRemote') memory.remove.push(id);
@@ -128,19 +138,37 @@ export function planLibrarySync(local: LibraryLocal, remote: LibraryIndex, base:
   return { skills, memory, artifacts };
 }
 
+/** An item as the stamps of an index name it. The site keeps a skill and a document by their name in lower case. */
+export const libraryItem = (kind: 'skill' | 'note' | 'artifact', key: string) => `${kind} ${kind === 'note' ? key : key.toLowerCase()}`;
+
+/** One text of an item, as `libraryBase` is told that this machine had it. */
+export const libraryMark = (kind: 'skill' | 'note' | 'artifact', key: string, hash: string) => `${kind} ${key} ${hash}`;
+
 /**
- * The base after a sync: every item that is the same here and on the server. An item the server did not take,
- * or one this machine could not save, is left out, so the next sync tries it again instead of reading it as deleted.
+ * What both sides agree on after a sync, which the next one starts from: the server's text of an item when it is also the one
+ * here, or one this machine had during the sync (`had`: read at its start, sent, or taken), so that a change made here meanwhile
+ * starts from it. For an item that is here and differs, what was agreed `before` stays: a teammate's change that came in between is
+ * then taken by the next sync, not replaced by the text it changed. Any other item, as one the server did not take or one this
+ * machine could not save, is left out, so the next sync tries it again instead of reading it as deleted.
  */
-export function libraryBase(local: LibraryLocal, remote: LibraryIndex): LibraryBase {
-  const base = emptyLibraryBase();
-  const remoteSkills = new Map(remote.skills.map(skill => [skill.name.toLowerCase(), skillHash(skill)]));
-  for (const skill of local.skills) if (!syncCopy(skill.name) && remoteSkills.get(skill.name.toLowerCase()) === skillHash(skill)) base.skills[skill.name] = skillHash(skill);
-  const remoteNotes = new Map(remote.memory.map(note => [note.id, noteHash(note)]));
-  for (const note of local.memory) if (remoteNotes.get(note.id) === noteHash(note)) base.memory[note.id] = noteHash(note);
-  const remoteArtifacts = new Map(remote.artifacts.map(item => [item.name.toLowerCase(), item.hash]));
-  for (const item of local.artifacts) if (remoteArtifacts.get(item.name.toLowerCase()) === item.hash) base.artifacts[item.name.toLowerCase()] = item.hash;
-  return base;
+export function libraryBase(local: LibraryLocal, remote: LibraryIndex, before: LibraryBase = emptyLibraryBase(), had: ReadonlySet<string> = new Set()): LibraryBase {
+  const agree = (kind: 'skill' | 'note' | 'artifact', mine: ReadonlyMap<string, string>, theirs: ReadonlyMap<string, string>, was: Record<string, string>) => {
+    const agreed: Record<string, string> = {};
+    for (const key of new Set([...mine.keys(), ...theirs.keys()])) {
+      const here = mine.get(key), there = theirs.get(key);
+      if (there !== undefined && (here === there || had.has(libraryMark(kind, key, there)))) agreed[key] = there;
+      else if (here !== undefined && was[key] !== undefined) agreed[key] = was[key];
+    }
+    return agreed;
+  };
+  // A skill keeps the name it has here, whatever case the server has it in.
+  const names = new Map(local.skills.map(skill => [skill.name.toLowerCase(), skill.name]));
+  return {
+    skills: agree('skill', new Map(local.skills.filter(skill => !isSyncCopy(skill.name)).map(skill => [skill.name, skillHash(skill)])),
+      new Map(remote.skills.map(skill => [names.get(skill.name.toLowerCase()) ?? skill.name, skillHash(skill)])), before.skills),
+    memory: agree('note', new Map(local.memory.map(note => [note.id, noteHash(note)])), new Map(remote.memory.map(note => [note.id, noteHash(note)])), before.memory),
+    artifacts: agree('artifact', new Map(local.artifacts.map(item => [item.name.toLowerCase(), item.hash])), new Map(remote.artifacts.map(item => [item.name.toLowerCase(), item.hash])), before.artifacts)
+  };
 }
 
 /** How many items a plan moves, for the summary and to tell whether anything happened. */

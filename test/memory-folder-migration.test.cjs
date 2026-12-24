@@ -32,14 +32,12 @@ async function view(t, { notes = [], folder = 'docs/memory', answers = [], saved
   const api = {
     ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
     EventEmitter: class { constructor() { this.event = () => disposable; } fire() {} dispose() {} },
-    RelativePattern: class { constructor(base, pattern) { this.base = base; this.pattern = pattern; } },
     Uri: { file: path => ({ scheme: 'file', fsPath: path }), joinPath: (...parts) => ({ path: parts.join('/') }) },
     workspace: {
       isTrusted: true,
       workspaceFolders: [{ name: 'app', index: 0, uri: { scheme: 'file', fsPath: root, toString: () => `file://${root}` } }],
       onDidChangeConfiguration: () => disposable,
       onDidGrantWorkspaceTrust: () => disposable,
-      createFileSystemWatcher: () => ({ onDidCreate: () => disposable, onDidChange: () => disposable, onDidDelete: () => disposable, dispose() {} }),
       getConfiguration(section) {
         const full = name => (section ? `${section}.${name}` : name);
         return {
@@ -95,12 +93,12 @@ async function view(t, { notes = [], folder = 'docs/memory', answers = [], saved
   const press = message => new Promise(resolve => { settled = resolve; receive(message); });
   /** What the webview was last told, after the view settled the work of `start()`. */
   const state = async () => {
-    await api.provider.refresh();
+    await api.provider.controller.refresh();
     return messages.filter(message => message.type === 'state').at(-1);
   };
   /** Turns the folder on: the view watches it, asks, and answers once that is done. */
-  const start = async () => { api.provider.watchMemory(); await api.provider.memoryStarted; };
-  return { api, chat, ids, root, saved, dialogs, confirms, confirmAnswers, infos, errors, handlers, press, state, start, provider: api.provider, setting, messages };
+  const start = async () => { api.provider.controller.watchMemory(); await api.provider.controller.memoryStarted; };
+  return { api, chat, ids, root, saved, dialogs, confirms, confirmAnswers, infos, errors, handlers, press, state, start, provider: api.provider.controller, setting, messages };
 }
 
 const files = (root, folder = 'docs/memory') => {
@@ -269,13 +267,13 @@ test('the Move Squad Memory into the Project Folder command is registered, moves
   assert.deepEqual(infos, ['Moved 3 notes']);
 });
 
-test('notes that were seen in the folder and are gone are counted from the ids this window saw, and come back with the files (check 26)', async t => {
+test('notes that were seen in the folder and are gone are counted from the ids this computer saw, and come back with the files (check 26)', async t => {
   const { start, state, root, chat, saved } = await view(t, { notes: [], answers: [] });
   await start();
   await chat.memory.addChecked(['Use the shared client', 'Keep the schema flat', 'Log with the request id', 'Return Problem Details'], 'You');
   await chat.memory.reload();
   assert.equal((await state()).memoryState.gone, 0);
-  assert.ok(Object.values(saved).some(value => value?.ids?.length === 4), 'the ids it saw are in the workspace state');
+  assert.ok(!Object.values(saved).some(value => value?.ids?.length), 'not kept for each window: VS Code and the daemon share them');
   const dir = join(root, 'docs', 'memory', 'squad');
   const names = readdirSync(dir).filter(name => name.endsWith('.md'));
   const { renameSync } = require('node:fs');
