@@ -257,6 +257,23 @@ describe('local endpoints and the daemon challenge (follow-up S5)', () => {
     } finally { await server.close(); }
   });
 
+  test('/local/code, /local/status and /local/stop answer nothing without the proof, or with a wrong one', async () => {
+    const server = await start().listen();
+    try {
+      for (const path of ['/local/code', '/local/status', '/local/stop']) {
+        const client = token();
+        const hello = await call(server.port, '/local/hello', { method: 'POST', body: { challenge: client } });
+        const wrong = proof(Buffer.alloc(32), 'client', server.port, hello.json.challenge, client);
+        for (const body of [{}, { challenge: token(), proof: token() }, { challenge: hello.json.challenge, proof: wrong }]) {
+          const answer = await call(server.port, path, { method: 'POST', body });
+          assert.equal(answer.status, 403, `${path} ${Object.keys(body)}`);
+          assert.deepEqual(Object.keys(answer.json), ['error'], 'a refusal tells nothing else');
+        }
+      }
+      assert.equal(server.context.stopped, undefined);
+    } finally { await server.close(); }
+  });
+
   test('a daemon challenge is good once', async () => {
     const server = await start().listen();
     try {

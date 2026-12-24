@@ -99,16 +99,32 @@ With no command this starts the daemon when none runs and opens the page in your
 | --- | --- |
 | \`start [--port <port>] [--no-open]\` | Start the daemon when none runs, then open the page |
 | \`stop [--terminals]\` | Stop the daemon; the terminals keep running. With \`--terminals\`, also the pty host and every terminal |
-| \`open\` | Open the page with a new one-time code |
-| \`status\` | Show whether the daemon runs, and where |
+| \`open [--print]\` | Open the page with a new one-time code; with \`--print\`, print the address with the code instead |
+| \`status\` | Show whether the daemon runs, and where, and the \`ssh\` command that reaches it from another computer |
 | \`import-settings <file>\` | Copy the \`xdevAi.*\` keys of a VS Code user \`settings.json\`; asks y/N for each key that names a program, or that MCP, observe or knowledge use |
 
 Every command takes \`--data <folder>\`; any other option is refused with the usage. \`xdev-ai --version\` prints the version. To install the command: \`npm install -g @xdev-asia/ai-web\`, then run \`xdev-ai\`.
 
+## On a server
+
+The daemon listens on \`127.0.0.1\` only. From another computer you reach it through an SSH tunnel:
+
+1. On the server: \`xdev-ai start --no-open\`. Without a display no browser is started in any case.
+2. Once: set \`xdevAi.web.terminalPort\` to a fixed port, for example \`{ "xdevAi.web.terminalPort": 8791 }\` in \`settings.json\` of the data folder, then
+   run \`xdev-ai stop --terminals\` (it ends every terminal) and \`xdev-ai start --no-open\`. Without it the terminals' port changes when their host starts again.
+3. On the server: \`xdev-ai status\`. Run the \`ssh\` command it prints on your computer. Both ends must use the same port numbers: the daemon
+   answers only to its own address. When \`ssh\` says that it cannot listen to a port, your computer uses that port already, for example for
+   the desktop app: start the server's daemon with another \`--port\`. With \`-o ExitOnForwardFailure=yes\` \`ssh\` stops then, instead of going
+   on without that port.
+4. On the server: \`xdev-ai open --print\`. Open the address on your computer within 60 seconds; it is good once.
+
+Terminals run on when you close the browser or the tunnel. Several people on one server each use their own user, with their own \`--port\` and
+\`xdevAi.web.terminalPort\`.
+
 ## Data folder
 
 By default the daemon uses the folder xDev AI keeps in VS Code's global storage when it finds one, so accounts and runs are shared with the
-extension; with several editors it asks you to choose one with \`--data\`. Without VS Code it uses its own folder
+extension; with several editors, code-server among them, it asks you to choose one with \`--data\`. Without VS Code it uses its own folder
 (\`%LOCALAPPDATA%\\xdev-ai\` on Windows, \`~/Library/Application Support/xdev-ai\` on macOS, \`$XDG_DATA_HOME/xdev-ai\` or \`~/.local/share/xdev-ai\` on Linux). It holds \`daemon.key\`
 (proves the daemon to the command), \`daemon.json\`, \`settings.json\`, \`projects.json\`, \`trust.json\`, and the logs. Keep it private: the
 files that hold keys are readable by your user only.
@@ -118,8 +134,7 @@ files that hold keys are readable by your user only.
 - Node.js 20.3 or newer.
 - Windows, macOS, or Linux, on x64 or arm64. The terminals use \`@lydell/node-pty\`, which lists prebuilt binaries for these six combinations;
   nothing is compiled when you install. Install without \`--omit=optional\`: the binary for your platform is an optional dependency.
-- **Linux:** the page is opened with \`xdg-open\`. Without it (a server, a container) the page cannot open by itself, and the daemon
-  listens on this computer only, so use it from a desktop session on the same computer. **Preview status:** this package was run on Windows only. macOS and Linux use the same code and the prebuilt binaries, but were not run.
+- **Linux:** the page is opened with \`xdg-open\`. Without a display (a server, a container) use \`open --print\` and a tunnel, as above. **Preview status:** this package was run on Windows, and by its tests on Linux x64. macOS uses the same code and the prebuilt binaries, but was not run.
 
 If no pty library loads, the pty host cannot start: the Terminals page shows its reason, which names your platform and CPU and where to
 report it (https://github.com/xdev-asia/vscode-ai-sdlc/issues), and \`ptyhost.log\` in the data folder holds the whole text.

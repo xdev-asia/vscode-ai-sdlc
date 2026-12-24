@@ -11,6 +11,7 @@
 import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { applyEdits, modify, parse, type ParseError } from 'jsonc-parser';
+import { makeDataFolder } from './paths';
 import { checkSettingValue, lockedSetting, type SettingSchema } from '../mcp-settings';
 import { memoryFolderKey, memoryFolderUserLevelRefusal } from '../memory-folder';
 
@@ -64,6 +65,20 @@ export function readScopes(packageJson = join(__dirname, '..', '..', 'package.js
   return scopes;
 }
 
+/** The setting that fixes the port of the terminal streams (docs/specs/2026-12-22-standalone-server-design.md, part 2). */
+export const terminalPortKey = 'xdevAi.web.terminalPort';
+
+/** Settings of the daemon alone. They are not in package.json, so VS Code does not list settings that mean nothing there. */
+const daemonSettings: [string, SettingInfo][] = [
+  [terminalPortKey, {
+    scope: 'machine', default: 0,
+    schema: {
+      type: 'integer', minimum: 0, maximum: 65_535,
+      description: 'The port of the terminal streams on 127.0.0.1. 0 takes a free one at each start of the terminal host. Set it to reach this daemon through an SSH tunnel. Used after `xdev-ai stop --terminals` and `xdev-ai start`.'
+    }
+  }]
+];
+
 const keyPattern = /^xdevAi\.[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/;
 
 export function validSettingKey(key: unknown): key is string {
@@ -108,7 +123,7 @@ export class DaemonSettings {
 
   constructor(options: DaemonSettingsOptions) {
     this.file = join(options.dataFolder, userSettingsFile);
-    this.scopes = readScopes(options.packageJson);
+    this.scopes = new Map([...readScopes(options.packageJson), ...daemonSettings]);
   }
 
   /** The workspace value if the setting may have one, else the user value, else the default; `undefined` when none is set. */
@@ -126,6 +141,23 @@ export class DaemonSettings {
   memoryFolder(project?: string): unknown {
     const { workspace } = this.inspect(memoryFolderKey, project);
     return workspace === undefined ? '' : workspace;
+  }
+
+  /** `xdevAi.web.terminalPort`; 0 (a free port) for a value in a settings file edited by hand that is no port. */
+  terminalPort(): number {
+    const value = this.get(terminalPortKey);
+    return typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= 65_535 ? value : 0;
+  }
+
+  /** Why `terminalPort` is not what the settings file seems to say, for `xdev-ai status`; undefined when it is. */
+  terminalPortProblem(): string | undefined {
+    const text = readText(this.file) ?? '';
+    if (!text.trim()) return undefined;
+    const { value, valid } = parseLevel(text);
+    if (!valid) return `${this.file} is not valid JSON with comments; settings in it may be ignored.`;
+    const port = value[terminalPortKey];
+    if (port === undefined || port === this.terminalPort()) return undefined;
+    return `${terminalPortKey} is ${JSON.stringify(port)}, not a whole number from 0 to 65535, so the terminals take a free port.`;
   }
 
   /** Each level's own value. `project` is a folder, or a `.code-workspace` file. */
@@ -179,7 +211,7 @@ export class DaemonSettings {
    */
   async apply(body: Record<string, unknown>, project?: string): Promise<{ setting: SettingView }> {
     const { key, level } = body;
-    if (!validSettingKey(key) || !this.scopes.has(key)) throw new SettingsError(400, 'key must be an xdevAi.* setting of package.json.');
+    if (!validSettingKey(key) || !this.scopes.has(key)) throw new SettingsError(400, 'key must be an xdevAi.* setting that the daemon knows.');
     if (level !== 'user' && level !== 'workspace') throw new SettingsError(400, 'level must be user or workspace.');
     if (!('value' in body)) throw new SettingsError(400, 'value is required; null puts the default back.');
     if (level === 'user' && key === memoryFolderKey && body.value !== null) throw new SettingsError(400, memoryFolderUserLevelRefusal);
@@ -228,7 +260,7 @@ export class DaemonSettings {
     if (workspace && value === undefined && !parsed) return;
     const edits = modify(text.trim() ? text : '{}', path, value, { formattingOptions: { insertSpaces: true, tabSize: 2, eol: '\n' } });
     const next = applyEdits(text.trim() ? text : '{}', edits);
-    mkdirSync(dirname(file), { recursive: true });
+    if (file === this.file) makeDataFolder(dirname(file)); else mkdirSync(dirname(file), { recursive: true });
     const temporary = `${file}.${process.pid}.tmp`;
     try {
       writeFileSync(temporary, next.endsWith('\n') ? next : `${next}\n`);

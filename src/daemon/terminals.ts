@@ -55,6 +55,8 @@ export interface DaemonTerminalsOptions {
   /** The pty host's program; `dist/daemon/pty-host-main.js` by default. */
   script?: string;
   args?: string[];
+  /** The port a pty host that is started now listens on; 0, or without it, a free one. One that runs keeps its port. */
+  hostPort?(): number;
 }
 
 export type TerminalsEvent =
@@ -109,6 +111,8 @@ export class DaemonTerminals {
   private disposed = false;
   private records: TerminalRecord[];
   private readonly file: string;
+  /** Why there is no pty host: the last try to reach or start it failed, or it ended. Undefined while one is tried and once it runs. */
+  problem: string | undefined;
   /** Sends a message on the shell's `events` channel; the daemon sets it. */
   onEvent: ((event: TerminalsEvent) => void) | undefined;
 
@@ -242,16 +246,21 @@ export class DaemonTerminals {
   }
 
   private async connect(): Promise<PtyHostClient> {
+    this.problem = undefined;
     let client: PtyHostClient;
+    const hostPort = this.options.hostPort?.() ?? 0;
+    const args = [...(this.options.args ?? []), ...(hostPort ? ['--port', String(hostPort)] : [])];
     try {
-      client = await ensurePtyHost({ dataFolder: this.options.dataFolder, key: this.options.key, daemonPort: this.daemonPort, script: this.options.script, args: this.options.args });
+      client = await ensurePtyHost({ dataFolder: this.options.dataFolder, key: this.options.key, daemonPort: this.daemonPort, script: this.options.script, args });
     } catch (error) {
-      throw new TerminalsError(503, `The pty host is not available: ${error instanceof Error ? error.message : String(error)}`);
+      this.problem = error instanceof Error ? error.message : String(error);
+      throw new TerminalsError(503, `The pty host is not available: ${this.problem}`);
     }
     client.on('event', (event: PtyControlEvent) => this.forward(event));
     client.on('close', () => {
       if (this.client !== client) return;
       this.client = undefined;
+      this.problem = 'the connection to the terminal host closed.';
       if (!this.disposed) this.options.log('terminals: the control connection to the pty host closed');
     });
     try {
@@ -264,7 +273,8 @@ export class DaemonTerminals {
       await this.reconcile(client);
     } catch (error) {
       await client.close().catch(() => undefined);
-      throw new TerminalsError(503, `The pty host did not list its terminals: ${error instanceof Error ? error.message : String(error)}`);
+      this.problem = `The pty host did not list its terminals: ${error instanceof Error ? error.message : String(error)}`;
+      throw new TerminalsError(503, this.problem);
     }
     if (this.disposed) {
       await client.close();

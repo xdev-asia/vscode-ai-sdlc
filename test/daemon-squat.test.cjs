@@ -52,11 +52,15 @@ describe('xdev-ai open against a program that is not the daemon (check 1.2)', ()
       try {
         writeFileSync(join(data, 'daemon.key'), randomBytes(32));
         writeFileSync(join(data, 'daemon.json'), JSON.stringify({ pid: process.pid, port: fake.port, version: 'x', startedAt: '' }));
-        const out = io();
-        assert.equal(await runCli(['open', '--data', data], out), 1);
-        assert.deepEqual(out.opened, []);
-        assert.match(out.err, new RegExp(`Something else holds port ${fake.port}`));
-        assert.deepEqual(fake.seen, ['/local/hello'], 'no request for a code was sent');
+        // With a display, and on a server without one, where `open` only says where the daemon is: it may not say so of this program.
+        for (const env of [{ DISPLAY: ':0' }, {}]) {
+          fake.seen.length = 0;
+          const out = Object.assign(io(), { environment: { platform: 'linux', env, home: tmpdir(), exists: () => false } });
+          assert.equal(await runCli(['open', '--data', data], out), 1);
+          assert.deepEqual(out.opened, []);
+          assert.match(out.err, new RegExp(`Something else holds port ${fake.port}`));
+          assert.deepEqual(fake.seen, ['/local/hello'], 'no request for a code was sent');
+        }
       } finally {
         fake.server.close();
         rmSync(data, { recursive: true, force: true });

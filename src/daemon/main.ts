@@ -1,10 +1,10 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DaemonAccounts } from './accounts';
 import { loadOrCreateKey, redact, Sessions, sessionsFile } from './auth';
 import { logCrashes } from './crash-log';
 import { createDaemonServer, type DaemonServer } from './http';
-import { daemonFile, defaultPort, lockFile, type DaemonInfo } from './paths';
+import { daemonFile, defaultPort, lockFile, makeDataFolder, type DaemonInfo } from './paths';
 import { DaemonProjects } from './projects';
 import { DaemonSettings } from './settings';
 import { DaemonTerminals } from './terminals';
@@ -73,7 +73,7 @@ function lock(data: string): void {
 
 export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon> {
   const data = options.data;
-  mkdirSync(data, { recursive: true });
+  makeDataFolder(data);
   lock(data);
   const log = (line: string) => (options.log ?? (text => process.stderr.write(`${text}\n`)))(redact(line));
   let server: DaemonServer | undefined;
@@ -82,7 +82,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     const key = loadOrCreateKey(data);
     const sessions = new Sessions(join(data, sessionsFile), { log, ...(options.now ? { now: options.now } : {}) });
     const version = packageVersion();
-    if (options.ptyHost !== false) terminals = new DaemonTerminals({ dataFolder: data, key, log, ...(options.ptyHost ?? {}) });
+    const settings = new DaemonSettings({ dataFolder: data });
+    if (options.ptyHost !== false) terminals = new DaemonTerminals({ dataFolder: data, key, log, hostPort: () => settings.terminalPort(), ...(options.ptyHost ?? {}) });
     let finish!: () => void;
     const stopped = new Promise<void>(resolve => { finish = resolve; });
     let stopping: Promise<void> | undefined;
@@ -97,7 +98,6 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       finish();
     })());
     const mediaFolder = options.mediaFolder ?? join(__dirname, '..', '..', 'media');
-    const settings = new DaemonSettings({ dataFolder: data });
     const projects = new DaemonProjects({ dataFolder: data });
     const accounts = new DaemonAccounts({ dataFolder: data, mediaFolder, settings, projects, terminals });
     const context = {
@@ -145,7 +145,7 @@ async function main(argv: string[]): Promise<void> {
   if (!data) throw new Error('--data is required.');
   const port = argument(argv, '--port');
   const logFile = join(data, 'daemon.log');
-  mkdirSync(data, { recursive: true });
+  makeDataFolder(data);
   const log = (line: string) => { try { appendFileSync(logFile, `${new Date().toISOString()} ${redact(line)}\n`); } catch { /* no log */ } };
   logCrashes(process, log);
   const daemon = await startDaemon({ data, port: port === undefined ? undefined : Number(port), log });

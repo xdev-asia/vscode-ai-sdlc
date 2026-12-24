@@ -21,7 +21,7 @@ The extension keeps working. Both are hosts of one core.
 ## Non-goals
 
 - A desktop app (Electron, Tauri) or an app store package.
-- Exposing the daemon on the network. It listens on the loopback address only (part 3.10). Use from a phone goes through the paths that exist today (part 1.1).
+- Exposing the daemon on the network. It listens on the loopback address only (part 3.10). Use from a phone goes through the paths that exist today (part 1.1). Changed on 2026-12-22: `docs/specs/2026-12-22-standalone-server-design.md` adds an SSH tunnel first and a public address later.
 - An editor. The page shows files and diffs read-only, and offers to open a file in the editor the user names.
 - The VS Code language model features: the `@xdev` chat participant, the Squad tools for VS Code's agent mode, and the API profiles as chat models (part 2).
 - Merging the daemon with the operations web in `server/` (part 4).
@@ -438,7 +438,7 @@ First 0c: the other `*-command.ts` files, `observe-command.ts`, `panel.ts`, `sta
 2. **Shared data with the extension.** Recommended: the daemon offers the extension's global storage folder when it finds one (part 3.7), so accounts and runs are the same; API profiles, the MCP token, and links in VS Code's secret storage are entered again once, and VS Code's user settings are copied with `import-settings`. The other choice is a separate folder.
 3. **Package name and where it is published.** **Decided (reviewer, 2026-12-15): `@xdev-asia/ai-web` on the public npm registry**, built by `scripts/pack-web.cjs` and published by `.github/workflows/publish-web.yml` on a tag `ai-web-v<version>`; the first publish is asked separately. (Was: for example `@xdev-asia/xdev-ai`.)
 4. **Secrets in a `0600` file until phase 4.** Recommended: yes, with a note on the Settings page.
-5. **A remote mode later** (TLS, pairing a phone with a code), or the phone stays with the operations web and Remote Control. Recommended: stay with them; revisit after phase 3.
+5. **A remote mode later** (TLS, pairing a phone with a code), or the phone stays with the operations web and Remote Control. Recommended: stay with them; revisit after phase 3. **Decided (reviewer, 2026-12-22):** `docs/specs/2026-12-22-standalone-server-design.md`.
 6. **Language of the page.** **Decided (reviewer, 2026-12-15): English, kept**, as the extension and the views it reuses.
 7. **The VS Code-only features** (the `@xdev` participant, the tools for VS Code's agent mode, API profiles as chat models) are left out of the daemon. Confirm.
 8. **How the shell is built.** **Decided with the plan of step E, which the reviewer approved on 2026-12-14: React with `@xdev-asia/ui`**, bundled with esbuild into `dist/daemon/web/` (phase 1, step E). (Was: plain TypeScript bundled with esbuild, like `media/`.) The reused views of `media/` stay as they are, in sandboxed frames.

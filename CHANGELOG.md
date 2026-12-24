@@ -5,6 +5,19 @@
 ### Added
 
 - The desktop app shows a menu item "Version X is available: Download" when a newer desktop release exists on GitHub (checked at start and every 24 hours; nothing is installed by itself). Turn it off with `"checkUpdates": false` in `desktop.json`.
+- **The standalone daemon (preview) can be used on a server, through an SSH tunnel.** `xdev-ai open --print` prints the address with its one-time code instead of opening a browser; on Linux without a display `start` and `open` start no browser and say so. The new setting `xdevAi.web.terminalPort` (the daemon's own, 0 by default) keeps the port of the terminals, so that a tunnel can name it. `xdev-ai status` shows that port, the `ssh` command that reaches the daemon from another computer, why the terminals do not run, and a warning when other users may read the data folder.
+- **The standalone daemon and the desktop app find xDev AI's data in code-server**, so accounts and runs are shared with the extension there.
+
+### Changed
+
+- **On a computer with both VS Code and code-server, the standalone daemon asks which data folder to use** (`--data`), and the desktop app shows its dialog, as with several editors before.
+- **On a computer with code-server's data folder only, the standalone daemon now uses that one** instead of its own. If it was used with its own folder before, it says so and names the `--data` that goes on with it.
+- **A new data folder of the standalone daemon can be read by its owner only.** One that exists keeps its mode.
+
+### Fixed
+
+- **A relative `--data` of the standalone daemon works for the terminals too.** They did not start, because the terminal host looked for that folder in the home folder.
+- **`xdev-ai stop --terminals` ends the terminal host also right after a start, or while another `stop` is under way.** It could fail, or find nothing, and leave that program running.
 
 ## 0.44.0 - 2026-12-16
 
