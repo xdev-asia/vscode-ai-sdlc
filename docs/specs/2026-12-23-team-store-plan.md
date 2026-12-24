@@ -113,6 +113,7 @@ Source of truth: `docs/specs/2026-12-22-standalone-server-design.md` (**the spec
 | 68 | A sync that fails halfway | What it took from the team is written down before it fetches documents, and again before it sends | At the end only: a note nobody touched here became a conflict |
 | 69 | Two files with the same words | The newer file goes, as before, and that is no deletion for the team | To count it as one: the older file can be one that git put back, which the team does not get |
 | 70 | What stays open with a memory folder in git | An older text that is typed into the file by hand is not sent; saving the note in Squad sends it. A text that is written into the file by hand on another branch can replace a newer one, which is then among the earlier versions on the site. A newer commit that comes while a note was left alone is kept beside the team's text | To keep a copy at each change of a file: everyone who edits the files by hand would get one each time |
+| 71 | On Windows, a file that another program reads while the server replaces it | The server tries again for up to a second (`server/files.cjs`, for every file it replaces), then it answers with an error | An error at once: a machine that sent while a backup read the same document was told “Server error.” |
 
 ## The parts
 
@@ -133,7 +134,7 @@ Source of truth: `docs/specs/2026-12-22-standalone-server-design.md` (**the spec
 
 ### Backup and restore (T6)
 
-`server/backup.cjs`: `createBackup(dataDir, file)`, `restoreBackup(file, dataDir)`. Commands: `node server/ops-server.cjs backup <file> [--data …]` and `restore <file> [--data …]`. `store.cjs` and `library.cjs` write documents beside and rename them.
+`server/backup.cjs`: `createBackup(dataDir, file)`, `restoreBackup(file, dataDir)`. Commands: `node server/ops-server.cjs backup <file> [--data …]` and `restore <file> [--data …]`. `store.cjs` and `library.cjs` write documents beside and rename them (`server/files.cjs`).
 
 ### The link over the ports
 

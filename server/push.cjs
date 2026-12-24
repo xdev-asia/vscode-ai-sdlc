@@ -9,10 +9,11 @@
  * at most one push to a person every thirty seconds. The subscriptions are kept with each person, in users.json.
  */
 const { createPrivateKey, generateKeyPairSync, randomBytes, sign } = require('node:crypto');
-const { existsSync, readFileSync, renameSync, writeFileSync } = require('node:fs');
+const { existsSync, readFileSync } = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
 const { join } = require('node:path');
+const { replaceFile } = require('./files.cjs');
 
 /** What can notify, in the order the page lists them. */
 const PUSH_KINDS = ['plan', 'stage', 'question', 'step', 'failed', 'merge', 'push', 'deploy'];
@@ -135,8 +136,7 @@ class Push {
       }
     } else {
       jwk = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'jwk' });
-      writeFileSync(`${this.keyFile}.tmp`, JSON.stringify({ v: 1, made: this.now(), privateKey: jwk }), { mode: 0o600 });
-      renameSync(`${this.keyFile}.tmp`, this.keyFile);
+      replaceFile(this.keyFile, JSON.stringify({ v: 1, made: this.now(), privateKey: jwk }));
       this.privateKey = createPrivateKey({ key: jwk, format: 'jwk' });
     }
     /** The public key as an uncompressed P-256 point, which the browser subscribes with. */
@@ -173,8 +173,7 @@ class Push {
     this.timer = undefined;
     if (!this.dirty) return;
     this.dirty = false;
-    writeFileSync(`${this.file}.tmp`, JSON.stringify({ v: 1, events: this.events, last: [...this.last] }), { mode: 0o600 });
-    renameSync(`${this.file}.tmp`, this.file);
+    replaceFile(this.file, JSON.stringify({ v: 1, events: this.events, last: [...this.last] }));
   }
 
   /**
