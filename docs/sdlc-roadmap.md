@@ -49,7 +49,7 @@ Built: T5 (0.44.0) and T7. Not built: T1, T2, T3, T4 and T6.
 
 Each machine holds the working copy; the operations server (`server/`) keeps the team in step.
 
-- T1: every workspace folder is a project on the server.
+- T1: every workspace folder is a project on the server. Spec: `docs/specs/2026-12-23-folder-projects-design.md`.
 - T2: earlier versions of notes and artifacts are kept; a change on both sides is kept as a copy.
 - T3: team settings and policies set on the server and received by every machine, which may tighten and not loosen them.
 - T4: specs and the roadmap shown on the site, read from the repository.
@@ -87,6 +87,7 @@ One daemon per person holds Squad, the terminals and MCP; the web page, the desk
 - W2: the team's store in the daemon, with T2 and T6.
 - W3: a public `https` address, off by default, after a security review.
 - W4: the VS Code extension as a window onto the daemon.
+- W5: the daemon starts with the computer, on Linux first. Asked for by the reviewer on 2026-12-23. Spec: `docs/specs/2026-12-23-service-install-design.md`.
 
 A request that is not on this page gets a line here, approved by the reviewer, before its spec.
 
