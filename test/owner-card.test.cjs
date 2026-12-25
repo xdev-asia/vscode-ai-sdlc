@@ -135,3 +135,50 @@ test('a workflow that a client drives says so, and the person can take over', li
   await api.quiet();
   assert.equal(api.stage(), 'Release');
 });
+
+/** What a page would show from now on: the card after each write and each change of the chat, a repeated one once. Returns the list. */
+function watch(chat) {
+  const shown = [], write = chat.write.bind(chat);
+  const look = () => {
+    const { state, stage, text } = chat.snapshot().owner, line = state === 'needs' ? `needs ${stage}: ${text}` : state;
+    if (shown.at(-1) !== line) shown.push(line);
+  };
+  chat.changed = look;
+  chat.write = async change => { const kept = await write(change); look(); return kept; };
+  return shown;
+}
+
+test('the card never says that it is your turn in the moment before the team works', limit, async () => {
+  const { chat, workflow, quiet } = await open();
+  await chat.resetWorkflow(workflow().id);
+  const shown = watch(chat);
+  await (await chat.startIdea('Health')).finished;
+  await quiet();
+  await chat.approveStage(workflow().id, 0, workflow().draft);
+  await quiet();
+  assert.deepEqual(shown.filter(state => state !== 'idea'), ['working', 'requirements', 'working', 'release']);
+});
+
+test('nor after the button that goes on, whatever the work waited for', limit, async () => {
+  const doubt = { status: 'blocked', summary: 'x', question: 'Which database?', files_changed: [], tests: '', memory: [] };
+  const fail = () => { throw new Error('No quota'); };
+  const cases = {
+    draft: [request => request.stage === 'Design', fail],
+    approve: [request => request.stage === 'Design', () => report(doubt)],
+    answer: [request => request.mode === 'plan', () => report({ reply: 'Which port?', tasks: [] })],
+    step: [request => request.mode === 'work' && request.role === 'Tests', fail]
+  };
+  for (const [name, [fits, stop]] of Object.entries(cases)) {
+    let left = 1;
+    const { chat, workflow, quiet, card: before } = await after({ also: request => fits(request) && left-- > 0 ? stop() : undefined });
+    assert.equal(before.state, 'needs', name);
+    const shown = watch(chat), { id, approved } = workflow(), at = approved.length;
+    if (name === 'draft') await (await chat.draftStage(id, at)).finished;
+    if (name === 'approve') await chat.approveStage(id, at, 'We take SQLite.', undefined, { goOn: true });
+    if (name === 'answer') await (await chat.answerLead(id, at, '9090')).finished;
+    if (name === 'step') await (await chat.runStep(chat.snapshot().runs[0].id)).finished;
+    await quiet();
+    // What the card said before the press may stay for a moment; nothing else asks for the person on the way.
+    assert.deepEqual(shown.filter(state => state !== `needs ${before.stage}: ${before.text}`), ['working', 'release'], name);
+  }
+});

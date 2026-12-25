@@ -38,7 +38,7 @@ import { dataNote, knowledgeChanged, knowledgeUnchecked, knowledgeWithheld, read
 import { ownerCard } from './squad-owner';
 import {
   answerLead, approveStage, commentOnIssue, currentStage, draftStage, evidenceFileOf, keepEvidence, linkedRuns, onDidRelease, planStage, resetWorkflow, sendBack, stageBy, stageRequest, startStage,
-  type EarlierDraft, startWorkflow, startWorkflowFromSpec, submitStageDraft, traceRuns, verifyStage, withIssue, workflowReportOf
+  type EarlierDraft, startIdea, startWorkflow, startWorkflowFromSpec, submitStageDraft, traceRuns, verifyStage, withIssue, workflowReportOf
 } from './squad-workflow';
 import {
   approve, assignPool, checkJobs, checkSetup, discard, holderState, parsePlan, poolCandidates, poolProfiles, recordPlan, requirePlan, setupFor, setupOf, startSetup,
@@ -1112,6 +1112,7 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
   // The SDLC workflow: squad-workflow.ts.
   /** @internal */ stageBy(by: string | undefined, from: GateFrom, via?: StageRecord['via']): Promise<Pick<StageRecord, 'person' | 'from' | 'via'>> { return stageBy(this, by, from, via); }
   startWorkflow(input: unknown, issueInput?: unknown, options?: { client?: boolean }): Promise<void> { return startWorkflow(this, input, issueInput, options); }
+  startIdea(input: unknown, issueInput?: unknown): Promise<StartedRun> { return startIdea(this, input, issueInput); }
   startWorkflowFromSpec(source: SpecSource | string, input?: unknown, options?: { client?: boolean }): Promise<void> { return startWorkflowFromSpec(this, source, input, options); }
   submitStageDraft(id: unknown, step: unknown, input: unknown): Promise<void> { return submitStageDraft(this, id, step, input); }
   approveStage(id: unknown, step: unknown, input: unknown, approval?: { draft: string; signal: AbortSignal }, options?: { override?: boolean; by?: string; from?: GateFrom; via?: StageRecord['via']; auto?: boolean; answers?: unknown; goOn?: boolean }): Promise<void> { return approveStage(this, id, step, input, approval, options); }

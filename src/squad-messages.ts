@@ -370,13 +370,10 @@ async function updateWorkflowOrCustomizations(view: MessageView, message: Record
   const { ui, commands } = view.host;
   const { id, step } = message;
   switch (message.action) {
-    case 'start': {
-      await squad.startWorkflow(message.brief, message.issue);
-      // In product owner mode the idea is all the person gives: the requirements are written at once.
-      const { workflow, requirementsWait } = squad.snapshot();
-      if (requirementsWait && workflow && !workflow.draft && !workflow.approved.length) await squad.draftStage(workflow.id, 0);
+    case 'start':
+      if (squad.snapshot().requirementsWait) await squad.startIdea(message.brief, message.issue);
+      else await squad.startWorkflow(message.brief, message.issue);
       return;
-    }
     case 'approve': return squad.approveStage(id, step, message.output, undefined, { answers: message.answers, goOn: message.goOn === true });
     case 'answerLead':
       await squad.answerLead(id, step, message.answer);

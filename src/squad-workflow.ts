@@ -18,7 +18,7 @@ import {
   type EvidenceFile, type GateFrom, type RunGate, type StageKind, type StageRecord, type TraceRun, type VerifyCheck, type Workflow
 } from './workflow';
 import type { SquadChat } from './squad-chat';
-import { draftBegins, draftSaved, drivenBy, goOnAfterYes, ownerSettles, stageReady, thenReady, whileOn, whyPerson } from './squad-auto';
+import { draftBegins, draftSaved, drivenBy, goOnAfterYes, inOneGo, ownerSettles, stageReady, thenReady, whileOn, whyPerson } from './squad-auto';
 import { chatPromptLimit, formatCost, runName, shorten, type RunRecord, type SquadChatEntry, type StartedRun, type Thread } from './squad-types';
 import { dataNote, readOnlyGitNote, textOnly } from './squad-prompts';
 
@@ -90,6 +90,15 @@ async function firstDraft(chat: SquadChat, client: boolean): Promise<void> {
   draftSaved(chat, workflow.id, 0);
   await drivenBy(chat, workflow.id, client);
   await stageReady(chat, workflow.id, 0, client);
+}
+
+/** In product owner mode the idea is all the person gives: the requirements are written at once, unless the issue it came from has them. */
+export function startIdea(chat: SquadChat, input: unknown, issue?: unknown): Promise<StartedRun> {
+  return inOneGo(chat, async () => {
+    await chat.startWorkflow(input, issue);
+    const { workflow } = chat.read();
+    return workflow && !workflow.draft && !workflow.approved.length ? chat.draftStage(workflow.id, 0) : { finished: Promise.resolve([]) };
+  });
 }
 
 /**
@@ -206,7 +215,7 @@ export async function approveStage(
       }
     }
   }
-  await chat.write(state => {
+  const keep = () => chat.write(state => {
     const { workflow, stage } = chat.currentStage(state, id, step);
     approval?.signal.throwIfAborted();
     if (approval && workflow.draft !== approval.draft) throw new Error('The stage draft has changed.');
@@ -238,8 +247,14 @@ export async function approveStage(
       });
     }
   });
+  if (settles && current.stage.kind !== 'release') {
+    return inOneGo(chat, async () => {
+      await keep();
+      goOnAfterYes(chat, current.workflow.id, goes);
+    });
+  }
+  await keep();
   if (options.auto) chat.host?.audit?.('auto_approve', true, { kind: 'stage', workflowId: current.workflow.id, stage: current.stage.name });
-  if (settles) goOnAfterYes(chat, current.workflow.id, goes);
   if (current.stage.kind === 'release') {
     const workflow = chat.read().workflow;
     if (workflow?.id === current.workflow.id) await chat.commentOnIssue(workflow.id, 'release', releaseComment(workflow, chat.traceRuns(workflow)));
@@ -309,12 +324,14 @@ export async function answerLead(chat: SquadChat, id: unknown, step: unknown, in
   const { planReply } = chat.currentStage(chat.read(), id, step).workflow;
   if (!planReply || !('asks' in planReply)) throw new Error('Lead asks nothing now.');
   const answer = workflowText(input, answerLimit, 'an answer');
-  await chat.write(state => {
-    const { workflow } = chat.currentStage(state, id, step);
-    workflow.decisions = [...workflow.decisions ?? [], { question: planReply.asks.slice(0, 500), answer, by: 'person' as const }].slice(-decisionLimit);
-    state.entries.push({ author: 'You', to: 'Lead', text: answer });
+  return inOneGo(chat, async () => {
+    await chat.write(state => {
+      const { workflow } = chat.currentStage(state, id, step);
+      workflow.decisions = [...workflow.decisions ?? [], { question: planReply.asks.slice(0, 500), answer, by: 'person' as const }].slice(-decisionLimit);
+      state.entries.push({ author: 'You', to: 'Lead', text: answer });
+    });
+    return chat.draftStage(id, step);
   });
-  return chat.draftStage(id, step);
 }
 
 export function stageRequest(chat: SquadChat, id: unknown, step: unknown, earlier?: EarlierDraft): {

@@ -56,7 +56,9 @@ export function ownerCard(chat: SquadChat, now: { chatBusy: boolean; busyRuns: r
   const costUsd = Number(((workflow.draftUsd ?? 0) + runs.reduce((sum, run) => sum + run.costUsd, 0)).toFixed(4));
   const base = { ...(stage ? { stage: stage.name } : {}), costUsd };
   const at = runs.find(run => now.busyRuns.includes(run.id));
-  if (stage && (at || now.chatBusy || goesOn(chat))) {
+  // Requirements that are written wait for the person, also while the chat is told that they are ready.
+  const written = !workflow.approved.length && Boolean(workflow.draft);
+  if (stage && (at || now.chatBusy || goesOn(chat) && !written)) {
     const step = at?.steps.find(item => item.status === 'running') ?? [...at?.steps ?? []].reverse().find(ended);
     return { state: 'working', ...base, text: now.status || 'The next stage starts…', who: step && stage.kind === 'build' ? `${step.role} (${step.profile})` : stage.role };
   }
@@ -70,8 +72,8 @@ export function ownerCard(chat: SquadChat, now: { chatBusy: boolean; busyRuns: r
       runs: runs.map(run => ({ id: run.id, title: runName(run), changed: Boolean(run.trees?.some(tree => tree.commit)) }))
     };
   }
-  if (!workflow.approved.length && workflow.draft) {
-    const questions = parseQuestions(workflow.draft).map(question => {
+  if (written) {
+    const questions = parseQuestions(workflow.draft!).map(question => {
       const answer = answerBefore(question, workflow.decisions);
       return { ...question, ...(answer ? { answer } : {}) };
     });

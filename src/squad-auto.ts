@@ -19,12 +19,14 @@ interface Going {
   work?: Promise<void>;
   /** Build ended, or the person approved the requirements, while the stages were going on, after they last read the workflow. */
   again?: { id: string; goes: Goes };
+  /** How many pieces of work are about to begin or have just ended here, see `inOneGo`. */
+  soon: number;
   /** The drafts that ended in this window and wait, by workflow and stage. The stages go on from no other draft. */
   readonly drafts: Set<string>;
 }
 const goings = new WeakMap<SquadChat, Going>();
 function of(chat: SquadChat): Going {
-  const found = goings.get(chat) ?? { drafts: new Set<string>() };
+  const found = goings.get(chat) ?? { soon: 0, drafts: new Set<string>() };
   goings.set(chat, found);
   return found;
 }
@@ -134,8 +136,23 @@ export function goOnAfterYes(chat: SquadChat, id: string, goes: Goes): void {
   else goOn(chat, id, goes);
 }
 
+/**
+ * Does `work`, which saves something and then begins what follows. Between the two nothing works yet, and what a page reads in that
+ * moment is not the person's turn.
+ */
+export async function inOneGo<T>(chat: SquadChat, work: () => Promise<T>): Promise<T> {
+  const going = of(chat);
+  going.soon++;
+  try {
+    return await work();
+  } finally {
+    going.soon--;
+    chat.changed();
+  }
+}
+
 /** The stages go on now in this window, also in the moment between two of them. */
-export const goesOn = (chat: SquadChat): boolean => Boolean(of(chat).work);
+export const goesOn = (chat: SquadChat): boolean => Boolean(of(chat).work) || of(chat).soon > 0;
 
 /** Resolves when the stages that go on now have stopped. For the tests. */
 export async function settled(chat: SquadChat): Promise<void> {
@@ -208,7 +225,8 @@ async function pause(chat: SquadChat, error: unknown): Promise<void> {
 
 /** The run a stage started, with what auto approve does when it ends. */
 export function thenReady(chat: SquadChat, started: StartedRun, id: string, step: number, client: boolean, goes: Goes): StartedRun {
-  return { finished: started.finished.then(async entries => {
+  return { finished: inOneGo(chat, async () => {
+    const entries = await started.finished;
     await stageReady(chat, id, step, client, goes);
     return entries;
   }) };
