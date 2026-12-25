@@ -40,3 +40,44 @@ test('an idea on the page becomes a waiting Release draft with one yes and one a
   assert.deepEqual([merged, pushed], [undefined, undefined]);
   assert.equal(git('ls-tree', '--name-only', branch).includes('CHANGELOG.md'), false);
 });
+
+test('what the person answers, writes and edits on the page reaches Lead, at each place they are asked', { timeout: 120_000 }, async t => {
+  const { git, requests, visit } = await openFlow(t, { asks: ['design', 'plan'], settings: { 'xdevAi.sdlc.verifyCommands': ['git --version'], 'xdevAi.squad.autoApprove': 'afterRequirements' } });
+  const { say, state, refused, run } = await visit();
+  const account = await until(() => state().accounts[0]?.id, 'the account');
+  say({ type: 'assignAll', account });
+  await until(() => state().seats.Implement?.account === account, 'the seats');
+  const card = () => state().teamChat.owner, flow = () => state().teamChat.workflow;
+  const reach = (kind, stage, more = () => true) => until(() => { assert.deepEqual(refused(), []); return card()?.state === kind && (!stage || card().stage === stage) && !state().teamChat.busy && more() && card(); }, `the card “${kind} ${stage ?? ''}”`, 20_000);
+  const send = (action, args) => say({ type: 'workspace', action, id: flow().id, step: flow().approved.length, ...args });
+  await reach('idea');
+  say({ type: 'workspace', action: 'start', brief: 'A page about new things' });
+  await reach('requirements');
+
+  send('sendBack', { output: `${flow().draft}\n- REQ-2: typed before sending back`, answers: { 'Q-1': 'green' }, comment: 'One function slug(text) is enough' });
+  await reach('requirements', 'Requirements', () => flow().drafts === 2);
+  const [, again] = requests();
+  assert.match(again.earlier.draft, /REQ-2: typed before sending back/);
+  assert.equal(again.earlier.comment, 'One function slug(text) is enough');
+  assert.deepEqual(again.decisions, [{ question: 'Which colour?', answer: 'green' }]);
+
+  send('approve', { output: `${flow().draft}\n- REQ-3: typed before the yes`, answers: { 'Q-1': 'red' } });
+  assert.match((await reach('needs', 'Design')).text, /Which table\?/);
+  const design = requests().at(-1);
+  assert.match(JSON.stringify(design.approved), /REQ-3: typed before the yes/);
+  assert.deepEqual([design.decisions, design.personSaid], [[{ question: 'Which colour?', answer: 'red' }], ['One function slug(text) is enough']]);
+  assert.deepEqual(flow().decisions, [{ question: 'Which colour?', answer: 'red', by: 'person' }]);
+
+  send('approve', { output: '# My design\nThe table is called orders', goOn: true });
+  assert.match((await reach('needs', 'Plan')).text, /Which port\?/);
+  const count = requests().length, plan = JSON.stringify(requests().at(-1));
+  for (const text of [/The table is called orders/, /Which colour\? → red/, /One function slug\(text\) is enough/]) assert.match(plan, text);
+
+  send('answerLead', { answer: 'Port 9090' });
+  await reach('release', 'Release');
+  for (const text of [/The table is called orders/, /Port 9090/]) assert.match(JSON.stringify(requests()[count]), text, 'the second request for a plan');
+
+  send('approve', { output: '### Added\n- A line typed by hand' });
+  await until(() => { assert.deepEqual(refused(), []); return card()?.released; }, 'the release', 20_000);
+  assert.match(git('show', `${run().trees[0].branch}:CHANGELOG.md`), /A line typed by hand/);
+});

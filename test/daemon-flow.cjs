@@ -1,7 +1,7 @@
 // A Squad of a git project in a daemon, driven from a page as a person does, with a stand-in for Claude Code: for the tests of whole flows.
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const { chmodSync, writeFileSync } = require('node:fs');
+const { chmodSync, readFileSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { open, until } = require('./daemon-page.cjs');
 
@@ -9,18 +9,22 @@ const { open, until } = require('./daemon-page.cjs');
  * Answers with the shape the run asks for: Lead's plan (`tasks`), a verdict that passes, or a worker's report. A brief with "Write FILE" writes
  * that file; one with "Wait for PATH" ends once that path exists. A stage of a workflow gets a document of one requirement, with a
  * question when it is asked for questions (product owner mode); with "Design waits for PATH" in the brief of the workflow, the design
- * comes once that path exists.
+ * comes once that path exists. In `asks`, 'design' and 'plan' are what Lead has a question about the first time. Each request is a line of
+ * requests.jsonl beside the script.
  */
-const standIn = tasks => `
-const { existsSync, writeFileSync } = require('node:fs');
+const standIn = (tasks, asks) => `
+const { appendFileSync, existsSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+const asksNow = what => { const once = join(__dirname, what + '-asked'); if (!${JSON.stringify(asks)}.includes(what) || existsSync(once)) return false; writeFileSync(once, ''); return true; };
 if (process.argv.includes('--help')) { console.log('Usage: claude'); process.exit(0); }
 let input = '';
 process.stdin.on('data', chunk => { input += chunk; });
 process.stdin.on('end', async () => {
   const schema = process.argv[process.argv.indexOf('--json-schema') + 1] ?? '';
   const request = JSON.parse(input), task = String(request.task ?? '');
+  appendFileSync(join(__dirname, 'requests.jsonl'), JSON.stringify(request) + '\\n');
   let output;
-  if (schema.includes('"tasks"')) output = { reply: 'The tasks.', tasks: ${JSON.stringify(tasks)} };
+  if (schema.includes('"tasks"')) output = asksNow('plan') ? { reply: 'Which port?', tasks: [] } : { reply: 'The tasks.', tasks: ${JSON.stringify(tasks)} };
   else if (schema.includes('"verdict"')) output = { verdict: 'pass', reason: 'It is what was asked.' };
   else {
     const wait = /Wait for (\\S+)/.exec(task)?.[1] ?? (/technical design/.test(request.instruction) ? /Design waits for (\\S+)/.exec(request.brief)?.[1] : undefined);
@@ -28,16 +32,17 @@ process.stdin.on('end', async () => {
     while (wait && !existsSync(wait)) await new Promise(resolve => setTimeout(resolve, 20));
     const file = /Write (\\S+\\.md)/.exec(task)?.[1];
     if (file) writeFileSync(file, 'new\\n');
-    output = { status: 'done', summary: file ? 'Wrote ' + file + '.' : 'It is fine.', files_changed: file ? [file] : [], tests: '', memory: [],
+    const blocked = /technical design/.test(request.instruction) && asksNow('design');
+    output = { ...(blocked ? { question: 'Which table?' } : {}), status: blocked ? 'blocked' : 'done', summary: file ? 'Wrote ' + file + '.' : 'It is fine.', files_changed: file ? [file] : [], tests: '', memory: [],
       ...(request.instruction ? { artifacts: [{ name: 'Draft', kind: 'markdown', content: '# Draft\\n- REQ-1: NEW.md is there' + questions }] } : {}) };
   }
   console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0, num_turns: 1, session_id: 's-' + process.pid, structured_output: output }));
 });
 `;
 
-function writeCli(folder, tasks) {
+function writeCli(folder, tasks, asks = []) {
   const script = join(folder, 'claude-stand-in.cjs');
-  writeFileSync(script, standIn(tasks));
+  writeFileSync(script, standIn(tasks, asks));
   const windows = process.platform === 'win32';
   const file = join(folder, windows ? 'claude.cmd' : 'claude');
   writeFileSync(file, windows ? `@"${process.execPath}" "${script}" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
@@ -46,7 +51,7 @@ function writeCli(folder, tasks) {
 }
 
 /** The project `shop` with one commit on main, an account in every seat's reach, and `visit()` for a page that shows its Squad. */
-async function openFlow(t, { tasks = [{ role: 'Implement', brief: 'Write NEW.md' }, { role: 'Review', brief: 'Look at the change' }], files = {}, settings = {} } = {}) {
+async function openFlow(t, { tasks = [{ role: 'Implement', brief: 'Write NEW.md' }, { role: 'Review', brief: 'Look at the change' }], files = {}, settings = {}, asks = [] } = {}) {
   const daemon = await open(t);
   const { api, page, project, folder } = daemon;
   const path = await project('shop');
@@ -55,7 +60,10 @@ async function openFlow(t, { tasks = [{ role: 'Implement', brief: 'Write NEW.md'
   for (const [key, value] of [['user.name', 'Test'], ['user.email', 'test@example.com'], ['commit.gpgsign', 'false']]) git('config', key, value);
   for (const [name, text] of Object.entries({ 'README.md': '# Shop\n', ...files })) writeFileSync(join(path, name), text);
   git('add', '.'); git('commit', '--quiet', '-m', 'start');
-  const values = { 'xdevAi.claudeExecutable': writeCli(folder('bin'), tasks), 'xdevAi.squad.codegraph': false, 'xdevAi.squad.baseBranch': 'main', ...settings };
+  const bin = folder('bin');
+  /** What Claude Code was asked, in order. */
+  const requests = () => readFileSync(join(bin, 'requests.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const values = { 'xdevAi.claudeExecutable': writeCli(bin, tasks, asks), 'xdevAi.squad.codegraph': false, 'xdevAi.squad.baseBranch': 'main', ...settings };
   for (const [key, value] of Object.entries(values)) await api('/api/settings/set', { key, value, level: 'user' });
   await api('/api/accounts/add', { provider: 'claude', name: 'One' });
 
@@ -111,7 +119,7 @@ async function openFlow(t, { tasks = [{ role: 'Implement', brief: 'Write NEW.md'
     return plan;
   };
   const planned = async page => approved(page, await requested(page));
-  return { ...daemon, path, git, visit, requested, approved, planned };
+  return { ...daemon, path, git, requests, visit, requested, approved, planned };
 }
 
 module.exports = { openFlow, until, writeCli };
