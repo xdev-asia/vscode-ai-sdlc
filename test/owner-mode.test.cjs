@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { documentOf, open: openFlow, report, tools } = require('./auto-flow.cjs');
 const { executeOffer } = require('../dist/squad-approve-all.js');
-const { parseQuestions } = require('../dist/workflow.js');
+const { parseQuestions, unreadQuestions } = require('../dist/workflow.js');
 
 const limit = { timeout: 30_000 };
 const questions = `# Requirements
@@ -74,6 +74,69 @@ test('questions are read as Lead writes them: with marks, on one line, in Vietna
   assert.deepEqual(parseQuestions('See Q-1 for more.\nREQ-1: no question'), []);
 });
 
+test('questions are read in the other forms a model gives them', () => {
+  const one = (text, recommended = 'yes') => [{ id: 'Q-1', text, ...(recommended ? { recommended } : {}) }];
+  for (const line of ['Q-1 - Should it say the version?', 'Q-1 (REQ-2): Should it say the version?', '**Q-1** Should it say the version?', '**Q-1 (REQ-1, REQ-2):** Should it say the version?',
+    '### Q-1:\n\nShould it say the version?', '• Q-1: Should it say the version?', '- [ ] Q-1: Should it say the version?', '- [x] **Q-1:** Should it say the version?',
+    'Q-1：Should it say the version?', 'Q\u20111: Should it say the version?', 'Q\u20131 – Should it say the version?', '__Q-1:__ Should it say the version?', 'Q1: Should it say the version?', 'Q-1 Should it say the version?']) {
+    assert.deepEqual(parseQuestions(`${line}\nRecommended: yes`), one('Should it say the version?'), line);
+  }
+  for (const line of ['Recommended：yes', '• **Recommended:** yes', '*Recommended: yes*', 'Recommended answer: yes', '- [ ] Recommended: yes']) assert.deepEqual(parseQuestions(`Q-1: Why?\n${line}`), one('Why?'), line);
+  // A text ends at a closing fence, at a rule, and at the next requirement.
+  for (const end of ['```', '~~~', '---', '***', '- - -', '___', 'REQ-9: x']) {
+    assert.deepEqual(parseQuestions(`Q-1: Why?\nRecommended: yes\n${end}\nmore`), one('Why?'), end);
+    assert.deepEqual(parseQuestions(`Q-1: Why?\n${end}\nmore`), one('Why?', ''), end);
+  }
+});
+
+test('questions in the form the real model wrote them: Vietnamese, the recommendation on the next line', () => {
+  const text = `## Câu hỏi
+
+Q-1: Khi văn bản rỗng hoặc chỉ có ký tự đặc biệt thì trả về gì?
+Recommended: Trả về chuỗi rỗng, không báo lỗi.
+
+Q-2: Chữ “đ” được đổi thành “d” hay bỏ đi?
+Recommended: Đổi thành “d”, vì người đọc vẫn nhận ra từ gốc.`;
+  assert.deepEqual(parseQuestions(text), [
+    { id: 'Q-1', text: 'Khi văn bản rỗng hoặc chỉ có ký tự đặc biệt thì trả về gì?', recommended: 'Trả về chuỗi rỗng, không báo lỗi.' },
+    { id: 'Q-2', text: 'Chữ “đ” được đổi thành “d” hay bỏ đi?', recommended: 'Đổi thành “d”, vì người đọc vẫn nhận ra từ gốc.' }]);
+  assert.deepEqual(parseQuestions(`${text}\n\nQ-3: Giới hạn độ dài?\nRecommended: Không.\n\nQ-4: Có cần chữ hoa?\nRecommended: Không, luôn chữ thường.`).map(({ id, recommended }) => [id, recommended.slice(0, 5)]),
+    [['Q-1', 'Trả v'], ['Q-2', 'Đổi t'], ['Q-3', 'Không'], ['Q-4', 'Không']]);
+  assert.deepEqual(unreadQuestions(text), []);
+});
+
+test('a line that begins with Q-n and is no question is named, and the draft waits with that', limit, async () => {
+  assert.deepEqual(unreadQuestions('Q-1: Why?\nQ-1 and the rest are settled later.\nSee Q-7.\nREQ-1: x\nQ1 2027 is the date'), []);
+  assert.deepEqual(unreadQuestions('| Q-1 | Which port? | 8080 |\nQ-2:\n\n## Next\n- Q-3, see above'), ['Q-1', 'Q-2', 'Q-3']);
+  const { chat, draft, workflow, stage } = await open({ answer: asking([], 'REQ-1: x\n\n| Q-1 | Which port? | 8080 |') });
+  await draft();
+  assert.match(workflow().doubt, /Q-1.*could not be read as a question/);
+  const { id, draft: text } = workflow();
+  // A yes from elsewhere was given without that sentence; the card shows it, and its yes sends the answers, also none.
+  for (const from of [{}, { from: 'web', by: 'web: Linh' }, { from: 'mcp' }, { by: 'team: Linh' }]) await assert.rejects(chat.approveStage(id, 0, text, undefined, from), /could not be read as a question.*Workflow/);
+  await chat.approveStage(id, 0, text, undefined, { answers: {} });
+  assert.equal(stage(), 'Design');
+});
+
+test('requirements that were too long and cut wait with that, and Lead knows the limit', limit, async () => {
+  const seen = [], long = `REQ-1: GET /health returns 200\n${'More about it. '.repeat(560)}\n\nQ-1: Which port?\nRecommended: 8080`;
+  const api = await open({ answer: asking(seen, long) });
+  await api.draft();
+  assert.match(seen[0].system, /8,000 characters/);
+  assert.equal(api.workflow().draft.length, 8_000);
+  assert.match(api.workflow().doubt, /longer than 8,000 characters.*cut/);
+  assert.match(api.chat.snapshot().owner.text, /cut/);
+  const { id, draft: text } = api.workflow(), mcp = tools(api, { answer: true });
+  await assert.rejects(api.chat.approveStage(id, 0, text, undefined, { from: 'web', by: 'web: Linh' }), /cut.*Workflow/);
+  await assert.rejects(mcp.call('workflow_request_approval', { workflowId: id, step: 0 }), /cut.*Workflow/);
+  assert.deepEqual(mcp.asked, [], 'nobody is asked for a yes that does not count');
+  assert.equal(api.stage(), 'Requirements');
+  // The limit itself is no reason to doubt.
+  const fits = await open({ answer: asking([], `REQ-1: ${'x'.repeat(7_993)}`) });
+  await fits.draft();
+  assert.equal(fits.workflow().doubt, undefined);
+});
+
 test('2: in this mode Lead is told to write for the person, with the questions; the other modes keep their text', limit, async () => {
   const seen = [];
   const api = await open({ answer: asking(seen) });
@@ -137,6 +200,31 @@ test('4: a yes with no answer takes the recommended one; a question without a re
   assert.equal(stage(), 'Requirements');
   await chat.approveStage(id, 0, text, undefined, { answers: { 'Q-2': 'Our own servers' } });
   assert.deepEqual(workflow().decisions, [{ question: 'Should it say the version?', answer: 'yes, the number alone.', by: 'lead' }, { question: 'Who may call it?', answer: 'Our own servers', by: 'person' }]);
+});
+
+test('3 and 4: an answer that is emptied takes the recommendation; an answer that is not sent keeps the one before', limit, async () => {
+  const sentBack = async () => {
+    const api = await open({ answer: asking([], questions.replace('Q-2: Who may call it?', 'Q-2: Who may call it?\nRecommended: everyone')) });
+    await api.draft();
+    const { id } = api.workflow();
+    await (await api.chat.sendBack(id, 0, { answers: { 'Q-1': 'no', 'Q-2': 'Our own servers' } })).finished;
+    await api.quiet();
+    return { ...api, id, by: () => api.workflow().decisions.map(({ answer, by }) => [answer, by]) };
+  };
+  const yes = await sentBack();
+  await yes.chat.approveStage(yes.id, 0, yes.workflow().draft, undefined, { answers: { 'Q-1': '' } });
+  assert.deepEqual(yes.by(), [['yes, the number alone.', 'lead'], ['Our own servers', 'person']]);
+  const again = await sentBack();
+  await (await again.chat.sendBack(again.id, 0, { answers: { 'Q-1': ' ' } })).finished;
+  await again.quiet();
+  assert.deepEqual(again.by(), [['Our own servers', 'person']]);
+  assert.equal(again.chat.snapshot().owner.questions[0].answer, undefined);
+  // Without a recommendation there is nothing to take, so the yes is refused.
+  const bare = await open({ answer: asking() });
+  await bare.draft();
+  await (await bare.chat.sendBack(bare.workflow().id, 0, { answers: { 'Q-2': 'All' } })).finished;
+  await bare.quiet();
+  await assert.rejects(bare.chat.approveStage(bare.workflow().id, 0, bare.workflow().draft, undefined, { answers: { 'Q-2': '' } }), /Answer Q-2 first/);
 });
 
 test('4: the other modes do not read questions: a yes is a yes', limit, async () => {

@@ -3,6 +3,7 @@
 import type { McpContext } from './mcp-shared';
 import type { McpTool } from './mcp-transport';
 import { whyPerson } from './squad-auto';
+import { requireNoDoubt } from './squad-workflow';
 import { changeFigures } from './value';
 import { workflowStage, workflowBriefLimit, workflowMaxStages, workflowOutputLimit } from './workflow';
 
@@ -106,6 +107,8 @@ export function workflowTools(ctx: McpContext): McpTool[] {
           await squad.approveStage(workflowId as string, step as number, draft, { draft, signal }, { from: 'mcp', auto: true });
           return { approved: true, automatic: true, ...status() };
         }
+        // A yes to this question would be refused.
+        requireNoDoubt(squad, workflow, requirementsWait);
         const approve = 'Approve Stage';
         if (viaClient()) {
           return defer('workflow_request_approval', { workflowId, step }, `Approve the xDev ${stage.name} stage?`, draft, approve, async confirmed => {

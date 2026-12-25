@@ -14,7 +14,7 @@ import { parseWorkerOutput, withTrailers } from './squad-worker';
 import { closingReference, issueBrief, requirementsDraft, type IssueRef } from './sdlc-issues';
 import { parseSpec, specBrief, specPathOf, specRequirementsDraft, type SpecSource } from './spec-kit';
 import {
-  answerLimit, decisionLimit, decisionLines, evidenceFile, evidenceName, parseRequirements, releaseComment, sendBackLimit, settleQuestions, stagesOf, verifyReport, workflowBriefLimit, workflowOutputLimit, workflowReport, workflowStage, workflowText,
+  answerLimit, decisionLimit, decisionLines, evidenceFile, evidenceName, parseRequirements, releaseComment, sendBackLimit, settleQuestions, stagesOf, unreadQuestions, verifyReport, workflowBriefLimit, workflowOutputLimit, workflowReport, workflowStage, workflowText,
   type EvidenceFile, type GateFrom, type RunGate, type StageKind, type StageRecord, type TraceRun, type VerifyCheck, type Workflow
 } from './workflow';
 import type { SquadChat } from './squad-chat';
@@ -29,6 +29,7 @@ const ownerRequirements = [
   '2. The requirements as numbered lines "REQ-1: …", each with testable acceptance criteria.',
   '3. What is out of scope.',
   '4. At most five questions whose answer changes what is built, each on a line "Q-1: …" with a line "Recommended: …" under it that holds the answer you would take. Leave that line out only when you cannot recommend an answer.',
+  `Keep the whole document within ${workflowOutputLimit.toLocaleString('en')} characters: what is longer is cut off at its end, where the questions are.`,
   'Write "REQ-1:", "Q-1:" and "Recommended:" as they are here, in every language. Ask nothing that the repository or the brief answers. A question goes into the document: it is no reason to stop.'
 ].join(' ');
 
@@ -87,6 +88,8 @@ export async function startWorkflow(chat: SquadChat, input: unknown, issueInput?
 async function firstDraft(chat: SquadChat, client: boolean): Promise<void> {
   const workflow = chat.read().workflow;
   if (!workflow?.draft) return;
+  const doubt = draftDoubt(chat, workflow, workflow.draft, false);
+  if (doubt) await chat.write(state => { if (state.workflow?.id === workflow.id) state.workflow.doubt = doubt; });
   draftSaved(chat, workflow.id, 0);
   await drivenBy(chat, workflow.id, client);
   await stageReady(chat, workflow.id, 0, client);
@@ -144,6 +147,25 @@ function keepDraft(workflow: Workflow, draft: string, doubt?: string): void {
   if (doubt) workflow.doubt = doubt;
 }
 
+/** What the person has to know of the requirements before they say yes in product owner mode, beside what Lead said of them. */
+function draftDoubt(chat: SquadChat, workflow: Workflow, draft: string, cut: boolean, said?: string): string | undefined {
+  if (!ownerSettles(chat, workflow)) return said;
+  const unread = unreadQuestions(draft);
+  return [
+    said,
+    cut && `The draft was longer than ${workflowOutputLimit.toLocaleString('en')} characters and was cut, so its end is missing, and with it perhaps questions. Send it back and ask for a shorter one.`,
+    unread.length && `${unread.join(', ')} could not be read as a question. Read the text, and answer under “What should change?” when something is open.`
+  ].filter(Boolean).join(' ') || undefined;
+}
+
+/**
+ * Throws when the requirements of product owner mode need the card of the Workflow tab, which says what is doubtful about them: a yes
+ * from elsewhere was given without that sentence.
+ */
+export function requireNoDoubt(chat: SquadChat, workflow: Workflow, owner = chat.options().requirementsWait): void {
+  if (workflow.doubt && ownerSettles(chat, workflow, owner)) throw new Error(`${workflow.doubt} Read the requirements in Workflow, and approve them or send them back there.`);
+}
+
 /** Saves the draft an MCP client wrote. With auto approve on it is approved; the client writes the next one. */
 export async function submitStageDraft(chat: SquadChat, id: unknown, step: unknown, input: unknown): Promise<void> {
   chat.requireIdle();
@@ -155,7 +177,7 @@ export async function submitStageDraft(chat: SquadChat, id: unknown, step: unkno
     }
     if (workflow.draft) throw new Error('There is already a draft for this stage. Review it in Workflow.');
     chat.workflowIssue = undefined;
-    keepDraft(workflow, output);
+    keepDraft(workflow, output, draftDoubt(chat, workflow, output, false));
     workflow.client = true;
     state.entries.push({ author: 'Squad', text: `SDLC stage draft submitted · ${stage.name}` });
   });
@@ -195,6 +217,8 @@ export async function approveStage(
     const failed = checks.filter(check => !check.ok).length;
     if (failed) throw new Error(`${failed} of ${checks.length} checks failed. Fix them and run the checks again, or approve with failing checks.`);
   }
+  // The card sends the answers with its yes, also when there are none.
+  if (options.answers === undefined) requireNoDoubt(chat, current.workflow);
   const who = options.auto ? { auto: true as const, ...(options.from ? { from: options.from } : {}), ...(options.via ? { via: options.via } : {}) } : await chat.stageBy(options.by, options.from ?? 'vscode', options.via);
   let released: Workflow['released'];
   const commits = new Map<string, { target: string; commit?: string; stat?: string; files?: number }[]>();
@@ -441,12 +465,12 @@ export async function startStage(chat: SquadChat, id: unknown, step: unknown, si
       if (question) doubt = `${stage.role} did not finish the ${stage.name} draft and asks: ${shorten(question[1], 500)}`;
     }
     run.signal.throwIfAborted();
-    const draft = answer.trim().slice(0, workflowOutputLimit);
+    const whole = answer.trim(), draft = whole.slice(0, workflowOutputLimit);
     if (!draft) throw new Error('The AI returned an empty draft.');
     await chat.write(state => {
       run.signal.throwIfAborted();
       const current = chat.currentStage(state, id, step).workflow;
-      keepDraft(current, draft, doubt);
+      keepDraft(current, draft, draftDoubt(chat, current, draft, whole.length > draft.length, doubt));
       if (cost > 0) current.draftUsd = (current.draftUsd ?? 0) + cost;
       state.entries.push(chat.reply(stage.role, agent, draft, cost));
     }, run);

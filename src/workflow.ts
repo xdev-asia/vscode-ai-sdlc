@@ -183,40 +183,72 @@ export function parseRequirements(text: string): Requirement[] {
     .map((line, index) => ({ id: `REQ-${index + 1}`, text: line.slice(0, 500) }));
 }
 
-const recommendation = /^[\s>*#\-+]*(?:Recommended|Recommendation|Đề xuất|Khuyến nghị)[\s*]*:(.*)$/i;
+/** What may stand before a line in Markdown: a quote, a list, a check box, a heading, a table, marks of bold text. */
+const lead = '(?:[\\s>*_#+|\u2022\u25e6\u25aa\u2023\u00b7-]|\\d+[.)]|\\[[ xX]?\\])*';
+/** `Q-1`, also with another hyphen, and without one (the second group is then empty). */
+const askedLine = new RegExp(`^${lead}Q([-\u2010-\u2015\u2212]?)(\\d{1,2})(?![\\p{L}\\p{N}])(.*)$`, 'iu');
+/** What stands between the id and the question: `:`, `(REQ-2):`, ` - `, or bold text that ends. */
+const afterId = /^([\s*_]*)(?:[([][^)\]]{0,80}[)\]][\s*_]*)?(?:[:：.–—)-]+[\s*_]*)?/u;
+const recommendation = new RegExp(`^${lead}(?:Recommended|Recommendation|Đề xuất|Khuyến nghị)(?:\\s+answer)?[\\s*_]*[:：](.*)$`, 'iu');
+const recommendedInLine = /(?=\bRecommended(?:\s+answer)?[\s*_]*[:：])/i;
+/** A code fence, a rule, or the next requirement: what stands before it is complete. */
+const endsText = /^\s*(?:`{3,}|~{3,}|([-*_])(?:\s*\1){2,}\s*$)|^[\s>*_#+-]*REQ-\d/i;
 
-/**
- * Reads the questions of a Requirements draft: "Q-1: …", then "Recommended: …" on the same line or a later one. A blank line or a heading
- * ends the text of either. Only the first five count; the others stay text of the draft.
- */
-export function parseQuestions(text: string): Question[] {
-  const found: Question[] = [];
+/** Without the marks of bold text, and without a mark at an end whose partner stands before the text. */
+function unmarked(text: string): string {
+  const plain = text.replace(/\*\*|__/g, '').trim();
+  return ['*', '_'].reduce((value, mark) => value.split(mark).length % 2 ? value : value.startsWith(mark) ? value.slice(1) : value.endsWith(mark) ? value.slice(0, -1) : value, plain).trim();
+}
+
+function readQuestions(text: string): { questions: Question[]; unread: string[] } {
+  const found: Question[] = [], unread: string[] = [];
   let into: 'text' | 'recommended' | undefined;
   const add = (value: string) => {
-    const question = found.at(-1), more = value.replace(/\*\*/g, '').trim();
+    const question = found.at(-1), more = unmarked(value);
     if (question && into && more) question[into] = `${question[into] ? `${question[into]} ` : ''}${more}`.slice(0, 500);
   };
   for (const line of text.normalize('NFC').split(/\r?\n/)) {
-    const asked = /^[\s>*#\-+\d.)]*(Q-\d{1,2})\b[\s*]*[:.–—)](.*)$/i.exec(line);
-    const [first, ...rest] = (asked?.[2] ?? line).split(/(?=\bRecommended[\s*]*:)/i);
-    if (asked) {
-      found.push({ id: asked[1].toUpperCase(), text: '' });
+    const [, hyphen, number, tail = ''] = askedLine.exec(line) ?? [];
+    let first = line, rest: string[] = [];
+    if (number) {
+      const between = afterId.exec(tail)![0];
+      [first, ...rest] = tail.slice(between.length).split(recommendedInLine);
+      // Without a sign between the id and the words it is a question when it asks one; bold text that ends after the id is such a sign.
+      const sign = /[:：.–—)*_-]/u.test(between);
+      if (!(sign || hyphen && /[?？]/.test(first)) || /^\s*\|/.test(line)) {
+        // `Q1` alone is as well a quarter of a year.
+        if (hyphen) unread.push(`Q-${number}`);
+        into = undefined;
+        continue;
+      }
+      found.push({ id: `Q-${number}`, text: '' });
       into = 'text';
       add(first);
       if (!rest.length) continue;
     }
-    const answer = recommendation.exec(asked ? rest.join('') : line);
+    const answer = recommendation.exec(number ? rest.join('') : line);
     if (answer) {
       // The first recommendation of a question is its own; a later one belongs to nothing.
       into = found.length && !found.at(-1)!.recommended ? 'recommended' : undefined;
       add(answer[1]);
-    } else if (!line.trim() || /^\s*#/.test(line)) {
-      // A blank line between a question and its recommendation is how some write it.
-      into = undefined;
-    } else add(line);
+    } else if (endsText.test(line) || /^\s*#/.test(line)) into = undefined;
+    // A blank line between a question and its recommendation is how some write it, and one between `Q-1:` and its words.
+    else if (!line.trim()) into = into === 'text' && !found.at(-1)!.text ? 'text' : undefined;
+    else add(line);
   }
-  return found.filter((question, index) => question.text && found.findIndex(other => other.id === question.id) === index).slice(0, questionLimit);
+  const read = found.filter((question, index) => question.text && found.findIndex(other => other.id === question.id && other.text) === index);
+  const missing = [...unread, ...found.filter(question => !question.text).map(question => question.id)].filter(id => !read.some(question => question.id === id));
+  return { questions: read.slice(0, questionLimit), unread: [...new Set(missing)].sort() };
 }
+
+/**
+ * Reads the questions of a Requirements draft: "Q-1: …", then "Recommended: …" on the same line or a later one. A blank line, a heading, a
+ * code fence, a rule or the next requirement ends the text of either. Only the first five count; the others stay text of the draft.
+ */
+export const parseQuestions = (text: string): Question[] => readQuestions(text).questions;
+
+/** The ids that begin a line as a question does, and whose question could not be read: the person has to look at them. */
+export const unreadQuestions = (text: string): string[] => readQuestions(text).unread;
 
 const sameQuestion = (one: string, other: string) => one.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim() === other.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
@@ -225,21 +257,26 @@ export const answerBefore = (question: Question, decisions: readonly Decision[] 
   decisions.find(item => item.by === 'person' && sameQuestion(item.question, question.text))?.answer;
 
 /**
- * The decisions after a yes to `draft`, or with `sent` after it goes back. An answer of the person counts first, now or to the same
- * question before; with a yes a question they left open takes the recommended answer, and one without a recommendation refuses the yes.
+ * The decisions after a yes to `draft`, or with `sent` after it goes back. An answer of the person counts first: the one in `answers`, else,
+ * for an id that `answers` does not name, the one to the same question before. An id with an empty text means the recommendation. With a yes
+ * a question that stays open takes the recommended answer, and one without a recommendation refuses the yes.
  */
 export function settleQuestions(draft: string, answers: unknown, before: readonly Decision[] = [], sent = false): Decision[] {
   const given = typeof answers === 'object' && answers !== null ? answers as Record<string, unknown> : {};
   const questions = parseQuestions(draft), settled: Decision[] = [];
+  /** The questions whose answer of before was taken back. */
+  const emptied: string[] = [];
   for (const question of questions) {
     const own = Object.hasOwn(given, question.id) ? given[question.id] : undefined;
-    const answer = typeof own === 'string' && own.trim() ? workflowText(own, answerLimit, `an answer to ${question.id}`) : answerBefore(question, before);
+    if (typeof own === 'string' && !own.trim()) emptied.push(question.text);
+    const answer = typeof own !== 'string' ? answerBefore(question, before) : own.trim() ? workflowText(own, answerLimit, `an answer to ${question.id}`) : undefined;
     if (answer) settled.push({ question: question.text, answer, by: 'person' });
     else if (sent) continue;
     else if (question.recommended) settled.push({ question: question.text, answer: question.recommended, by: 'lead' });
     else throw new Error(`Answer ${question.id} first: “${question.text.slice(0, 200)}” Lead recommends no answer to it. Answer it in Workflow.`);
   }
-  return [...before.filter(item => !settled.some(({ question }) => sameQuestion(question, item.question))), ...settled].slice(-decisionLimit);
+  const now = [...emptied, ...settled.map(({ question }) => question)];
+  return [...before.filter(item => !now.some(question => sameQuestion(question, item.question))), ...settled].slice(-decisionLimit);
 }
 
 /** The decisions as lines of a prompt, every one of them within `limit` characters. */
