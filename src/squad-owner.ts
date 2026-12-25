@@ -39,6 +39,8 @@ export interface OwnerCard {
   runs?: { id: string; title: string; changed: boolean }[];
   /** The Release stage is approved too. */
   released?: boolean;
+  /** It is, and the changelog could not be committed everywhere. */
+  unfinished?: boolean;
 }
 
 type Needs = { text: string; action: OwnerAction };
@@ -65,9 +67,15 @@ export function ownerCard(chat: SquadChat, now: { chatBusy: boolean; busyRuns: r
     return { state: 'working', ...base, text: now.status || 'The next stage starts…', who: step && stage.kind === 'build' ? `${step.role} (${step.profile})` : stage.role };
   }
   if (!stage || stage.kind === 'release' && workflow.draft) {
-    const trace = chat.traceRuns(workflow), checks = workflow.checks ?? [], reviews = runs.map(reviewsOf);
+    const trace = chat.traceRuns(workflow), checks = workflow.checks ?? [], reviews = runs.map(reviewsOf), failed = stage ? [] : (workflow.released ?? []).filter(item => item.error);
     return {
       state: 'release', ...base, ...(stage ? {} : { released: true }),
+      // An entry that Lead did not finish is no release that is ready.
+      ...(stage && workflow.doubt ? { state: 'needs' as const, text: `${workflow.doubt} Write the changelog entry in the field below, then approve it.`, action: { kind: 'approve' as const, label: 'Approve and commit changelog' } } : {}),
+      ...(failed.length ? {
+        unfinished: true,
+        text: `The release is approved, but the changelog was not committed: ${failed.map(({ repo, error }) => `${repo === '.' ? '' : `${repo}: `}${line(error)}`).join('; ')}. Commit it by hand on the branch of the run.`
+      } : {}),
       requirements: (workflow.requirements ?? []).map(item => ({ ...item, state: requirementState(item, trace) })),
       checks: { passed: checks.filter(check => check.ok).length, total: checks.length },
       reviews: { count: reviews.reduce((sum, item) => sum + item.count, 0), sameAccount: reviews.reduce((sum, item) => sum + item.sameAccount, 0) },

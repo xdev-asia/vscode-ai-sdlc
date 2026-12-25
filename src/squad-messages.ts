@@ -172,7 +172,7 @@ export async function receiveViewMessage(view: MessageView, input: unknown): Pro
         return;
       }
       case 'discard': return view.teamChat.discard(message.id);
-      case 'stop': return view.teamChat.cancel(typeof message.id === 'string' && message.id ? message.id : undefined);
+      case 'stop': return stopWork(view.teamChat, typeof message.id === 'string' && message.id ? message.id : undefined);
       case 'autoApproveOff': return setAutoApprove(view.host, view.teamChat, false);
       case 'newChat': return view.teamChat.newChat();
       case 'openChat': return view.teamChat.openChat(message.id);
@@ -365,6 +365,12 @@ export async function moveMemoryNotes(squad: SquadChat, ui: Pick<HostUi, 'notify
   return result;
 }
 
+/** Stops the work of this window; work in another one is stopped there, and the person who pressed is told. */
+function stopWork(squad: SquadChat, id?: string): void {
+  if (squad.snapshot().remote) throw new Error('This work is in another window. Press Stop there.');
+  squad.cancel(id);
+}
+
 async function updateWorkflowOrCustomizations(view: MessageView, message: Record<string, unknown>): Promise<void> {
   const squad = view.teamChat;
   const { ui, commands } = view.host;
@@ -397,7 +403,7 @@ async function updateWorkflowOrCustomizations(view: MessageView, message: Record
       return;
     case 'report': return view.openWorkflowReport();
     case 'evidence': return ui.showText(squad.evidenceFile().markdown, { language: 'markdown', title: 'Evidence file', preview: false });
-    case 'stop': return squad.cancel();
+    case 'stop': return stopWork(squad);
     case 'autoApprove': return setAutoApprove(view.host, squad, message.on === true);
     case 'copy': {
       await squad.memory.reload();

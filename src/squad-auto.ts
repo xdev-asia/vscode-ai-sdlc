@@ -229,8 +229,11 @@ async function approveReady(chat: SquadChat, id: string, step: number, goes: Goe
 const passed = ({ checks }: Workflow) => Boolean(checks?.length) && checks!.every(check => check.ok);
 
 async function pause(chat: SquadChat, error: unknown): Promise<void> {
-  const text = `Auto approve paused: ${error instanceof Error ? error.message : 'unknown error'} Continue in Workflow.`;
+  const why = error instanceof Error ? error.message : 'unknown error', text = `Auto approve paused: ${why} Continue in Workflow.`;
   await chat.write(state => { state.entries.push({ author: 'Squad', text }); }).catch(() => undefined);
+  // The stage that waits says why too. One with a draft or a plan has that to show.
+  const { workflow } = chat.read();
+  if (workflow && !workflow.draft && !workflow.planId) chat.workflowIssue = { id: workflow.id, step: workflow.approved.length, text: why };
 }
 
 /** The run a stage started, with what auto approve does when it ends. */

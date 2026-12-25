@@ -64,6 +64,37 @@ test('11: the Release draft, with each requirement, the checks, the reviews and 
   assert.deepEqual([card({ chat }).state, card({ chat }).released], ['release', true]);
 });
 
+test('11: a Release draft that Lead did not finish is not called ready: the card says what Lead asked, with what the release holds', limit, async () => {
+  const doubt = { status: 'blocked', summary: 'I need to know the version', question: 'Which version number?', files_changed: [], tests: '', memory: [] };
+  const { card: shown, chat, workflow } = await after({ also: request => request.stage === 'Release' ? report(doubt) : undefined });
+  assert.deepEqual([shown.state, shown.stage, shown.action], ['needs', 'Release', { kind: 'approve', label: 'Approve and commit changelog' }]);
+  assert.match(shown.text, /^Lead did not finish the Release draft and asks: Which version number\? Write the changelog entry/);
+  assert.deepEqual([shown.checks, shown.reviews, shown.requirements.length, shown.runs.length], [{ passed: 1, total: 1 }, { count: 2, sameAccount: 2 }, 2, 1]);
+  await chat.approveStage(workflow().id, 5, '## 1.2.0', undefined, { goOn: true });
+  assert.equal(card({ chat }).released, true);
+});
+
+test('11: a release whose changelog was not committed says so', limit, async () => {
+  const { chat, workflow } = await after({ host: { writeChangelog: async () => { throw new Error('CHANGELOG.md is read-only'); } } });
+  await chat.approveStage(workflow().id, 5, workflow().draft);
+  const shown = card({ chat });
+  assert.deepEqual([shown.state, shown.released, shown.unfinished], ['release', true, true]);
+  assert.match(shown.text, /approved, but the changelog was not committed: CHANGELOG\.md is read-only\./);
+  const fine = await after();
+  await fine.chat.approveStage(fine.workflow().id, 5, fine.workflow().draft);
+  assert.deepEqual([card(fine).unfinished, card(fine).text], [undefined, undefined]);
+});
+
+test('11: why the work could not begin after the yes is on the card at once', limit, async () => {
+  const api = await open();
+  await api.draft();
+  api.chat.host.profiles = async () => [];
+  await api.chat.approveStage(api.workflow().id, 0, api.workflow().draft);
+  await api.quiet();
+  assert.deepEqual([card(api).state, card(api).stage, card(api).action.label], ['needs', 'Design', 'Go on']);
+  assert.match(card(api).text, /^Assign an API profile or Claude Code account to Lead under Roles/);
+});
+
 test('11: something needs the person: one sentence and the one button that goes on', limit, async () => {
   const doubt = { status: 'blocked', summary: 'x', question: 'Which database?', files_changed: [], tests: '', memory: [] };
   const once = (match, answer) => { let left = 1; return { also: request => match(request) && left-- > 0 ? answer(request) : undefined }; };
