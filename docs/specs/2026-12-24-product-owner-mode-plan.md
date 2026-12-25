@@ -1,6 +1,6 @@
 # Product owner mode: the code plan
 
-Status: proposed on 2026-12-24, waits for the reviewer. Branch: `feat/product-owner-mode`, from `main`; one pull request.
+Status: approved by the reviewer on 2026-12-24, with choices 1 and 2 of the table. Choices 13 to 34 were made while the code was written and wait for the review of step 9. Branch: `feat/product-owner-mode`, from `main`; one pull request.
 
 Source of truth: `docs/specs/2026-12-24-product-owner-mode-design.md` (**the spec**), its acceptance checks 1 to 11. Where the code asks for something the spec does not say, the choice is in the table below. Read from `main` at `834370c`.
 
@@ -31,6 +31,28 @@ Source of truth: `docs/specs/2026-12-24-product-owner-mode-design.md` (**the spe
 | 10 | Questions in the draft | Read by `parseQuestions` from the text that is approved, so an edit by the person counts. More than five: the first five are shown, the rest stay text | A second document |
 | 11 | A draft from an issue or a Spec Kit spec | It waits too, and has no questions unless its text does. **Send back** makes Lead write it for the person | To approve it: the spec says the person settles the requirements |
 | 12 | `Turn on` in the page and the command | One list with the three values, then the dialog of today with the text of the chosen one | Two switches |
+| 13 | The form of the setting | A string. Only the yes/no value `true` is read as `all`; the text "true" is not | To accept every spelling |
+| 14 | Changing from one of the two modes to the other | It asks again, with the text of the new one. On the page, **Turn on** opens the list and **Turn off** turns off at once | To switch without a question |
+| 15 | When the requirements wait | While no stage is approved yet, whatever the first stage is called. The chat says "The requirements are ready…" and does not call it a pause | To look for the name "Requirements" |
+| 16 | Answers given with **Send back** | Kept at once as decisions. They count for the same question in the next draft: a blank field takes that answer, else the recommended one | To ask for them again |
+| 17 | A yes with an open question | Refused in this mode only; the other modes do not read questions | To refuse it in every mode |
+| 18 | Limits | 1,000 characters for an answer and the newest 20 decisions, beside the 2,000 characters of the comment | No limit: a request to Lead has one |
+| 19 | What **Send back** carries | The text as the person edited it. It needs an answer, a comment or an edit, and the earlier draft stays until the new one is there | To send Lead's text and lose the edit |
+| 20 | Where the decisions stand in the plan request | Before the design, with up to 2,000 characters, so a long design does not push them out | After it |
+| 21 | Which runs may be reviewed on the same account | Those whose AI approver comes from the switch. A run approved with an approver the person chose keeps the rule of two accounts. Without an account on Lead the step waits | Every run while the mode is on |
+| 22 | The evidence file of other workflows | The count of the reviews is written only when one was on the same account, so the other files stay as they are | To write it always |
+| 23 | A review without a verdict, or of changes that were cut | Counts as failed and waits at once | To read it as "changes" |
+| 24 | How the extra try is kept | Not counted in `fixes`; saved in `fixPending`, so a try that was stopped goes on with what the review said. A step that merges gets none | To count it as a round for failed checks |
+| 25 | What Implement gets from a Review step | The reason of the review first, then the summary of the step | The summary alone |
+| 26 | Where Lead is asked for a plan again | In the Plan stage, also when a client asks for it, within `stepMaxUsd` | In every chat message |
+| 27 | What a card needs after a reload | `planReply` (Lead's question at Plan) and `draftUsd` (the cost of the drafts) are saved on the workflow. The sentences of the card are not (choice 9) | To lose both on a reload |
+| 28 | Where the card shows | In this mode only, with the stages behind **Show the stages** | In every mode: the spec keeps `off` and `all` as they are |
+| 29 | A later stage that waits for the person | The card's own button approves it and goes on; a yes given elsewhere approves that stage alone | To go on after each yes, against choice 8 |
+| 30 | Lead's question at Plan | Answered on the card, and kept as a decision | To send the person to Chat |
+| 31 | The evidence link of the card | Shows the Markdown that would be written | To write the file first |
+| 32 | A finished workflow | The card says "Released" and has **New idea**, which is the Reset of today and asks | To clear it by itself |
+| 33 | A workflow that a client drives | A yes does not take it over. The card says that a client drives it, and its button takes over | To take it over with the yes |
+| 34 | Buttons on the card | No forms: the daemon's page shows the view in a sandboxed frame without `allow-forms`, where Chrome sends no `submit` | To allow forms in the frame, which is not part of this work |
 
 ## Steps
 
@@ -42,7 +64,7 @@ Each step starts with its tests and ends with `npm test` green.
 4. **Going on after the yes.** `approveStage` and `goOn`, for each place a yes comes from. Checks 6 and 10.
 5. **Review with one account.** `gateStep`, `StepGate.sameAccount`, the run view, the evidence file. Check 7.
 6. **One more try.** A review's reason in `StepFix`, the feedback step from inside a run, `reviews`, `failed`; the second request to Lead and the reasons of `parsePlan`. Checks 8 and 9.
-7. **The card.** `ownerCard` in the snapshot, the page and its script; the browser test and the window suite. Check 11.
+7. **The card.** `ownerCard` in the snapshot, the page and its script; the browser test and a window suite of its own (`node e2e/run.cjs owner`). Check 11.
 8. **Docs.** `README.md`, `docs/sdlc-standard.md`, `CHANGELOG.md`.
 9. **Review** by an agent that did not write it; its findings repaired and tested.
 10. **By hand:** a small idea with the real Claude Code and one account, in a temporary project. The time, the cost and every stop go into the pull request.
