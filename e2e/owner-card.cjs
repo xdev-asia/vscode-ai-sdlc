@@ -8,9 +8,9 @@ const ownerTasks = [{ role: 'Implement', brief: 'REQ-1: Write NEW.md' }, { role:
 
 /**
  * `run(expression)` evaluates in the page of the view, whose Workflow tab is shown and where the mode is on; `folder` is one of the test.
- * Returns the titles of the card in the order they were shown.
+ * `reopen` closes the view and opens it again, and gives the `run` of the new page. Returns the titles of the card in the order they were shown.
  */
-async function driveOwnerCard({ run, folder, shot = async () => {} }) {
+async function driveOwnerCard({ run, folder, reopen, shot = async () => {} }) {
   const titles = [];
   const until = async (expression, what, ms = 60_000) => {
     for (const end = Date.now() + ms; ;) {
@@ -41,9 +41,22 @@ async function driveOwnerCard({ run, folder, shot = async () => {} }) {
   assert.equal(await text('owner-questions').then(value => value.replace(/\s+/g, ' ').trim()), 'Q-1: Which colour? Recommended: blue');
   assert.ok(await shown('owner-send-back'));
   await shot('owner-requirements');
+  // What is typed is there again after the view was closed.
+  const fields = `['owner-draft', 'owner-comment'].map(id => document.getElementById(id)).concat(document.querySelector('#owner-questions textarea'))`;
+  const typed = [`${await run(`document.getElementById('owner-draft').value`)}\nOut of scope: a page for people.`, 'Not sent yet', 'green'];
+  await run(`${fields}.forEach((field, index) => { field.value = ${JSON.stringify(typed)}[index]; field.dispatchEvent(new Event('input', { bubbles: true })); })`);
+  run = await reopen();
+  await card(/^The requirements are ready$/);
+  assert.deepEqual(await run(`${fields}.map(field => field.value)`), typed);
+  assert.equal(await shown('owner-unkept'), false);
+  await shot('owner-typed');
+  await until(`${button('owner-approve')}.disabled === false`, 'the button that approves');
+  const focused = await run(`(() => { ${button('owner-approve')}.focus(); return document.hasFocus(); })()`);
   await click(button('owner-approve'));
 
   await card(/^Working · Design$/);
+  // A window without the focus gives the page none, and the card does not take it.
+  if (focused) await until(`document.activeElement === ${button('owner-title')}`, 'the focus on the title');
   assert.ok(await shown('owner-stop'));
   await shot('owner-working');
   await click(button('owner-stop'));

@@ -36,7 +36,9 @@ exports.run = async () => {
     };
     for (const { targetId, type } of (await send('Target.getTargets')).targetInfos) if (type === 'page') await send('Target.attachToTarget', { targetId, flatten: true });
     const found = await until(async () => {
-      for (const at of contexts) if (await evaluate(at, `Boolean(document.getElementById('owner-card'))`).catch(() => false)) return at;
+      // A page that VS Code is closing may never answer.
+      const has = at => Promise.race([evaluate(at, `Boolean(document.getElementById('owner-card'))`).catch(() => false), new Promise(done => setTimeout(done, 2_000, false))]);
+      for (const at of [...contexts]) if (await has(at)) return at;
     }, 30_000, 'The page of the Squad view');
     return { run: expression => evaluate(found, expression), close: () => socket.close() };
   }
@@ -51,7 +53,16 @@ exports.run = async () => {
     await until(() => page.run(`(() => { const button = document.getElementById('chat-assign-all'); if (button.hidden || button.disabled) return false; button.click(); return true; })()`), 20_000, 'The button that assigns the account');
     await until(() => page.run(`document.getElementById('chat-assign-all').hidden`), 20_000, 'The assigned accounts');
     await vscode.commands.executeCommand('xdevAi.squad.workflow');
-    const titles = await driveOwnerCard({ run: page.run, folder: work });
+    const reopen = async () => {
+      page.close();
+      // Another view in the side bar: VS Code throws the page of this one away.
+      await vscode.commands.executeCommand('workbench.view.explorer');
+      await new Promise(done => setTimeout(done, 1_000));
+      await vscode.commands.executeCommand('xdevAi.squad.workflow');
+      page = await openPage();
+      return page.run;
+    };
+    const titles = await driveOwnerCard({ run: page.run, folder: work, reopen });
     return titles.join(' → ');
   });
   page?.close();

@@ -9,7 +9,13 @@ function mountSquadWorkspace(vscode) {
   let pending;
   let stageKey;
   let stagesShown = false;
-  let ownerKey = {};
+  // The card of product owner mode: the draft its fields are for, what the host put into them, and what the view kept of them when it closed.
+  let cardKey;
+  let keptCard = vscode.getState()?.card;
+  let cardShown;
+  let pressed;
+  const given = new WeakMap();
+  const drawn = new Map();
   let savedDraft;
   let skillId;
   let memoryId;
@@ -149,68 +155,151 @@ function mountSquadWorkspace(vscode) {
     renderOwner();
   }
 
+  /** Writes a text only when it differs: a screen reader says the text of a status again each time it is written. */
+  function say(id, text) {
+    if (byId(id).textContent !== text) byId(id).textContent = text;
+  }
+
+  /** Draws a list again only when `facts` differ from those it shows, so a button in it keeps the focus. */
+  function redraw(id, facts, nodes) {
+    const now = JSON.stringify(facts);
+    if (drawn.get(id) === now) return;
+    drawn.set(id, now);
+    byId(id).replaceChildren(...nodes());
+  }
+
+  /** Puts what the host knows into a field. What the person typed there stays, except in a field that starts anew; `own` is what they had typed in that one. */
+  function give(field, value, anew, own) {
+    const typed = anew ? own : typedIn(field);
+    field.value = value;
+    given.set(field, field.value);
+    if (typed !== undefined) field.value = typed;
+  }
+
+  /** What the person typed into a field, also when they emptied it. */
+  const typedIn = field => field.value === given.get(field) ? undefined : field.value;
+  const questionFields = () => [...byId('owner-questions').querySelectorAll('textarea')];
+
+  /** The fields of the card. While the team works nothing is reset; a new draft, or the next stage, starts clean. */
+  function renderFields({ questions = [], comment = '' }, key, draft) {
+    const anew = key !== cardKey, own = anew && keptCard?.key === key ? keptCard : {};
+    if (anew) keptCard = undefined;
+    cardKey = key;
+    give(byId('owner-draft'), draft, anew, own.draft);
+    if (anew || comment !== given.get(byId('owner-comment'))) give(byId('owner-comment'), comment, anew, own.comment);
+    give(byId('owner-answer'), '', anew, own.answer);
+    const answers = anew ? own.answers ?? {} : ownTyped();
+    if (anew) drawn.delete('owner-questions');
+    redraw('owner-questions', questions.map(({ id, text, recommended, answer }) => [id, text, recommended, !recommended && Boolean(answer)]), () => questions.map(({ id, text, recommended, answer }) => {
+      const label = document.createElement('label'), hint = document.createElement('small'), field = document.createElement('textarea');
+      hint.className = 'subtle';
+      hint.textContent = recommended ? `Recommended: ${recommended}` : answer ? '' : 'No recommendation: this one needs your answer.';
+      Object.assign(field, { rows: 1, maxLength: 1000, placeholder: recommended ? 'Another answer' : 'Your answer' });
+      field.dataset.question = id;
+      give(field, answer ?? '', true, answers[id]);
+      label.append(`${id}: ${text}`, ...(hint.textContent ? [hint] : []), field);
+      return label;
+    }));
+    for (const field of questionFields()) give(field, questions.find(({ id }) => id === field.dataset.question)?.answer ?? '', false);
+    if (anew) keepCard();
+  }
+
+  const ownTyped = () => Object.fromEntries(questionFields().map(field => [field.dataset.question, typedIn(field)]).filter(([, text]) => text !== undefined));
+
+  /**
+   * Keeps what is typed and not sent with the state of the view, which outlives a closed one. The page of the daemon keeps a limited
+   * state (`stateLimit`): a text that does not fit is not kept, and the card says which.
+   */
+  function keepCard() {
+    const answers = ownTyped(), typed = {
+      idea: byId('owner-idea').value || undefined, draft: typedIn(byId('owner-draft')), comment: typedIn(byId('owner-comment')),
+      answer: typedIn(byId('owner-answer')), answers: Object.keys(answers).length ? answers : undefined
+    };
+    const names = { idea: 'Your idea', draft: byId('owner-draft-label').textContent, comment: 'What should change?', answer: 'Your answer', answers: 'the answers' };
+    // Some room is left for what else the view keeps, such as its tab.
+    const room = (vscode.stateLimit ?? Infinity) - 100, unkept = [], { card: before, ...rest } = vscode.getState() ?? {};
+    const size = value => JSON.stringify(value ?? '').length;
+    const next = () => Object.values(typed).some(value => value !== undefined) ? { ...rest, card: { key: cardKey, ...typed } } : rest;
+    while (size(next()) > room) {
+      const longest = Object.keys(typed).reduce((most, name) => size(typed[name]) > size(typed[most]) ? name : most);
+      if (typed[longest] === undefined) break;
+      unkept.push(names[longest]);
+      delete typed[longest];
+    }
+    const state = next();
+    if (size(state.card) !== size(before) || JSON.stringify(state.card) !== JSON.stringify(before)) vscode.setState(state);
+    byId('owner-unkept').hidden = !unkept.length;
+    say('owner-unkept', unkept.length ? `This text is too long to be kept when the view closes: ${unkept.join(', ')}.` : '');
+  }
+
+  /** After a press on the card the focus follows it: to the title when the card changed, and back to the button when it did not. */
+  function followFocus(shown) {
+    if (!pressed || pending) return;
+    const { button } = pressed, active = document.activeElement;
+    // The person went on to something else, here or outside this view.
+    if (!document.hasFocus() || (active && active !== document.body && active !== button)) pressed = undefined;
+    else if (shown !== pressed.shown) {
+      pressed = undefined;
+      byId('owner-title').focus();
+    } else if (active !== button) button.focus();
+  }
+
   /** The card of product owner mode: one of five states, worked out by the host (src/squad-owner.ts). */
   function renderOwner() {
-    const { owner, workflow, busy } = state.teamChat, panel = byId('workflow-panel');
+    const { owner, workflow, busy, status } = state.teamChat, panel = byId('workflow-panel');
     byId('owner-card').hidden = byId('owner-more').hidden = !owner;
     panel.classList.toggle('owner', Boolean(owner) && !stagesShown);
     if (!owner) return;
-    byId('owner-more').textContent = stagesShown ? 'Hide the stages' : 'Show the stages';
-    const { state: kind, action } = owner, held = Boolean(pending), step = workflow?.approved.length ?? 0;
+    say('owner-more', stagesShown ? 'Hide the stages' : 'Show the stages');
+    const { state: kind, action, checks, reviews, requirements = [], runs = [] } = owner, held = Boolean(pending), step = workflow?.approved.length ?? 0;
     const money = owner.costUsd > 0 ? `$${owner.costUsd.toFixed(2)}` : '';
+    // A Release draft that Lead did not finish needs the person, with all that the release holds.
+    const release = Boolean(checks), opens = kind === 'needs' && (action?.kind === 'run' || action?.kind === 'chat');
     const editable = kind === 'requirements' || (kind === 'release' && !owner.released) || action?.kind === 'approve';
-    byId('owner-title').textContent = kind === 'idea' ? 'What is your idea?' : kind === 'requirements' ? 'The requirements are ready'
-      : kind === 'working' ? `Working · ${owner.stage}` : kind === 'needs' ? `Your turn · ${owner.stage}` : owner.released ? 'Released' : 'The release is ready';
-    byId('owner-text').textContent = owner.text ?? (kind === 'requirements' ? 'Read them, answer the questions, then start the work or send them back. A question you leave open takes the recommended answer.'
-      : kind === 'release' && !owner.released ? 'Approving commits this entry to CHANGELOG.md on the branch of the run. Merge or push it in Chat, under Worker runs.' : '');
+    say('owner-title', kind === 'idea' ? 'What is your idea?' : kind === 'requirements' ? 'The requirements are ready'
+      : kind === 'working' ? `Working · ${owner.stage}` : kind === 'needs' ? `Your turn · ${owner.stage}`
+        : owner.unfinished ? 'Released, but not finished' : owner.released ? 'Released' : 'The release is ready');
+    say('owner-text', owner.text ?? (kind === 'requirements' ? 'Read them, answer the questions, then start the work or send them back. A question you leave open takes the recommended answer.'
+      : kind === 'release' && !owner.released ? 'Approving commits this entry to CHANGELOG.md on the branch of the run. Merge or push it in Chat, under Worker runs.' : ''));
     byId('owner-idea-part').hidden = kind !== 'idea';
     byId('owner-requirements').hidden = kind !== 'requirements';
     byId('owner-needs').hidden = kind !== 'needs' && kind !== 'release';
     byId('owner-stop').hidden = kind !== 'working';
     byId('owner-stop').disabled = held;
     byId('owner-answer-field').hidden = action?.kind !== 'answer';
-    byId('owner-go').textContent = kind === 'release' ? (owner.released ? 'New idea' : 'Approve and commit changelog') : action?.label ?? '';
+    say('owner-go', kind === 'release' ? (owner.released ? 'New idea' : 'Approve and commit changelog') : action?.label ?? '');
     for (const id of ['owner-start', 'owner-approve', 'owner-send-back', 'owner-go']) byId(id).disabled = busy || held;
+    // What only opens something waits for nothing.
+    if (opens) byId('owner-go').disabled = false;
+    const waits = busy && kind !== 'working' && !opens;
+    byId('owner-busy').hidden = !waits;
+    say('owner-busy', waits ? `${status || 'Squad is working.'} The buttons here work again when it has ended.` : '');
     byId('owner-draft-field').hidden = !editable;
-    byId('owner-draft-label').textContent = kind === 'release' ? 'Changelog entry' : owner.stage ?? '';
-    byId('owner-draft').readOnly = busy || held;
-    // What the person types stays until another draft comes; a draft they changed and sent back is still theirs.
-    const key = `${kind}:${workflow?.id}:${step}`, draft = workflow?.draft ?? '';
-    if (key !== ownerKey.key || (draft !== ownerKey.draft && draft !== byId('owner-draft').value)) {
-      byId('owner-draft').value = draft;
-      byId('owner-comment').value = byId('owner-answer').value = '';
-      byId('owner-questions').replaceChildren(...(owner.questions ?? []).map(({ id, text, recommended, answer }) => {
-        const label = document.createElement('label'), hint = document.createElement('small'), field = document.createElement('textarea');
-        hint.className = 'subtle';
-        hint.textContent = recommended ? `Recommended: ${recommended}` : answer ? '' : 'No recommendation: this one needs your answer.';
-        Object.assign(field, { rows: 1, maxLength: 1000, value: answer ?? '', placeholder: recommended ? 'Another answer' : 'Your answer' });
-        field.dataset.question = id;
-        label.append(`${id}: ${text}`, ...(hint.textContent ? [hint] : []), field);
-        return label;
-      }));
-    }
-    ownerKey = { key, draft };
-    const { checks, reviews, requirements = [], runs = [] } = owner;
+    // The card approves this draft, with the answers; a second Approve beside it would leave them out.
+    if (editable) byId('workflow-approve').hidden = true;
+    say('owner-draft-label', release ? 'Changelog entry' : owner.stage ?? '');
+    byId('owner-draft').readOnly = held;
+    if (kind !== 'working') renderFields(owner, `${workflow?.id ?? ''}:${step}:${workflow?.drafts ?? 0}`, workflow?.draft ?? '');
     byId('owner-results').hidden = !requirements.length;
-    byId('owner-results').replaceChildren(...requirements.map(item => listItem(item.state === 'done' ? 'pass' : 'fail', `${item.state === 'done' ? '✓' : '✗'} ${item.id}: ${item.text} · ${item.state}`)));
-    byId('owner-facts').textContent = kind === 'release'
-      ? [checks.total ? `${checks.passed} of ${checks.total} checks passed` : 'No checks ran', `${reviews.count} AI review${reviews.count === 1 ? '' : 's'}${reviews.sameAccount ? `, ${reviews.sameAccount} on the same account` : ''}`, money].filter(Boolean).join(' · ')
-      : [kind === 'working' ? owner.who : '', money && `${money} so far`].filter(Boolean).join(' · ');
-    byId('owner-links').hidden = kind !== 'release';
-    byId('owner-links').replaceChildren(...(kind !== 'release' ? [] : [
-      ...runs.filter(run => run.changed).map(run => [`Changes: ${run.title}`, () => send('runDiff', { id: run.id }, 'workflow', 'squadChat')]),
-      ['Evidence file', () => stepAction('evidence')]
-    ]).map(([text, open]) => {
+    redraw('owner-results', requirements, () => requirements.map(item => listItem(item.state === 'done' ? 'pass' : 'fail', `${item.state === 'done' ? '✓' : '✗'} ${item.id}: ${item.text} · ${item.state}`)));
+    say('owner-facts', (release
+      ? [checks.total ? `${checks.passed} of ${checks.total} checks passed` : 'No checks ran', `${reviews.count} AI review${reviews.count === 1 ? '' : 's'}${reviews.sameAccount ? `, ${reviews.sameAccount} on the same account` : ''}`, money]
+      : [kind === 'working' ? owner.who : '', money && `${money} so far`]).filter(Boolean).join(' · '));
+    byId('owner-links').hidden = !release;
+    const links = release ? [...runs.filter(run => run.changed).map(({ id, title }) => ({ id, text: `Changes: ${title}` })), { text: 'Evidence file' }] : [];
+    redraw('owner-links', links, () => links.map(({ id, text }) => {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'link';
       button.textContent = text;
-      button.addEventListener('click', open);
+      button.addEventListener('click', () => id ? send('runDiff', { id }, 'workflow', 'squadChat') : stepAction('evidence'));
       return button;
     }));
+    cardShown = `${kind}:${owner.stage ?? ''}:${workflow?.id ?? ''}:${workflow?.drafts ?? 0}:${Boolean(owner.released)}`;
+    followFocus(cardShown);
   }
 
-  const ownerAnswers = () => Object.fromEntries([...byId('owner-questions').querySelectorAll('textarea')].map(field => [field.dataset.question, field.value]));
+  const ownerAnswers = () => Object.fromEntries(questionFields().map(field => [field.dataset.question, field.value]));
 
   function ownerGo() {
     const { owner } = state?.teamChat ?? {};
@@ -829,7 +918,9 @@ function mountSquadWorkspace(vscode) {
       memoryId = undefined;
     }
     if (!error && action === 'start') byId('workflow-brief').value = byId('workflow-issue').value = byId('owner-idea').value = '';
-    if (!error && action === 'sendBack') byId('owner-comment').value = '';
+    // The comment of a Send back stays until the new draft is there.
+    if (!error && action === 'answerLead') byId('owner-answer').value = '';
+    if (!error && (action === 'start' || action === 'answerLead')) keepCard();
     render(state);
   }
 
@@ -846,6 +937,13 @@ function mountSquadWorkspace(vscode) {
   for (const action of ['copy', 'reset', 'stop']) {
     byId(`workflow-${action}`).addEventListener('click', () => stepAction(action));
   }
+  byId('owner-idea').value = keptCard?.idea ?? '';
+  byId('owner-card').addEventListener('input', keepCard);
+  // Before the button itself is told: what it does may draw the card again.
+  byId('owner-card').addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (button) pressed = { button, shown: cardShown };
+  }, true);
   // Buttons and no forms: a browser submits no form in the sandboxed frame of the daemon's page.
   byId('owner-start').addEventListener('click', () => {
     if (byId('owner-idea').value.trim()) send('start', { brief: byId('owner-idea').value }, 'workflow');

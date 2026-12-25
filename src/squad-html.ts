@@ -137,7 +137,7 @@ export function squadPage({ cspSource, nonce, script, chatScript, workspaceScrip
   </main>
   <main id="workflow-panel" class="workspace-panel" hidden>
     <section id="owner-card" class="detail" aria-labelledby="owner-title" hidden>
-      <h2 id="owner-title"></h2>
+      <h2 id="owner-title" tabindex="-1"></h2>
       <p id="owner-text" class="preserve-lines" role="status"></p>
       <ul id="owner-results" class="workflow-list" aria-label="Requirements"></ul>
       <p id="owner-facts" class="subtle"></p>
@@ -161,6 +161,8 @@ export function squadPage({ cspSource, nonce, script, chatScript, workspaceScrip
         <button type="button" id="owner-go" class="primary"></button>
       </div>
       <button type="button" id="owner-stop">Stop</button>
+      <p id="owner-busy" class="subtle" hidden></p>
+      <p id="owner-unkept" class="subtle" role="status" hidden></p>
     </section>
     <button type="button" id="owner-more" hidden></button>
     <ol id="workflow-stages" class="workflow-stages" aria-label="SDLC stages">${workflowStages.map(stage =>

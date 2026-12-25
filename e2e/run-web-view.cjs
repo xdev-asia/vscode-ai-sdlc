@@ -109,7 +109,7 @@ async function main() {
 
     await cdp.send('Page.navigate', { url: `http://127.0.0.1:${daemon.port}/#code=${await codeFor(daemon.port, readFileSync(join(data, 'daemon.key')))}` }, page);
     await press('Squad');
-    const squad = await frameOf('squad');
+    let squad = await frameOf('squad');
     await until(() => run(`document.getElementById('chat-status')?.textContent && !/Loading/.test(document.getElementById('chat-status').textContent)`, squad), 'the state in the Squad view');
 
     assert.equal(await run('origin', squad), 'null', 'the frame has no origin');
@@ -212,7 +212,29 @@ async function main() {
     await dialog(/Turn on product owner mode/);
     await shot('owner-question-dark');
     await press('Turn On');
-    await driveOwnerCard({ run: expression => run(expression, squad), shot, folder: root });
+    const other = join(root, 'other');
+    mkdirSync(other);
+    await daemon.projects.add({ path: other });
+    // Another project and back loads the frame again.
+    const reopen = async () => {
+      await press('Accounts');
+      await press('Squad');
+      for (const path of [other, project]) {
+        await run('window.seen = true', squad);
+        await until(() => run(`(() => {
+          const select = document.querySelector('[aria-label="Project"]');
+          if (![...select?.options ?? []].some(({ value }) => value === ${JSON.stringify(path)})) return false;
+          Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, ${JSON.stringify(path)});
+          select.dispatchEvent(new Event('change', { bubbles: true }));
+          return true;
+        })()`), 'the list of the projects');
+        squad = await until(async () => {
+          for (const session of frames) if (await run(`location.pathname === '/view/squad' && !window.seen && /^(?!.*Loading)./.test(document.getElementById('chat-status')?.textContent ?? '')`, session).catch(() => false)) return session;
+        }, `the frame of ${path}`);
+      }
+      return expression => run(expression, squad);
+    };
+    await driveOwnerCard({ run: expression => run(expression, squad), shot, folder: root, reopen });
 
     await run(`document.querySelector('[aria-label="Light"], [title="Light"]').click()`);
     await until(() => run(`getComputedStyle(document.body).backgroundColor === 'rgb(246, 247, 249)'`, squad), 'the light theme in the frame');
