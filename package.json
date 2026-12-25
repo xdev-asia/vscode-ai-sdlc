@@ -1869,7 +1869,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && tsc -p tsconfig.web.json && node scripts/bundle-mcp.cjs && node scripts/bundle-web.cjs",
     "test": "npm run build && node --test",
-    "test:host": "npm run build && node e2e/run.cjs && node e2e/run.cjs commands && node e2e/run.cjs busy && node e2e/run.cjs sdlc && node e2e/run.cjs views && node e2e/run.cjs restore && node e2e/run.cjs workspace-key",
+    "test:host": "npm run build && node e2e/run.cjs && node e2e/run.cjs commands && node e2e/run.cjs busy && node e2e/run.cjs sdlc && node e2e/run.cjs views && node e2e/run.cjs owner && node e2e/run.cjs restore && node e2e/run.cjs workspace-key",
     "vscode:prepublish": "npm run build",
     "prepack": "npm run build",
     "test:browser": "npm run build && node e2e/run-web-view.cjs",

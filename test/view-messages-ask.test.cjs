@@ -28,8 +28,8 @@ const table = {
   },
   workspace: {
     asks: ['override', 'reset', 'saveSkill', 'removeSkill', 'syncFolder', 'syncProfiles', 'removeMemory', 'removeArtifact', 'addArtifact', 'autoApprove'],
-    inside: ['start', 'approve', 'sendBack', 'draft', 'plan', 'verify', 'addMemory', 'pinMemory', 'editMemory', 'moveMemory', 'setTool'],
-    free: ['report', 'stop', 'copy', 'dismissGone', 'openArtifact', 'openArtifactLink', 'manageMcp', 'nativeTools', 'nativeSkills']
+    inside: ['start', 'approve', 'sendBack', 'answerLead', 'draft', 'plan', 'verify', 'addMemory', 'pinMemory', 'editMemory', 'moveMemory', 'setTool'],
+    free: ['report', 'evidence', 'stop', 'copy', 'dismissGone', 'openArtifact', 'openArtifactLink', 'manageMcp', 'nativeTools', 'nativeSkills']
   },
   mcp: { asks: ['setup', 'set', 'rotate'], inside: [], free: ['start', 'stop', 'restart', 'copy', 'audit'] },
   project: { asks: ['saveSetting', 'applyPreset', 'addMcp', 'removeMcp', 'cleanStorage', 'reviewCommands', 'withdrawCommands', 'disconnectWeb'], inside: [], free: ['editSettings', 'openMcpFile', 'checkStorage',

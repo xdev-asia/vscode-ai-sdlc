@@ -215,3 +215,142 @@ test('a workflow starts from an issue alone, and its issue is shown with the com
   ui.post(state({ workflow: { ...base, approved: [], issue, issueComments: [{ time: 1, kind: 'release', error: 'HTTP 403' }] } }));
   assert.equal(ui.text('#workflow-issue-link'), 'Issue acme/api#42 · Add health · last comment failed: HTTP 403');
 });
+
+// Product owner mode: the card at the top of the tab (docs/specs/2026-12-24-product-owner-mode-design.md, part 6 and check 11).
+const owned = (owner, teamChat = {}) => state({ autoApprove: true, requirementsWait: true, planApproval: 'auto', owner, ...teamChat });
+
+test('product owner mode shows the card and hides the stages behind one button; the other modes have no card', () => {
+  const ui = mount();
+  ui.post(state({ autoApprove: true }));
+  assert.ok(!visible(ui, '#owner-card') && !visible(ui, '#owner-more'));
+  assert.ok(!ui.$('#workflow-panel').classList.contains('owner'));
+  ui.post(owned({ state: 'idea' }));
+  assert.ok(visible(ui, '#owner-card') && visible(ui, '#owner-more'));
+  assert.ok(ui.$('#workflow-panel').classList.contains('owner'));
+  assert.match(ui.text('#workflow-auto-text'), /You approve the requirements and the release/);
+  ui.click(ui.$('#owner-more'));
+  assert.ok(!ui.$('#workflow-panel').classList.contains('owner'));
+  assert.equal(ui.text('#owner-more'), 'Hide the stages');
+  ui.post(owned({ state: 'idea' }));
+  assert.ok(!ui.$('#workflow-panel').classList.contains('owner'), 'it stays open');
+});
+
+test('the card of an idea sends it, and keeps the text while other things change', () => {
+  const ui = mount();
+  ui.post(owned({ state: 'idea' }));
+  assert.equal(ui.text('#owner-title'), 'What is your idea?');
+  ui.$('#owner-idea').value = 'A page about new things';
+  ui.post(owned({ state: 'idea' }));
+  assert.equal(ui.$('#owner-idea').value, 'A page about new things');
+  ui.click(ui.$('#owner-start'));
+  assert.deepEqual(ui.sent.at(-1), { type: 'workspace', action: 'start', brief: 'A page about new things' });
+  ui.post({ type: 'workspaceSettled' });
+  assert.equal(ui.$('#owner-idea').value, '');
+});
+
+test('the card of the requirements shows the document and each question, and sends the answers back or approves', () => {
+  const ui = mount();
+  const workflow = { ...base, approved: [], draft: 'REQ-1: x\nQ-1: Which port?' };
+  const questions = [{ id: 'Q-1', text: 'Which port?', recommended: '8080' }, { id: 'Q-2', text: 'Who?', answer: 'Us' }, { id: 'Q-3', text: 'When?' }];
+  ui.post(owned({ state: 'requirements', stage: 'Requirements', costUsd: 0.12, questions }, { workflow }));
+  assert.equal(ui.text('#owner-title'), 'The requirements are ready');
+  assert.equal(ui.$('#owner-draft').value, workflow.draft);
+  assert.deepEqual(ui.$$('#owner-questions label').map(node => node.firstChild.textContent), ['Q-1: Which port?', 'Q-2: Who?', 'Q-3: When?']);
+  assert.deepEqual(ui.$$('#owner-questions small').map(node => node.textContent), ['Recommended: 8080', '', 'No recommendation: this one needs your answer.'].filter(Boolean));
+  const [one, two, three] = ui.$$('#owner-questions textarea');
+  assert.equal(two.value, 'Us');
+  one.value = '9090';
+  ui.$('#owner-comment').value = 'Shorter';
+  // Another state of the same draft leaves what is typed alone.
+  ui.post(owned({ state: 'requirements', stage: 'Requirements', costUsd: 0.12, questions }, { workflow }));
+  assert.equal(ui.$$('#owner-questions textarea')[0].value, '9090');
+  ui.click(ui.$('#owner-send-back'));
+  assert.deepEqual(ui.sent.at(-1), { type: 'workspace', action: 'sendBack', id: 'w1', step: 0, output: workflow.draft, answers: { 'Q-1': '9090', 'Q-2': 'Us', 'Q-3': '' }, comment: 'Shorter' });
+  ui.post({ type: 'workspaceSettled', error: 'Lead has no quota.' });
+  assert.equal(ui.text('#workflow-notice'), 'Lead has no quota.');
+  assert.equal(ui.$('#owner-comment').value, 'Shorter', 'a refusal loses nothing');
+  three.value = 'Now';
+  ui.click(ui.$('#owner-approve'));
+  assert.deepEqual(ui.sent.at(-1), { type: 'workspace', action: 'approve', id: 'w1', step: 0, output: workflow.draft, answers: { 'Q-1': '9090', 'Q-2': 'Us', 'Q-3': 'Now' } });
+  ui.post({ type: 'workspaceSettled' });
+  // A new draft starts clean.
+  ui.post(owned({ state: 'requirements', stage: 'Requirements', costUsd: 0.2, questions: [] }, { workflow: { ...workflow, draft: 'REQ-1: y' } }));
+  assert.deepEqual([ui.$('#owner-draft').value, ui.$('#owner-comment').value, ui.$$('#owner-questions label').length], ['REQ-1: y', '', 0]);
+});
+
+test('the card of the work says the stage, who works and the cost, and stops it', () => {
+  const ui = mount();
+  ui.post(owned({ state: 'working', stage: 'Build', who: 'Implement (alex)', text: 'Implement is working…', costUsd: 0.314 }, { busy: true, workflow: { ...base, approved: ['a', 'b', 'c'] } }));
+  assert.equal(ui.text('#owner-title'), 'Working · Build');
+  assert.equal(ui.text('#owner-text'), 'Implement is working…');
+  assert.equal(ui.text('#owner-facts'), 'Implement (alex) · $0.31 so far');
+  ui.click(ui.$('#owner-stop'));
+  assert.deepEqual(ui.sent.at(-1), { type: 'workspace', action: 'stop', id: 'w1', step: 3 });
+});
+
+test('the card that needs the person says why, and its one button goes on', () => {
+  const workflow = step => ({ ...base, approved: Array.from({ length: step }, () => 'x') });
+  const needs = (action, step, more = {}) => {
+    const ui = mount();
+    ui.post(owned({ state: 'needs', stage: 'Design', text: 'Lead asks: Which port?', costUsd: 0, action }, { workflow: { ...workflow(step), ...more } }));
+    assert.equal(ui.text('#owner-title'), 'Your turn · Design');
+    assert.equal(ui.text('#owner-text'), 'Lead asks: Which port?');
+    assert.equal(ui.text('#owner-go'), action.label);
+    return ui;
+  };
+  for (const [kind, step] of [['draft', 1], ['plan', 2], ['verify', 4]]) {
+    const ui = needs({ kind, label: 'Go on' }, step);
+    ui.click(ui.$('#owner-go'));
+    assert.deepEqual(ui.sent.at(-1), { type: 'workspace', action: kind, id: 'w1', step });
+  }
+  const approve = needs({ kind: 'approve', label: 'Approve and go on' }, 1, { draft: 'Design' });
+  approve.$('#owner-draft').value = 'My design';
+  approve.click(approve.$('#owner-go'));
+  assert.deepEqual(approve.sent.at(-1), { type: 'workspace', action: 'approve', id: 'w1', step: 1, output: 'My design', goOn: true });
+  const answer = needs({ kind: 'answer', label: 'Answer and go on' }, 2);
+  answer.$('#owner-answer').value = '9090';
+  answer.click(answer.$('#owner-go'));
+  assert.deepEqual(answer.sent.at(-1), { type: 'workspace', action: 'answerLead', id: 'w1', step: 2, answer: '9090' });
+  const step = needs({ kind: 'step', label: 'Go on', run: 'r1' }, 3);
+  step.click(step.$('#owner-go'));
+  assert.deepEqual(step.sent.at(-1), { type: 'squadChat', action: 'stepRun', id: 'r1' });
+  for (const kind of ['run', 'chat']) {
+    const ui = needs({ kind, label: 'Open', run: 'r1' }, 3);
+    ui.click(ui.$('#owner-go'));
+    assert.ok(visible(ui, '#chat-panel') && !visible(ui, '#workflow-panel'));
+  }
+});
+
+test('the card of the Release draft lists what came of each requirement, and links the changes and the evidence', () => {
+  const ui = mount();
+  const owner = { state: 'release', stage: 'Release', costUsd: 1.5, requirements: [{ id: 'REQ-1', text: 'Health', state: 'done' }, { id: 'REQ-2', text: 'Log', state: 'not covered' }],
+    checks: { passed: 2, total: 2 }, reviews: { count: 3, sameAccount: 2 }, runs: [{ id: 'r1', title: 'Health', changed: true }, { id: 'r2', title: 'Nothing', changed: false }] };
+  ui.post(owned(owner, { workflow: { ...base, approved: ['1', '2', '3', '4', '5'], draft: '### Added' } }));
+  assert.equal(ui.text('#owner-title'), 'The release is ready');
+  assert.deepEqual(ui.$$('#owner-results li').map(node => node.textContent), ['✓ REQ-1: Health · done', '✗ REQ-2: Log · not covered']);
+  assert.equal(ui.text('#owner-facts'), '2 of 2 checks passed · 3 AI reviews, 2 on the same account · $1.50');
+  assert.deepEqual(ui.$$('#owner-links button').map(node => node.textContent), ['Changes: Health', 'Evidence file']);
+  ui.click(ui.$$('#owner-links button')[0]);
+  assert.deepEqual(ui.sent.at(-1), { type: 'squadChat', action: 'runDiff', id: 'r1' });
+  ui.post({ type: 'chatSettled', action: 'runDiff', error: 'The worktree is gone.' });
+  assert.equal(ui.text('#workflow-notice'), 'The worktree is gone.');
+  ui.click(ui.$$('#owner-links button')[1]);
+  assert.deepEqual(ui.sent.at(-1), { type: 'workspace', action: 'evidence', id: 'w1', step: 5 });
+  ui.post({ type: 'workspaceSettled' });
+  ui.click(ui.$('#owner-go'));
+  assert.deepEqual(ui.sent.at(-1), { type: 'workspace', action: 'approve', id: 'w1', step: 5, output: '### Added' });
+  ui.post({ type: 'workspaceSettled' });
+  ui.post(owned({ ...owner, released: true }, { workflow: { ...base, approved: ['1', '2', '3', '4', '5', '6'] } }));
+  assert.equal(ui.text('#owner-title'), 'Released');
+  assert.ok(!visible(ui, '#owner-draft-field'));
+  assert.equal(ui.text('#owner-go'), 'New idea');
+  ui.click(ui.$('#owner-go'));
+  assert.deepEqual(ui.sent.at(-1), { type: 'workspace', action: 'reset', id: 'w1', step: 6 });
+});
+
+test('a review on the same account says so on the step', () => {
+  const ui = mount();
+  const step = { role: 'Implement', brief: 'x', profile: 'alex', kind: 'claude', status: 'done', gate: { verdict: 'pass', reason: 'Good', by: 'alex', sameAccount: true }, reviews: [{ verdict: 'changes', reason: 'No 404', by: 'alex', sameAccount: true }] };
+  ui.post(state({ runs: [{ ...run, status: 'active', steps: [step, { ...step, status: 'pending', gate: undefined, reviews: undefined }] }] }));
+  assert.deepEqual(ui.$$('#chat-panel .gate').map(node => node.textContent), ['AI review (same account) by alex: pass. Good', 'Before that, AI review (same account) by alex: changes requested. No 404']);
+});

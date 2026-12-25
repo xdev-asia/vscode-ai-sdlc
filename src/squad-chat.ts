@@ -35,8 +35,9 @@ import {
   type ServicesConfig
 } from './squad-types';
 import { dataNote, knowledgeChanged, knowledgeUnchecked, knowledgeWithheld, readOnlyGitNote, roleInstructions, textOnly, workerText } from './squad-prompts';
+import { ownerCard } from './squad-owner';
 import {
-  approveStage, commentOnIssue, currentStage, draftStage, evidenceFileOf, keepEvidence, linkedRuns, onDidRelease, planStage, resetWorkflow, sendBack, stageBy, stageRequest, startStage,
+  answerLead, approveStage, commentOnIssue, currentStage, draftStage, evidenceFileOf, keepEvidence, linkedRuns, onDidRelease, planStage, resetWorkflow, sendBack, stageBy, stageRequest, startStage,
   type EarlierDraft, startWorkflow, startWorkflowFromSpec, submitStageDraft, traceRuns, verifyStage, withIssue, workflowReportOf
 } from './squad-workflow';
 import {
@@ -147,6 +148,10 @@ export class SquadChat {
     const plan = this.pendingPlan();
     const remote = this.remoteRun(inFlight);
     const options = this.options();
+    const chatBusy = this.working.has('') || Boolean(remote), busyRuns = this.busyRuns();
+    const workflowIssue = this.workflowIssue?.id === workflow?.id && this.workflowIssue?.step === workflow?.approved.length ? this.workflowIssue?.text : undefined;
+    const status = this.statusLine() ?? (remote ? `Another window is running: ${remote.status ?? 'a Squad step'}`
+      : inFlight ? 'The previous run was interrupted. Send a new message to continue.' : '');
     return {
       entries,
       chats: [
@@ -168,8 +173,9 @@ export class SquadChat {
       workflow,
       /** The stages of the current workflow: the version 2 stages, or the text stages of an older workflow. */
       workflowStages: stagesOf(workflow),
-      workflowIssue: this.workflowIssue?.id === workflow?.id && this.workflowIssue?.step === workflow?.approved.length
-        ? this.workflowIssue?.text : undefined,
+      workflowIssue,
+      /** The card at the top of the Workflow tab, in product owner mode only. */
+      owner: ownerCard(this, { chatBusy, busyRuns, status: this.active || remote ? status : '', issue: workflowIssue }),
       plan: plan && { id: plan.id, jobs: plan.jobs, repos: plan.repos, parallel: plan.parallel, preflight: this.setupOf(plan.id, false), budgetDefaultUsd: this.defaultBudget(),
         // The most a step may spend before a fix round or a continue starts (xdevAi.squad.stepMaxUsd), when set.
         ...(options.stepMaxUsd > 0 ? { stepMaxUsd: options.stepMaxUsd } : {}),
@@ -181,9 +187,9 @@ export class SquadChat {
       /** Anything at all is in flight, here or in another window. */
       busy: Boolean(this.active) || Boolean(remote),
       /** A chat request, a plan approval, or a workflow draft is in flight; steps of runs are not counted. */
-      chatBusy: this.working.has('') || Boolean(remote),
+      chatBusy,
       /** Runs with a step working now. Other runs can be started, finished, or reviewed meanwhile. */
-      busyRuns: this.busyRuns(),
+      busyRuns,
       /** Runs whose verify commands run now, in this window. */
       checkingRuns: [...this.verifying.keys()],
       /** Each piece of work in flight, with its live activity. */
@@ -192,8 +198,7 @@ export class SquadChat {
       remote: Boolean(remote),
       live: this.active?.live,
       metrics: squadMetrics(history ?? []),
-      status: this.statusLine() ?? (remote ? `Another window is running: ${remote.status ?? 'a Squad step'}`
-        : inFlight ? 'The previous run was interrupted. Send a new message to continue.' : '')
+      status
     };
   }
 
@@ -1109,9 +1114,10 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
   startWorkflow(input: unknown, issueInput?: unknown, options?: { client?: boolean }): Promise<void> { return startWorkflow(this, input, issueInput, options); }
   startWorkflowFromSpec(source: SpecSource | string, input?: unknown, options?: { client?: boolean }): Promise<void> { return startWorkflowFromSpec(this, source, input, options); }
   submitStageDraft(id: unknown, step: unknown, input: unknown): Promise<void> { return submitStageDraft(this, id, step, input); }
-  approveStage(id: unknown, step: unknown, input: unknown, approval?: { draft: string; signal: AbortSignal }, options?: { override?: boolean; by?: string; from?: GateFrom; via?: StageRecord['via']; auto?: boolean; answers?: unknown }): Promise<void> { return approveStage(this, id, step, input, approval, options); }
+  approveStage(id: unknown, step: unknown, input: unknown, approval?: { draft: string; signal: AbortSignal }, options?: { override?: boolean; by?: string; from?: GateFrom; via?: StageRecord['via']; auto?: boolean; answers?: unknown; goOn?: boolean }): Promise<void> { return approveStage(this, id, step, input, approval, options); }
   /** @internal */ commentOnIssue(workflowId: string, kind: 'release' | 'mergeRequest', body: string): Promise<void> { return commentOnIssue(this, workflowId, kind, body); }
   resetWorkflow(id: unknown): Promise<void> { return resetWorkflow(this, id); }
+  answerLead(id: unknown, step: unknown, answer: unknown): Promise<StartedRun> { return answerLead(this, id, step, answer); }
   sendBack(id: unknown, step: unknown, said?: { draft?: unknown; answers?: unknown; comment?: unknown }): Promise<StartedRun> { return sendBack(this, id, step, said); }
   stageRequest(id: unknown, step: unknown, earlier?: EarlierDraft): { instruction: string; brief: string; approved: { stage: string; result: string }[]; decisions?: { question: string; answer: string }[]; earlier?: EarlierDraft; skills: Pick<Skill, 'name' | 'instructions'>[]; memory?: string[]; requirements?: { id: string; text: string }[]; runs?: TraceRun[]; checks?: VerifyCheck[] } { return stageRequest(this, id, step, earlier); }
   draftStage(id: unknown, step: unknown, signal?: AbortSignal, options?: { client?: boolean; earlier?: EarlierDraft }): Promise<StartedRun> { return draftStage(this, id, step, signal, options); }

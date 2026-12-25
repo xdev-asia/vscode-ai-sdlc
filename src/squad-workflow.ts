@@ -14,11 +14,11 @@ import { parseWorkerOutput, withTrailers } from './squad-worker';
 import { closingReference, issueBrief, requirementsDraft, type IssueRef } from './sdlc-issues';
 import { parseSpec, specBrief, specPathOf, specRequirementsDraft, type SpecSource } from './spec-kit';
 import {
-  decisionLines, evidenceFile, evidenceName, parseRequirements, releaseComment, sendBackLimit, settleQuestions, stagesOf, verifyReport, workflowBriefLimit, workflowOutputLimit, workflowReport, workflowStage, workflowText,
+  answerLimit, decisionLimit, decisionLines, evidenceFile, evidenceName, parseRequirements, releaseComment, sendBackLimit, settleQuestions, stagesOf, verifyReport, workflowBriefLimit, workflowOutputLimit, workflowReport, workflowStage, workflowText,
   type EvidenceFile, type GateFrom, type RunGate, type StageKind, type StageRecord, type TraceRun, type VerifyCheck, type Workflow
 } from './workflow';
 import type { SquadChat } from './squad-chat';
-import { draftBegins, draftSaved, drivenBy, ownerSettles, requirementsSettled, stageReady, thenReady, whileOn, whyPerson } from './squad-auto';
+import { draftBegins, draftSaved, drivenBy, goOnAfterYes, ownerSettles, stageReady, thenReady, whileOn, whyPerson } from './squad-auto';
 import { chatPromptLimit, formatCost, runName, shorten, type RunRecord, type SquadChatEntry, type StartedRun, type Thread } from './squad-types';
 import { dataNote, readOnlyGitNote, textOnly } from './squad-prompts';
 
@@ -161,16 +161,17 @@ export async function submitStageDraft(chat: SquadChat, id: unknown, step: unkno
  * The stage keeps who said yes and where (`from`, VS Code unless the caller says otherwise), as a gate of a run does.
  * `auto` is a yes of the setting xdevAi.squad.autoApprove: no person is named. It never approves Release.
  * `answers` holds what the person answered to the questions of the requirements, by their ids (product owner mode).
+ * `goOn`: the yes of the card of that mode, after which the stages go on, as they do after every yes to the requirements.
  */
 export async function approveStage(
   chat: SquadChat, id: unknown, step: unknown, input: unknown, approval?: { draft: string; signal: AbortSignal },
-  options: { override?: boolean; by?: string; from?: GateFrom; via?: StageRecord['via']; auto?: boolean; answers?: unknown } = {}
+  options: { override?: boolean; by?: string; from?: GateFrom; via?: StageRecord['via']; auto?: boolean; answers?: unknown; goOn?: boolean } = {}
 ): Promise<void> {
   chat.requireIdle();
   const output = workflowText(input, workflowOutputLimit, 'a stage result');
   const current = chat.currentStage(chat.read(), id, step);
   const linked = chat.linkedRuns(current.workflow);
-  const settles = !options.auto && ownerSettles(chat, current.workflow), goes = whileOn(chat);
+  const settles = !options.auto && chat.options().requirementsWait === true && (options.goOn === true || ownerSettles(chat, current.workflow)), goes = whileOn(chat);
   const why = options.auto && whyPerson(chat, current.workflow);
   if (why) throw new Error(why);
   if (current.stage.kind === 'plan' && current.workflow.planId && chat.read().plan?.id === current.workflow.planId) {
@@ -238,7 +239,7 @@ export async function approveStage(
     }
   });
   if (options.auto) chat.host?.audit?.('auto_approve', true, { kind: 'stage', workflowId: current.workflow.id, stage: current.stage.name });
-  if (settles) requirementsSettled(chat, current.workflow.id, goes);
+  if (settles) goOnAfterYes(chat, current.workflow.id, goes);
   if (current.stage.kind === 'release') {
     const workflow = chat.read().workflow;
     if (workflow?.id === current.workflow.id) await chat.commentOnIssue(workflow.id, 'release', releaseComment(workflow, chat.traceRuns(workflow)));
@@ -300,6 +301,20 @@ export async function sendBack(chat: SquadChat, id: unknown, step: unknown, { dr
     if (decisions.length) current.decisions = decisions;
   });
   return chat.draftStage(id, step, undefined, { earlier: { draft: earlier, ...(said ? { comment: said } : {}) } });
+}
+
+/** The person answers what Lead asked instead of planning (product owner mode). The answer is kept as a decision, and Lead plans with it. */
+export async function answerLead(chat: SquadChat, id: unknown, step: unknown, input: unknown): Promise<StartedRun> {
+  chat.requireIdle();
+  const { planReply } = chat.currentStage(chat.read(), id, step).workflow;
+  if (!planReply || !('asks' in planReply)) throw new Error('Lead asks nothing now.');
+  const answer = workflowText(input, answerLimit, 'an answer');
+  await chat.write(state => {
+    const { workflow } = chat.currentStage(state, id, step);
+    workflow.decisions = [...workflow.decisions ?? [], { question: planReply.asks.slice(0, 500), answer, by: 'person' as const }].slice(-decisionLimit);
+    state.entries.push({ author: 'You', to: 'Lead', text: answer });
+  });
+  return chat.draftStage(id, step);
 }
 
 export function stageRequest(chat: SquadChat, id: unknown, step: unknown, earlier?: EarlierDraft): {

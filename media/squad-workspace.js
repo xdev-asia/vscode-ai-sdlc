@@ -8,6 +8,8 @@ function mountSquadWorkspace(vscode) {
   let state;
   let pending;
   let stageKey;
+  let stagesShown = false;
+  let ownerKey = {};
   let savedDraft;
   let skillId;
   let memoryId;
@@ -49,8 +51,9 @@ function mountSquadWorkspace(vscode) {
   }
 
   function renderWorkflow() {
-    const { workflow, busy, plan, status, workflowIssue, autoApprove, runs = [] } = state.teamChat;
-    byId('workflow-auto-text').textContent = autoApprove ? 'Auto approve is on: the stages go on by themselves up to a Release draft that waits.' : 'You approve each stage.';
+    const { workflow, busy, plan, status, workflowIssue, autoApprove, requirementsWait, runs = [] } = state.teamChat;
+    byId('workflow-auto-text').textContent = requirementsWait ? 'Product owner mode is on: You approve the requirements and the release, and the team does what lies between.'
+      : autoApprove ? 'Auto approve is on: the stages go on by themselves up to a Release draft that waits.' : 'You approve each stage.';
     byId('workflow-auto-text').classList.toggle('on', Boolean(autoApprove));
     byId('workflow-auto').textContent = autoApprove ? 'Turn off' : 'Turn on auto approve…';
     const stages = stageList(workflow);
@@ -143,6 +146,81 @@ function mountSquadWorkspace(vscode) {
                 : profile ? `Drafts use ${profile.name} · ${profile.detail}` : `Assign an API profile or Claude Code account to ${stage.role} under Roles, or copy the brief to a terminal.`;
     byId('workflow-status').textContent = status || (stage ? workflowIssue || hint : '');
     updateApprove();
+    renderOwner();
+  }
+
+  /** The card of product owner mode: one of five states, worked out by the host (src/squad-owner.ts). */
+  function renderOwner() {
+    const { owner, workflow, busy } = state.teamChat, panel = byId('workflow-panel');
+    byId('owner-card').hidden = byId('owner-more').hidden = !owner;
+    panel.classList.toggle('owner', Boolean(owner) && !stagesShown);
+    if (!owner) return;
+    byId('owner-more').textContent = stagesShown ? 'Hide the stages' : 'Show the stages';
+    const { state: kind, action } = owner, held = Boolean(pending), step = workflow?.approved.length ?? 0;
+    const money = owner.costUsd > 0 ? `$${owner.costUsd.toFixed(2)}` : '';
+    const editable = kind === 'requirements' || (kind === 'release' && !owner.released) || action?.kind === 'approve';
+    byId('owner-title').textContent = kind === 'idea' ? 'What is your idea?' : kind === 'requirements' ? 'The requirements are ready'
+      : kind === 'working' ? `Working · ${owner.stage}` : kind === 'needs' ? `Your turn · ${owner.stage}` : owner.released ? 'Released' : 'The release is ready';
+    byId('owner-text').textContent = owner.text ?? (kind === 'requirements' ? 'Read them, answer the questions, then start the work or send them back. A question you leave open takes the recommended answer.'
+      : kind === 'release' && !owner.released ? 'Approving commits this entry to CHANGELOG.md on the branch of the run. Merge or push it in Chat, under Worker runs.' : '');
+    byId('owner-idea-part').hidden = kind !== 'idea';
+    byId('owner-requirements').hidden = kind !== 'requirements';
+    byId('owner-needs').hidden = kind !== 'needs' && kind !== 'release';
+    byId('owner-stop').hidden = kind !== 'working';
+    byId('owner-stop').disabled = held;
+    byId('owner-answer-field').hidden = action?.kind !== 'answer';
+    byId('owner-go').textContent = kind === 'release' ? (owner.released ? 'New idea' : 'Approve and commit changelog') : action?.label ?? '';
+    for (const id of ['owner-start', 'owner-approve', 'owner-send-back', 'owner-go']) byId(id).disabled = busy || held;
+    byId('owner-draft-field').hidden = !editable;
+    byId('owner-draft-label').textContent = kind === 'release' ? 'Changelog entry' : owner.stage ?? '';
+    byId('owner-draft').readOnly = busy || held;
+    // What the person types stays until another draft comes; a draft they changed and sent back is still theirs.
+    const key = `${kind}:${workflow?.id}:${step}`, draft = workflow?.draft ?? '';
+    if (key !== ownerKey.key || (draft !== ownerKey.draft && draft !== byId('owner-draft').value)) {
+      byId('owner-draft').value = draft;
+      byId('owner-comment').value = byId('owner-answer').value = '';
+      byId('owner-questions').replaceChildren(...(owner.questions ?? []).map(({ id, text, recommended, answer }) => {
+        const label = document.createElement('label'), hint = document.createElement('small'), field = document.createElement('textarea');
+        hint.className = 'subtle';
+        hint.textContent = recommended ? `Recommended: ${recommended}` : answer ? '' : 'No recommendation: this one needs your answer.';
+        Object.assign(field, { rows: 1, maxLength: 1000, value: answer ?? '', placeholder: recommended ? 'Another answer' : 'Your answer' });
+        field.dataset.question = id;
+        label.append(`${id}: ${text}`, ...(hint.textContent ? [hint] : []), field);
+        return label;
+      }));
+    }
+    ownerKey = { key, draft };
+    const { checks, reviews, requirements = [], runs = [] } = owner;
+    byId('owner-results').hidden = !requirements.length;
+    byId('owner-results').replaceChildren(...requirements.map(item => listItem(item.state === 'done' ? 'pass' : 'fail', `${item.state === 'done' ? '✓' : '✗'} ${item.id}: ${item.text} · ${item.state}`)));
+    byId('owner-facts').textContent = kind === 'release'
+      ? [checks.total ? `${checks.passed} of ${checks.total} checks passed` : 'No checks ran', `${reviews.count} AI review${reviews.count === 1 ? '' : 's'}${reviews.sameAccount ? `, ${reviews.sameAccount} on the same account` : ''}`, money].filter(Boolean).join(' · ')
+      : [kind === 'working' ? owner.who : '', money && `${money} so far`].filter(Boolean).join(' · ');
+    byId('owner-links').hidden = kind !== 'release';
+    byId('owner-links').replaceChildren(...(kind !== 'release' ? [] : [
+      ...runs.filter(run => run.changed).map(run => [`Changes: ${run.title}`, () => send('runDiff', { id: run.id }, 'workflow', 'squadChat')]),
+      ['Evidence file', () => stepAction('evidence')]
+    ]).map(([text, open]) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'link';
+      button.textContent = text;
+      button.addEventListener('click', open);
+      return button;
+    }));
+  }
+
+  const ownerAnswers = () => Object.fromEntries([...byId('owner-questions').querySelectorAll('textarea')].map(field => [field.dataset.question, field.value]));
+
+  function ownerGo() {
+    const { owner } = state?.teamChat ?? {};
+    if (!owner) return;
+    const kind = owner.state === 'release' ? (owner.released ? 'reset' : 'approve') : owner.action?.kind;
+    if (kind === 'approve') return stepAction('approve', { output: byId('owner-draft').value, ...(owner.state === 'release' ? {} : { goOn: true }) });
+    if (kind === 'answer') return stepAction('answerLead', { answer: byId('owner-answer').value });
+    if (kind === 'step') return send('stepRun', { id: owner.action.run }, 'workflow', 'squadChat');
+    if (kind === 'run' || kind === 'chat') return byId('show-chat').click();
+    stepAction(kind);
   }
 
   function updateApprove() {
@@ -727,7 +805,7 @@ function mountSquadWorkspace(vscode) {
 
   function send(action, args, notice = 'customizations', type = 'workspace') {
     if (!state || pending) return;
-    pending = { action, notice };
+    pending = { action, notice, type };
     byId(`${notice}-notice`).textContent = '';
     vscode.postMessage({ type, action, ...args });
     render(state);
@@ -738,8 +816,9 @@ function mountSquadWorkspace(vscode) {
     send(action, { id: workflow?.id, step: workflow?.approved.length, ...args }, 'workflow');
   }
 
-  function settle({ error }) {
-    if (!pending) return;
+  /** `chat`: the answer to a message about a run, which the card may have sent. */
+  function settle({ error }, chat = false) {
+    if (!pending || (pending.type === 'squadChat') !== chat) return;
     const { action, notice } = pending;
     pending = undefined;
     byId(`${notice}-notice`).textContent = error ?? (action === 'copy' && notice === 'workflow' ? 'Stage brief copied.' : '');
@@ -749,7 +828,8 @@ function mountSquadWorkspace(vscode) {
       byId('memory-submit').textContent = 'Add';
       memoryId = undefined;
     }
-    if (!error && action === 'start') byId('workflow-brief').value = byId('workflow-issue').value = '';
+    if (!error && action === 'start') byId('workflow-brief').value = byId('workflow-issue').value = byId('owner-idea').value = '';
+    if (!error && action === 'sendBack') byId('owner-comment').value = '';
     render(state);
   }
 
@@ -766,6 +846,19 @@ function mountSquadWorkspace(vscode) {
   for (const action of ['copy', 'reset', 'stop']) {
     byId(`workflow-${action}`).addEventListener('click', () => stepAction(action));
   }
+  // Buttons and no forms: a browser submits no form in the sandboxed frame of the daemon's page.
+  byId('owner-start').addEventListener('click', () => {
+    if (byId('owner-idea').value.trim()) send('start', { brief: byId('owner-idea').value }, 'workflow');
+    else byId('workflow-notice').textContent = 'Write your idea first.';
+  });
+  byId('owner-approve').addEventListener('click', () => stepAction('approve', { output: byId('owner-draft').value, answers: ownerAnswers() }));
+  byId('owner-send-back').addEventListener('click', () => stepAction('sendBack', { output: byId('owner-draft').value, answers: ownerAnswers(), comment: byId('owner-comment').value }));
+  byId('owner-go').addEventListener('click', ownerGo);
+  byId('owner-stop').addEventListener('click', () => stepAction('stop'));
+  byId('owner-more').addEventListener('click', () => {
+    stagesShown = !stagesShown;
+    renderOwner();
+  });
   byId('workflow-draft').addEventListener('click', () => stepAction(byId('workflow-draft').dataset.action || 'draft'));
   byId('workflow-override').addEventListener('click', () => stepAction('override', { output: output.value }));
   byId('workflow-report').addEventListener('click', () => stepAction('report'));

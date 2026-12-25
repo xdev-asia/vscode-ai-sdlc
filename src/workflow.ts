@@ -44,9 +44,9 @@ export const workflowBriefLimit = 4_000;
 export const workflowOutputLimit = 8_000;
 /** What the person says when the requirements go back, and one answer to a question of theirs. */
 export const sendBackLimit = 2_000;
-const answerLimit = 1_000;
+export const answerLimit = 1_000;
 const questionLimit = 5;
-const decisionLimit = 20;
+export const decisionLimit = 20;
 const checkOutputLimit = 4_000;
 const requirementLimit = 50;
 
@@ -251,6 +251,15 @@ export function decisionLines(decisions: readonly Decision[], limit: number): st
     return `- ${asked} → ${cut(answer.replace(/\s+/g, ' '), each - asked.length)}`;
   }).join('\n');
 }
+
+export type RequirementState = 'done' | 'in progress' | 'not covered';
+
+const covers = (step: { brief: string; summary?: string }, requirement: Requirement) => mentionedRequirements(`${step.brief}\n${step.summary ?? ''}`, [requirement]).length > 0;
+const stateOf = (tasks: readonly { status: string }[]): RequirementState => !tasks.length ? 'not covered' : tasks.every(task => task.status === 'done') ? 'done' : 'in progress';
+
+/** What a requirement came to: the state of the steps whose brief or summary names it. */
+export const requirementState = (requirement: Requirement, runs: readonly Pick<TraceRun, 'steps'>[]): RequirementState =>
+  stateOf(runs.flatMap(run => run.steps.filter(step => covers(step, requirement))));
 
 /** Requirement ids a text mentions, such as a task brief or a step summary. */
 export function mentionedRequirements(text: string, requirements: readonly Requirement[]): string[] {
@@ -489,12 +498,11 @@ export function evidenceFile(workflow: Workflow, runs: readonly TraceRun[]): Evi
   const time = (value: number) => new Date(value).toISOString();
 
   const requirements: Evidence['requirements'] = (workflow.requirements ?? []).map(requirement => {
-    const covers = (step: TraceRun['steps'][number]) => mentionedRequirements(`${step.brief}\n${step.summary ?? ''}`, [requirement]).length > 0;
-    const holding = runs.filter(run => run.steps.some(covers));
-    const tasks = holding.flatMap(run => run.steps.filter(covers).map(step => ({ run: run.id, role: step.role, status: step.status })));
+    const holding = runs.filter(run => run.steps.some(step => covers(step, requirement)));
+    const tasks = holding.flatMap(run => run.steps.filter(step => covers(step, requirement)).map(step => ({ run: run.id, role: step.role, status: step.status })));
     return {
       id: requirement.id, text: requirement.text,
-      state: !tasks.length ? 'not covered' : tasks.every(task => task.status === 'done') ? 'done' : 'in progress',
+      state: stateOf(tasks),
       tasks,
       runs: holding.map(run => ({
         id: run.id, title: run.title, status: run.status,

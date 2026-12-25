@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { documentOf, open: openFlow, report, tools } = require('./auto-flow.cjs');
+const { executeOffer } = require('../dist/squad-approve-all.js');
 const { parseQuestions } = require('../dist/workflow.js');
 
 const limit = { timeout: 30_000 };
@@ -204,6 +205,21 @@ test('6: a yes in an approve-all batch starts the work too', limit, async () => 
   await call('squad_approve_all', { snapshot: list.snapshot, refs: list.items.map(item => item.ref), count: list.count, kinds: list.kinds });
   await api.quiet();
   assert.equal(api.stage(), 'Release', api.texts().join('\n'));
+});
+
+test('4 and 6: a yes given away from the page, as on the operations web, is refused with a question open and starts the work without one', limit, async () => {
+  const offer = ({ id, draft }) => ({ kind: 'stage', workflow: id, shown: { stage: { name: 'Requirements', index: 0, kind: 'document', draft } } });
+  const origin = { from: 'web', by: 'web: Linh' };
+  const asked = await open({ answer: asking() });
+  await asked.draft();
+  await assert.rejects(executeOffer(asked.chat, offer(asked.workflow()), origin, 'Linh'), /Answer Q-2 first/);
+  await asked.quiet();
+  assert.deepEqual([asked.stage(), asked.requests.length], ['Requirements', 1]);
+  const api = await waiting();
+  await executeOffer(api.chat, offer(api.workflow()), origin, 'Linh');
+  await api.quiet();
+  assert.equal(api.stage(), 'Release', api.texts().join('\n'));
+  assert.equal(api.workflow().log[0].person, 'web: Linh');
 });
 
 test('6: a yes starts nothing in a workflow that a client drives, in the other modes, and for a later stage', limit, async () => {

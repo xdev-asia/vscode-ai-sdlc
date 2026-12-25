@@ -7,7 +7,9 @@ const { open, until } = require('./daemon-page.cjs');
 
 /**
  * Answers with the shape the run asks for: Lead's plan (`tasks`), a verdict that passes, or a worker's report. A brief with "Write FILE" writes
- * that file; one with "Wait for PATH" ends once that path exists. A stage of a workflow gets a document of one requirement.
+ * that file; one with "Wait for PATH" ends once that path exists. A stage of a workflow gets a document of one requirement, with a
+ * question when it is asked for questions (product owner mode); with "Design waits for PATH" in the brief of the workflow, the design
+ * comes once that path exists.
  */
 const standIn = tasks => `
 const { existsSync, writeFileSync } = require('node:fs');
@@ -21,12 +23,13 @@ process.stdin.on('end', async () => {
   if (schema.includes('"tasks"')) output = { reply: 'The tasks.', tasks: ${JSON.stringify(tasks)} };
   else if (schema.includes('"verdict"')) output = { verdict: 'pass', reason: 'It is what was asked.' };
   else {
-    const wait = /Wait for (\\S+)/.exec(task)?.[1];
+    const wait = /Wait for (\\S+)/.exec(task)?.[1] ?? (/technical design/.test(request.instruction) ? /Design waits for (\\S+)/.exec(request.brief)?.[1] : undefined);
+    const questions = /At most five questions/.test(request.instruction) ? '\\n\\nQ-1: Which colour?\\nRecommended: blue' : '';
     while (wait && !existsSync(wait)) await new Promise(resolve => setTimeout(resolve, 20));
     const file = /Write (\\S+\\.md)/.exec(task)?.[1];
     if (file) writeFileSync(file, 'new\\n');
     output = { status: 'done', summary: file ? 'Wrote ' + file + '.' : 'It is fine.', files_changed: file ? [file] : [], tests: '', memory: [],
-      ...(request.instruction ? { artifacts: [{ name: 'Draft', kind: 'markdown', content: '# Draft\\n- REQ-1: NEW.md is there' }] } : {}) };
+      ...(request.instruction ? { artifacts: [{ name: 'Draft', kind: 'markdown', content: '# Draft\\n- REQ-1: NEW.md is there' + questions }] } : {}) };
   }
   console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0, num_turns: 1, session_id: 's-' + process.pid, structured_output: output }));
 });
@@ -111,4 +114,4 @@ async function openFlow(t, { tasks = [{ role: 'Implement', brief: 'Write NEW.md'
   return { ...daemon, path, git, visit, requested, approved, planned };
 }
 
-module.exports = { openFlow, until };
+module.exports = { openFlow, until, writeCli };

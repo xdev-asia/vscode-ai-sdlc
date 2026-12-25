@@ -3,7 +3,7 @@ import { chatPromptLimit } from './squad-chat';
 import { skillDescriptionLimit, skillInstructionsLimit, skillNameLimit, squadTools } from './squad-customizations';
 import { memoryTextLimit } from './squad-memory';
 import { reviewTitle } from './command-agreement';
-import { workflowBriefLimit, workflowOutputLimit, workflowStages } from './workflow';
+import { answerLimit, sendBackLimit, workflowBriefLimit, workflowOutputLimit, workflowStages } from './workflow';
 
 /**
  * The Squad webview page. Kept free of the VS Code API so tests can render it. `prelude` is markup of the host before the styles and
@@ -136,6 +136,33 @@ export function squadPage({ cspSource, nonce, script, chatScript, workspaceScrip
     </details>
   </main>
   <main id="workflow-panel" class="workspace-panel" hidden>
+    <section id="owner-card" class="detail" aria-labelledby="owner-title" hidden>
+      <h2 id="owner-title"></h2>
+      <p id="owner-text" class="preserve-lines" role="status"></p>
+      <ul id="owner-results" class="workflow-list" aria-label="Requirements"></ul>
+      <p id="owner-facts" class="subtle"></p>
+      <div id="owner-links" class="actions"></div>
+      <label id="owner-draft-field"><span id="owner-draft-label"></span> <textarea id="owner-draft" rows="12" maxlength="${workflowOutputLimit}"></textarea></label>
+      <div id="owner-idea-part">
+        <label>Your idea <textarea id="owner-idea" rows="4" maxlength="${workflowBriefLimit}"
+          placeholder="Say in your own words what should be different, and for whom."></textarea></label>
+        <button type="button" id="owner-start" class="primary">Start</button>
+      </div>
+      <div id="owner-requirements">
+        <div id="owner-questions"></div>
+        <label>What should change? <small class="subtle">for Send back</small> <textarea id="owner-comment" rows="2" maxlength="${sendBackLimit}"></textarea></label>
+        <div class="actions">
+          <button type="button" id="owner-approve" class="primary">Approve and start</button>
+          <button type="button" id="owner-send-back">Send back</button>
+        </div>
+      </div>
+      <div id="owner-needs">
+        <label id="owner-answer-field">Your answer <textarea id="owner-answer" rows="2" maxlength="${answerLimit}"></textarea></label>
+        <button type="button" id="owner-go" class="primary"></button>
+      </div>
+      <button type="button" id="owner-stop">Stop</button>
+    </section>
+    <button type="button" id="owner-more" hidden></button>
     <ol id="workflow-stages" class="workflow-stages" aria-label="SDLC stages">${workflowStages.map(stage =>
       `<li data-stage="${stage.name}" data-role="${stage.role}" data-kind="${stage.kind}" title="${stage.name} · ${stage.role}"><strong>${stage.name}</strong><small>${stage.role}</small></li>`
     ).join('')}</ol>

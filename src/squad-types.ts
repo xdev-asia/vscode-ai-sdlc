@@ -289,6 +289,9 @@ export function approvalSettings(read: (key: 'planApproval' | 'approver' | 'auto
   };
 }
 
+/** How the summary of a step begins that a Stop ended. */
+export const stoppedText = 'Step stopped.';
+
 export type GateVerdict = 'pass' | 'changes';
 
 export interface StepGate {

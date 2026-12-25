@@ -370,8 +370,17 @@ async function updateWorkflowOrCustomizations(view: MessageView, message: Record
   const { ui, commands } = view.host;
   const { id, step } = message;
   switch (message.action) {
-    case 'start': return squad.startWorkflow(message.brief, message.issue);
-    case 'approve': return squad.approveStage(id, step, message.output, undefined, { answers: message.answers });
+    case 'start': {
+      await squad.startWorkflow(message.brief, message.issue);
+      // In product owner mode the idea is all the person gives: the requirements are written at once.
+      const { workflow, requirementsWait } = squad.snapshot();
+      if (requirementsWait && workflow && !workflow.draft && !workflow.approved.length) await squad.draftStage(workflow.id, 0);
+      return;
+    }
+    case 'approve': return squad.approveStage(id, step, message.output, undefined, { answers: message.answers, goOn: message.goOn === true });
+    case 'answerLead':
+      await squad.answerLead(id, step, message.answer);
+      return;
     case 'sendBack':
       await squad.sendBack(id, step, { draft: message.output, answers: message.answers, comment: message.comment });
       return;
@@ -390,6 +399,7 @@ async function updateWorkflowOrCustomizations(view: MessageView, message: Record
       await squad.draftStage(id, step);
       return;
     case 'report': return view.openWorkflowReport();
+    case 'evidence': return ui.showText(squad.evidenceFile().markdown, { language: 'markdown', title: 'Evidence file', preview: false });
     case 'stop': return squad.cancel();
     case 'autoApprove': return setAutoApprove(view.host, squad, message.on === true);
     case 'copy': {

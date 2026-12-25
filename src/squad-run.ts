@@ -24,7 +24,7 @@ import { terminalProfileId, terminalProviders, type TerminalProfile } from './te
 import type { VerifyCheck } from './workflow';
 import type { SquadChat } from './squad-chat';
 import {
-  checksStopped, claudeAgent, continuableCauses, formatCost, formatTokens, gateChanges, historyLimit, limitMemoryMs, runName, ServiceFailure, shorten, stepLogLimit, stoppedWork, tokensUsed,
+  checksStopped, claudeAgent, continuableCauses, formatCost, formatTokens, gateChanges, historyLimit, limitMemoryMs, runName, ServiceFailure, shorten, stepLogLimit, stoppedText, stoppedWork, tokensUsed,
   workerCli, type ActiveRun, type Agent, type AgentKind, type Approver, type CliAgent, type GateVerdict, type Job, type ResumedSession, type RunRecord, type RunService,
   type RunSession, type RunStep, type RunTree, type StartedRun, type StepActivity, type StepChecks, type StepFix, type StepGate, type StepRaise, type StablePromptMode, type StepStatus, type TerminalKnowledge, type Thread,
   type WorkerHost, type ServicesConfig
@@ -1327,7 +1327,7 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
     const trouble = await undoMerge();
     // The account that took the step over did not finish it, so the next run starts with the planned account again.
     const back = moved ? ` The step is back with ${planned.profile}.` : '';
-    const detail = `${run.signal.aborted ? 'Step stopped.' : error instanceof Error ? error.message : 'The step failed.'}${trouble}${back}${[...new Set(notices)].map(notice => ` ${notice}`).join('')}`;
+    const detail = `${run.signal.aborted ? stoppedText : error instanceof Error ? error.message : 'The step failed.'}${trouble}${back}${[...new Set(notices)].map(notice => ` ${notice}`).join('')}`;
     const failed = failedRun(error, attempt, run.signal.aborted, resumeId);
     // The session of the failed run is kept to continue it, unless the step merges (it reopens its merge from scratch), the
     // step went back to its planned account (the session is another account's), or xdevAi.squad.maxContinues is 0.

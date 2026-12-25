@@ -6,6 +6,7 @@
 //   node e2e/run.cjs sdlc     an SDLC workflow from requirements to a release commit, in a fresh project
 //   node e2e/run.cjs commands what Squad workers get in a monorepo: folder commands, worktree setup, commits, checks
 //   node e2e/run.cjs views    the Project Overview, and a step watched while its worker works
+//   node e2e/run.cjs owner    product owner mode: the card of the Workflow tab, from an idea to a Release draft, read in the window itself
 //   node e2e/run.cjs load    10 busy AI terminals for 60 s, one window per mode (Windows with Git Bash only; elsewhere it says so and ends):
 //                            both (the extension as it is: 2 capturing terminals per account and the pre-check), off (no status line),
 //                            shipped (every terminal, the old command), precheck (every terminal, the pre-check), cap2 (2 terminals,
@@ -21,6 +22,7 @@ const { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSyn
 const { createServer } = require('node:net');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
+const { ownerTasks } = require('./owner-card.cjs');
 const { downloadAndUnzipVSCode, runTests } = require('@vscode/test-electron');
 
 const root = join(__dirname, '..');
@@ -29,6 +31,7 @@ const sdlc = process.argv[2] === 'sdlc';
 const commands = process.argv[2] === 'commands';
 const restore = process.argv[2] === 'restore';
 const views = process.argv[2] === 'views';
+const owner = process.argv[2] === 'owner';
 const load = process.argv[2] === 'load';
 // In these two a terminal session stays open, and each start of one is logged.
 const stays = restore || views || load;
@@ -140,7 +143,9 @@ if (process.argv[2] === 'workspace-key') {
       'xdevAi.mcp.autoStart': true, 'xdevAi.mcp.accountControl': 'read', 'xdevAi.mcp.squadControl': 'run', 'xdevAi.mcp.confirmIn': 'client',
       'xdevAi.sdlc.verifyCommands': ['git --version', 'git status --short'], 'xdevAi.sdlc.githubCli': gh
     } : {}),
-    'xdevAi.claudeExecutable': claude,
+    // The stand-in of the unit tests answers each stage of a workflow; the first check is one that passes everywhere.
+    ...(owner ? { 'xdevAi.sdlc.verifyCommands': ['git --version'], 'xdevAi.squad.autoApprove': 'afterRequirements', 'xdevAi.squad.codegraph': false } : {}),
+    'xdevAi.claudeExecutable': owner ? require('../test/daemon-flow.cjs').writeCli(work, ownerTasks) : claude,
     'security.workspace.trust.enabled': false, 'telemetry.telemetryLevel': 'off', 'update.mode': 'none',
     'extensions.autoUpdate': false, 'extensions.autoCheckUpdates': false, 'workbench.startupEditor': 'none', 'workbench.tips.enabled': false
   }));
@@ -157,6 +162,8 @@ if (process.argv[2] === 'workspace-key') {
       folder, `--user-data-dir=${userData}`, `--extensions-dir=${join(work, 'extensions')}`,
       '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes', '--disable-updates', '--disable-gpu'
     ];
+    // The suite reads the view through the debugging port of the window; the port is written to the profile.
+    if (owner) launchArgs.push('--remote-debugging-port=0');
     if (restore) {
       // VS Code starts three times on the same folder and profile; the helper extension does one part each time.
       const code = await downloadAndUnzipVSCode();
@@ -187,13 +194,14 @@ if (process.argv[2] === 'workspace-key') {
       }
     } else await runTests({
       extensionDevelopmentPath: root,
-      extensionTestsPath: join(__dirname, busy ? 'suite-busy.cjs' : sdlc ? 'suite-sdlc.cjs' : views ? 'suite-views.cjs' : load ? 'suite-load.cjs' : 'suite.cjs'),
+      extensionTestsPath: join(__dirname, busy ? 'suite-busy.cjs' : sdlc ? 'suite-sdlc.cjs' : views ? 'suite-views.cjs' : owner ? 'suite-owner.cjs' : load ? 'suite-load.cjs' : 'suite.cjs'),
       launchArgs,
       extensionTestsEnv: {
         XDEV_E2E_ROOT: root, XDEV_E2E_ACCOUNT: terminalProfileId(profile), XDEV_E2E_WORKER_LOG: workerLog,
         ...(commands ? { XDEV_E2E_PART: 'commands' } : {}),
         ...(views ? { XDEV_E2E_TERMINAL_LOG: terminalLog } : {}),
         ...(load ? { XDEV_E2E_TERMINAL_LOG: terminalLog, XDEV_E2E_LOAD_LOG: loadLog } : {}),
+        ...(owner ? { XDEV_E2E_WORK: work } : {}),
         ...(busy ? { XDEV_E2E_BUSY_PORT: String(busyPort) } : {}),
         ...(sdlc ? { XDEV_E2E_GH_LOG: ghLog, XDEV_E2E_REMOTE: remote, XDEV_E2E_WORK: work } : {})
       }

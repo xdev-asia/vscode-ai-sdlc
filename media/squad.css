@@ -472,3 +472,12 @@ button.link:hover { color: var(--vscode-textLink-activeForeground, var(--accent)
 .setup-scope:empty { display: none; }
 .setup-scope:is(.ignored, .refused) { color: var(--vscode-errorForeground); }
 @media (max-width: 420px) { .setup-field { grid-template-columns: 1fr auto; } .setup-field > :is(input, select, textarea) { grid-column: 1 / -1; grid-row: 2; } .setup-field > small.subtle { grid-column: 1 / -1; } }
+
+/* Product owner mode: the card is what the person needs; the stages are one press away. */
+#workflow-panel.owner > :not(#owner-card, #owner-more, .auto-approve, #workflow-notice) { display: none; }
+#owner-card { border-inline-start: 3px solid var(--accent); }
+#owner-text:empty, #owner-facts:empty, #owner-questions:empty { display: none; }
+#owner-questions, #owner-questions label { display: grid; gap: 6px; }
+#owner-questions { gap: 12px; margin-block-end: 12px; }
+#owner-card button { justify-self: start; }
+#owner-more { justify-self: start; }

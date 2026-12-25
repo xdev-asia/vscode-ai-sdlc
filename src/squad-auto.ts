@@ -126,13 +126,16 @@ export async function buildDone(chat: SquadChat, id: string, stop: AbortSignal):
   else goOn(chat, id, goes);
 }
 
-/** A person approved the requirements in product owner mode: the team works from here. `goes` is of the moment before the yes was kept. */
-export function requirementsSettled(chat: SquadChat, id: string, goes: Goes): void {
+/** A person said yes in product owner mode, and the team works from here. `goes` is of the moment before the yes was kept. */
+export function goOnAfterYes(chat: SquadChat, id: string, goes: Goes): void {
   const going = of(chat);
   if (!goes() || chat.read().workflow?.client) return;
   if (going.work) going.again = { id, goes };
   else goOn(chat, id, goes);
 }
+
+/** The stages go on now in this window, also in the moment between two of them. */
+export const goesOn = (chat: SquadChat): boolean => Boolean(of(chat).work);
 
 /** Resolves when the stages that go on now have stopped. For the tests. */
 export async function settled(chat: SquadChat): Promise<void> {
@@ -145,6 +148,7 @@ function goOn(chat: SquadChat, id: string, goes: Goes, ready?: number): void {
   // Who pressed Stop needs no reason why it stopped.
   going.work = stages(chat, id, ready, goes).catch(error => goes.stop.aborted ? undefined : pause(chat, error)).finally(() => {
     going.work = undefined;
+    chat.changed();
     const { again } = going;
     going.again = undefined;
     if (again) goOn(chat, again.id, again.goes);
