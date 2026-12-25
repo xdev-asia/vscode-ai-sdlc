@@ -120,6 +120,12 @@ export interface Workflow {
   requirements?: Requirement[];
   /** What was settled about the questions of the Requirements draft (product owner mode). */
   decisions?: Decision[];
+  /** What the person wrote with each Send back, in their own words, the oldest first (product owner mode). */
+  said?: string[];
+  /** The requirements went back and no new draft has come: the comment that went with them, and why there is none, when that is known. */
+  sentBack?: { comment?: string; why?: string };
+  /** How many drafts the stages of this workflow have had, so that a page knows a new one from the one it shows. */
+  drafts?: number;
   /** Lead was asked to plan for this workflow; the next plan it proposes is linked. */
   planning?: boolean;
   /** Why Lead's last answer to the Plan stage gave no plan (product owner mode): its question, or what was wrong with the plan. */
@@ -286,6 +292,16 @@ export function decisionLines(decisions: readonly Decision[], limit: number): st
   return decisions.map(({ question, answer }) => {
     const asked = cut(question.replace(/\s+/g, ' '), Math.max(Math.floor(each / 3), each - answer.length));
     return `- ${asked} → ${cut(answer.replace(/\s+/g, ' '), each - asked.length)}`;
+  }).join('\n');
+}
+
+/** What the person wrote, a line for each, all within `limit` characters. A short one leaves its room to those after it. */
+export function wordLines(said: readonly string[], limit: number): string {
+  let left = limit;
+  return said.map((text, index) => {
+    const most = Math.floor(left / (said.length - index)) - 3, one = text.replace(/\s+/g, ' ').trim(), line = one.length > most ? `${one.slice(0, most - 1)}…` : one;
+    left -= line.length + 3;
+    return `- ${line}`;
   }).join('\n');
 }
 

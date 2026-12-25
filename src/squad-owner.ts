@@ -27,6 +27,8 @@ export interface OwnerCard {
   who?: string;
   /** What the drafts, the plans and the runs of the workflow have cost, in USD. */
   costUsd?: number;
+  /** The comment of a Send back that gave no new draft: it is still to be sent. */
+  comment?: string;
   /** The questions of the requirements, with the answer the person gave before. */
   questions?: (Question & { answer?: string })[];
   action?: OwnerAction;
@@ -58,7 +60,7 @@ export function ownerCard(chat: SquadChat, now: { chatBusy: boolean; busyRuns: r
   const at = runs.find(run => now.busyRuns.includes(run.id));
   // Requirements that are written wait for the person, also while the chat is told that they are ready.
   const written = !workflow.approved.length && Boolean(workflow.draft);
-  if (stage && (at || now.chatBusy || goesOn(chat) && !written)) {
+  if (stage && (at || now.chatBusy || goesOn(chat) && (!written || workflow.sentBack))) {
     const step = at?.steps.find(item => item.status === 'running') ?? [...at?.steps ?? []].reverse().find(ended);
     return { state: 'working', ...base, text: now.status || 'The next stage starts…', who: step && stage.kind === 'build' ? `${step.role} (${step.profile})` : stage.role };
   }
@@ -77,7 +79,9 @@ export function ownerCard(chat: SquadChat, now: { chatBusy: boolean; busyRuns: r
       const answer = answerBefore(question, workflow.decisions);
       return { ...question, ...(answer ? { answer } : {}) };
     });
-    return { state: 'requirements', ...base, ...(workflow.doubt ? { text: workflow.doubt } : {}), questions };
+    const { sentBack } = workflow, why = line(sentBack?.why) || 'The work ended before it was there.';
+    const text = [sentBack && `The new draft was not written: ${why}${/[.!?…]$/.test(why) ? '' : '.'} This is the draft you sent back. Send it back again, or approve it.`, workflow.doubt].filter(Boolean).join(' ');
+    return { state: 'requirements', ...base, ...(text ? { text } : {}), ...(sentBack?.comment ? { comment: sentBack.comment } : {}), questions };
   }
   return { state: 'needs', ...base, ...needs(chat, runs, now.issue) };
 }

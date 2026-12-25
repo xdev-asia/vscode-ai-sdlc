@@ -14,7 +14,7 @@ import { parseWorkerOutput, withTrailers } from './squad-worker';
 import { closingReference, issueBrief, requirementsDraft, type IssueRef } from './sdlc-issues';
 import { parseSpec, specBrief, specPathOf, specRequirementsDraft, type SpecSource } from './spec-kit';
 import {
-  answerLimit, decisionLimit, decisionLines, evidenceFile, evidenceName, parseRequirements, releaseComment, sendBackLimit, settleQuestions, stagesOf, unreadQuestions, verifyReport, workflowBriefLimit, workflowOutputLimit, workflowReport, workflowStage, workflowText,
+  answerLimit, decisionLimit, decisionLines, evidenceFile, evidenceName, parseRequirements, releaseComment, sendBackLimit, settleQuestions, stagesOf, unreadQuestions, verifyReport, wordLines, workflowBriefLimit, workflowOutputLimit, workflowReport, workflowStage, workflowText,
   type EvidenceFile, type GateFrom, type RunGate, type StageKind, type StageRecord, type TraceRun, type VerifyCheck, type Workflow
 } from './workflow';
 import type { SquadChat } from './squad-chat';
@@ -143,6 +143,8 @@ ${fromSpec}` : fromSpec).slice(0, workflowBriefLimit);
 /** The draft that waits now, with why a person has to read it, if anything says so. */
 function keepDraft(workflow: Workflow, draft: string, doubt?: string): void {
   workflow.draft = draft;
+  workflow.drafts = (workflow.drafts ?? 0) + 1;
+  delete workflow.sentBack;
   delete workflow.doubt;
   if (doubt) workflow.doubt = doubt;
 }
@@ -321,25 +323,46 @@ export function resetWorkflow(chat: SquadChat, id: unknown): Promise<void> {
 
 /**
  * The person sends the requirements back instead of approving them (product owner mode): Lead writes them again from the earlier draft,
- * the answers and the comment. The earlier draft stays until the new one is there.
+ * the answers and the comment. The earlier draft stays until the new one is there; when none comes, the workflow keeps why, and the same
+ * can be sent again.
  */
 export async function sendBack(chat: SquadChat, id: unknown, step: unknown, { draft, answers, comment }: { draft?: unknown; answers?: unknown; comment?: unknown } = {}): Promise<StartedRun> {
   chat.requireIdle();
-  const { workflow } = chat.currentStage(chat.read(), id, step);
+  const { workflow } = chat.currentStage(chat.read(), id, step), failed = workflow.sentBack;
   if (!workflow.draft) throw new Error('There is no draft to send back.');
   if (!ownerSettles(chat, workflow)) throw new Error('Only the requirements can be sent back, in product owner mode.');
   const earlier = draft === undefined ? workflow.draft : workflowText(draft, workflowOutputLimit, 'the requirements');
   const said = typeof comment === 'string' && comment.trim() ? workflowText(comment, sendBackLimit, 'a comment') : undefined;
   const decisions = settleQuestions(earlier, answers, workflow.decisions, true);
-  if (!said && earlier === workflow.draft && JSON.stringify(decisions) === JSON.stringify(workflow.decisions ?? [])) {
+  if (!said && !failed && earlier === workflow.draft && JSON.stringify(decisions) === JSON.stringify(workflow.decisions ?? [])) {
     throw new Error('Answer a question or say what to change, then send the requirements back.');
   }
-  await chat.write(state => {
-    const current = chat.currentStage(state, id, step).workflow;
-    current.draft = earlier;
-    if (decisions.length) current.decisions = decisions;
+  // The comment that went with a send that gave no draft is on the card, so what is sent now replaces it.
+  const before = failed?.comment ? workflow.said?.slice(0, -1) : workflow.said, words = [...before ?? [], ...(said ? [said] : [])].slice(-decisionLimit);
+  /** No new draft has come: the card says why, also after a restart. */
+  const none = (why: string | undefined) => chat.write(({ workflow: current }) => {
+    if (current?.id === workflow.id && current.sentBack && why) current.sentBack.why = shorten(why, 500);
+  }).catch(() => undefined);
+  return inOneGo(chat, async () => {
+    await chat.write(state => {
+      const current = chat.currentStage(state, id, step).workflow;
+      current.draft = earlier;
+      current.decisions = decisions.length ? decisions : undefined;
+      current.said = words.length ? words : undefined;
+      current.sentBack = said ? { comment: said } : {};
+    });
+    try {
+      const started = await chat.draftStage(id, step, undefined, { earlier: { draft: earlier, ...(said ? { comment: said } : {}) } });
+      return { finished: inOneGo(chat, async () => {
+        const entries = await started.finished;
+        await none([...entries].reverse().find(entry => entry.author === 'Squad')?.text);
+        return entries;
+      }) };
+    } catch (error) {
+      await none(error instanceof Error ? error.message : undefined);
+      throw error;
+    }
   });
-  return chat.draftStage(id, step, undefined, { earlier: { draft: earlier, ...(said ? { comment: said } : {}) } });
 }
 
 /** The person answers what Lead asked instead of planning (product owner mode). The answer is kept as a decision, and Lead plans with it. */
@@ -363,6 +386,7 @@ export function stageRequest(chat: SquadChat, id: unknown, step: unknown, earlie
   brief: string;
   approved: { stage: string; result: string }[];
   decisions?: { question: string; answer: string }[];
+  personSaid?: string[];
   earlier?: EarlierDraft;
   skills: Pick<Skill, 'name' | 'instructions'>[];
   memory?: string[];
@@ -374,18 +398,23 @@ export function stageRequest(chat: SquadChat, id: unknown, step: unknown, earlie
   const memory = chat.memoryFor({ role: stage.role, task: workflow.brief });
   const stages = stagesOf(workflow);
   const runs = stage.kind === 'release' ? chat.traceRuns(workflow) : [];
-  const decisions = stage.kind === 'text' ? workflow.decisions?.map(({ question, answer }) => ({ question, answer })) : undefined;
+  // What the person settled and wrote counts for every stage that says what is built, and for a client that plans by itself.
+  const shapes = stage.kind === 'text' || stage.kind === 'plan';
+  const decisions = shapes ? workflow.decisions?.map(({ question, answer }) => ({ question, answer })) : undefined;
+  const said = shapes ? workflow.said ?? [] : [], personSaid = earlier?.comment && said.at(-1) === earlier.comment ? said.slice(0, -1) : said;
   return {
     instruction: [
       ownerSettles(chat, workflow) ? ownerRequirements : stage.instruction,
       ...(earlier ? ['"earlier" holds your last draft, which the person sent back, with their comment if they gave one. Write the whole document again.'] : []),
-      ...(decisions?.length ? ['"decisions" holds what is settled: follow it, and do not ask it again.'] : [])
+      ...(decisions?.length ? ['"decisions" holds what is settled: follow it, and do not ask it again.'] : []),
+      ...(personSaid.length ? ['"personSaid" holds what the person wrote when they sent the requirements back, in their own words. It holds for this stage too, with every name and limit in it.'] : [])
     ].join(' '),
     brief: workflow.brief,
     approved: workflow.approved.map((result, index) => ({
       stage: stages[index].name, result: shorten(result, 2_000)
     })),
     ...(decisions?.length ? { decisions } : {}),
+    ...(personSaid.length ? { personSaid } : {}),
     ...(earlier ? { earlier } : {}),
     skills: chat.customizations.activeSkills(),
     ...(memory.length ? { memory } : {}),
@@ -491,6 +520,7 @@ export async function planStage(chat: SquadChat, id: unknown, step: unknown, sig
   const stages = stagesOf(workflow);
   const section = (name: string) => workflow.approved[stages.findIndex(candidate => candidate.name === name)];
   const requirements = workflow.requirements?.map(item => `${item.id}: ${item.text}`).join('\n') || section('Requirements') || '';
+  const settled = workflow.decisions?.length ? decisionLines(workflow.decisions, 2_000) : '';
   // `shorten` adds a line of its own.
   const prompt = shorten([
     'SDLC workflow · Plan stage. Turn the approved requirements and design into tasks for the workers.',
@@ -498,7 +528,9 @@ export async function planStage(chat: SquadChat, id: unknown, step: unknown, sig
     `Project brief:\n${shorten(workflow.brief, 1_500)}`,
     requirements && `Requirements:\n${shorten(requirements, 2_500)}`,
     // Before the design, whose end is what a prompt that is too long loses.
-    workflow.decisions?.length && `Settled with the user, so the tasks follow it:\n${decisionLines(workflow.decisions, 2_000)}`,
+    settled && `Settled with the user, so the tasks follow it:\n${settled}`,
+    // Together with the decisions they leave room for the design.
+    workflow.said?.length && `What the user wrote when they sent the requirements back, in their own words. The tasks follow it too, with every name and limit in it:\n${wordLines(workflow.said, Math.min(2_000, 3_000 - settled.length))}`,
     section('Design') && `Design:\n${shorten(section('Design')!, 3_000)}`
   ].filter(Boolean).join('\n\n'), chatPromptLimit - 20);
   await chat.write(state => {
@@ -728,6 +760,7 @@ export function completeStage(state: Thread, workflow: Workflow, output: string,
   const index = workflow.approved.length;
   workflow.approved.push(output.slice(0, workflowOutputLimit));
   workflow.draft = undefined;
+  delete workflow.sentBack;
   delete workflow.doubt;
   const log = workflow.log ?? [];
   log[index] = { stage: stage.name, time: Date.now(), ...(by ? { by } : {}), ...(override ? { override } : {}), ...who };

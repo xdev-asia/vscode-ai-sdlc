@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { documentOf, open: openFlow, report, tools } = require('./auto-flow.cjs');
 const { executeOffer } = require('../dist/squad-approve-all.js');
-const { parseQuestions, unreadQuestions } = require('../dist/workflow.js');
+const { parseQuestions, unreadQuestions, wordLines } = require('../dist/workflow.js');
 
 const limit = { timeout: 30_000 };
 const questions = `# Requirements
@@ -181,6 +181,89 @@ test('3: what the person changed in the draft is what goes back, and a new draft
   assert.deepEqual(workflow().decisions, [{ question: 'Who may call it?', answer: 'All', by: 'person' }]);
 });
 
+/** The requirements were sent back with an answer and a comment, and what `second` does came of it: an error, a stop, or nothing yet. */
+async function sentBack(second) {
+  const seen = [];
+  let count = 0;
+  const api = await open({ answer: async (request, its) => {
+    if (request.stage === 'Requirements' && ++count === 2) await second(its);
+    return asking(seen)(request);
+  } });
+  await api.draft();
+  const { id } = api.workflow(), said = { answers: { 'Q-2': 'Only our own servers' }, comment: 'Shorter, please' };
+  return { ...api, id, said, seen, send: async (chat = api.chat) => { await (await chat.sendBack(id, 0, { draft: chat.snapshot().workflow.draft, ...said })).finished; await api.quiet(chat); } };
+}
+
+test('3: a new draft that was not written is said on the card with the reason, the comment is kept, and the same send works again, also after a restart', limit, async () => {
+  for (const [second, why] of [[() => { throw new Error('You have reached your usage limit.'); }, /not written: You have reached your usage limit\./], [its => { its.chat.cancel(); throw new Error('x'); }, /not written: Run stopped\./]]) {
+    const api = await sentBack(second);
+    await api.send();
+    for (const chat of [api.chat, api.reopened()]) {
+      const { state, text, comment, questions: open } = chat.snapshot().owner;
+      assert.deepEqual([state, comment, open[1].answer], ['requirements', 'Shorter, please', 'Only our own servers']);
+      assert.match(text, why);
+    }
+    const later = api.reopened();
+    await api.send(later);
+    assert.deepEqual(JSON.parse(api.seen.at(-1).prompt).earlier.comment, 'Shorter, please');
+    const { text, comment } = later.snapshot().owner;
+    assert.deepEqual([text, comment], [undefined, undefined], 'the new draft is there');
+    assert.deepEqual(later.snapshot().workflow.said, ['Shorter, please'], 'said once, though sent twice');
+    await assert.rejects(later.sendBack(api.id, 0, { answers: api.said.answers }), /Answer a question or say what to change/);
+  }
+});
+
+test('3: a restart while the new draft is written, and an account that is gone, leave the same card', limit, async () => {
+  let kept;
+  const api = await sentBack(its => { kept = structuredClone(its.storage.get('squadChat.v1')); });
+  await api.send();
+  kept.inFlight = { ...kept.inFlight, beat: 0 };
+  await api.storage.update('squadChat.v1', kept);
+  const { state, text, comment } = api.reopened().snapshot().owner;
+  assert.deepEqual([state, comment], ['requirements', 'Shorter, please']);
+  assert.match(text, /new draft was not written/);
+  const none = await sentBack(() => undefined);
+  none.chat.host.profiles = async () => [];
+  await assert.rejects(none.send(), /Assign an API profile/);
+  assert.match(none.chat.snapshot().owner.text, /not written: Assign an API profile/);
+  assert.equal(none.chat.snapshot().owner.comment, 'Shorter, please');
+});
+
+test('3 and 5: what the person wrote in Send back stays, in their words, for the next drafts, Design and Plan', limit, async () => {
+  const words = 'Chỉ cần một hàm slug(text), không cần gì khác';
+  const seen = [];
+  const { chat, draft, workflow, quiet } = await open({ answer: asking(seen, oneQuestion) });
+  await draft();
+  const { id } = workflow();
+  const back = async comment => { await (await chat.sendBack(id, 0, { comment })).finished; await quiet(); };
+  await back(words);
+  await back('And no page');
+  const second = JSON.parse(seen[2].prompt);
+  assert.deepEqual([second.earlier.comment, second.personSaid], ['And no page', [words]], 'the comment of now stands with the earlier draft');
+  await chat.approveStage(id, 0, workflow().draft);
+  await quiet();
+  const design = seen.find(({ stage }) => stage === 'Design');
+  assert.deepEqual(JSON.parse(design.prompt).personSaid, [words, 'And no page']);
+  assert.match(design.system, /"personSaid".*own words/);
+  const plan = JSON.parse(seen.find(({ mode }) => mode === 'plan').prompt).request;
+  assert.match(plan, /What the user wrote.*own words[^\n]*\n- Chỉ cần một hàm slug\(text\), không cần gì khác\n- And no page\n/);
+  assert.match(plan, /Settled with the user/);
+});
+
+test('5: a client that plans by itself reads the decisions and the words of the person', limit, async () => {
+  const api = await open({ answer: asking([], oneQuestion) }), { call } = tools(api, { answer: true });
+  await api.draft();
+  const { id } = api.workflow();
+  await (await api.chat.sendBack(id, 0, { answers: { 'Q-1': 'no' }, comment: 'Only one function' })).finished;
+  await api.quiet();
+  await call('workflow_request_approval', { workflowId: id, step: 0 });
+  await api.chat.approveStage(id, 1, 'My design');
+  const context = await call('workflow_stage_context', { workflowId: id, step: 2 });
+  assert.deepEqual(context.decisions, [{ question: 'Should it say the version?', answer: 'no' }]);
+  assert.deepEqual(context.personSaid, ['Only one function']);
+  assert.match(context.instruction, /"decisions"/);
+});
+
 test('3: only the requirements that wait in this mode can be sent back', limit, async () => {
   const { chat, workflow, draft, settings } = await open({ answer: asking() });
   await assert.rejects(chat.sendBack(workflow().id, 0, { comment: 'x' }), /no draft to send back/);
@@ -261,6 +344,10 @@ test('5: a plan request with everything at its longest is still sent, with every
   await (await chat.planStage(workflow().id, 2)).finished;
   const { prompt } = seen.find(({ mode }) => mode === 'plan');
   for (let index = 0; index < 5; index++) assert.match(prompt, new RegExp(`why ${index} .*→ answer ${index}`));
+  // The words of the person beside it, twenty at most: each has its part, and the newest the most.
+  assert.equal(wordLines(['one', 'two'], 2_000), '- one\n- two');
+  const lines = wordLines(Array.from({ length: 20 }, (_, index) => `${index} ${'word '.repeat(390)}`), 2_000);
+  assert.ok(lines.length <= 2_000 && lines.split('\n').length === 20, `${lines.length}`);
 });
 
 const oneQuestion = questions.slice(0, questions.indexOf('\nQ-2'));

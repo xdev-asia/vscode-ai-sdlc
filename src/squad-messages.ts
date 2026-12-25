@@ -401,10 +401,11 @@ async function updateWorkflowOrCustomizations(view: MessageView, message: Record
     case 'autoApprove': return setAutoApprove(view.host, squad, message.on === true);
     case 'copy': {
       await squad.memory.reload();
-      const { instruction, brief, approved, decisions = [], skills } = squad.stageRequest(id, step);
+      const { instruction, brief, approved, decisions = [], personSaid = [], skills } = squad.stageRequest(id, step);
       const text = [instruction, `Project brief\n${brief}`,
         ...approved.map(result => `${result.stage} · approved\n${result.result}`),
         ...(decisions.length ? [`Settled with the user\n${decisions.map(({ question, answer }) => `- ${question} → ${answer}`).join('\n')}`] : []),
+        ...(personSaid.length ? [`What the person wrote, in their own words\n${personSaid.map(text => `- ${text}`).join('\n')}`] : []),
         ...skills.map(skill => `${skill.name}\n${skill.instructions}`)].join('\n\n');
       return ui.copy(text);
     }
