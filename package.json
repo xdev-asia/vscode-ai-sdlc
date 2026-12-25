@@ -951,7 +951,7 @@
           "enum": ["ask", "apply", "ignore"],
           "enumDescriptions": [
             "Ask before running a teammate's approval or answer on this machine.",
-            "Run a teammate's approval or answer without asking, once it still fits your board.",
+            "Run a teammate's approval or answer without asking, once it still fits your board. With xdevAi.squad.autoApprove on, a yes to Release, and to the requirements in product owner mode, still asks you.",
             "Leave teammates' requests unanswered."
           ],
           "default": "ask",

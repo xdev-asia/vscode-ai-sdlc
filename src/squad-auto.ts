@@ -77,6 +77,15 @@ function checksWait(chat: SquadChat, workflow: Workflow): string | undefined {
 /** The first stage says what is built. In product owner mode (xdevAi.squad.autoApprove `afterRequirements`) a person settles it. */
 export const ownerSettles = (chat: SquadChat, workflow: Workflow, owner = chat.options().requirementsWait): boolean => owner === true && !workflow.approved.length;
 
+/**
+ * With the switch on, the stages it leaves to a person are left to the one here: a teammate's yes to them is asked for, also when
+ * `xdevAi.squad.team.teammateApprovals` says `apply`, which a repository may set for everyone who opens it.
+ */
+export function personHere(chat: SquadChat): boolean {
+  const { workflow } = chat.read(), stage = workflowStage(workflow);
+  return chat.options().autoApprove === true && Boolean(workflow && stage) && (isRelease(stage!) || ownerSettles(chat, workflow!));
+}
+
 /** Why the setting is not the yes to the draft that waits, and a person is asked; undefined when it is. `owner`: product owner mode is on. */
 export function whyPerson(chat: SquadChat, workflow: Workflow, owner = chat.options().requirementsWait): string | undefined {
   const stage = workflowStage(workflow);
