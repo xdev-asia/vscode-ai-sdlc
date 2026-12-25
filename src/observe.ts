@@ -121,8 +121,6 @@ export interface ObserveOffer {
   shown: {
     tasks?: { role: string; title: string; repo?: string; model?: string }[];
     findings?: { level: string; text: string }[];
-    /** The check of the setup still runs. */
-    checking?: boolean;
     approver?: string;
     parallel?: boolean;
     step?: { role: string; title: string; index: number; count: number; model?: string };
@@ -463,7 +461,6 @@ export function observeOffers(source: OfferSource): ObserveOffer[] {
       shown: {
         tasks: plan.jobs.map(job => ({ role: job.role, title: taskTitle(job.brief), ...(job.repo ? { repo: job.repo } : {}), ...(job.model ? { model: job.model } : {}) })),
         ...(findings.length ? { findings: findings.slice(0, 20).map(finding => ({ level: finding.level, text: clip(redactSecrets(finding.text), 300) })) } : {}),
-        ...(plan.preflight === 'running' ? { checking: true } : {}),
         ...(source.approver ? { approver: source.approver } : {}), ...(plan.parallel ? { parallel: true } : {})
       }
     }, [plan.parallel === true, source.approver ?? '', plan.jobs.map(job => [job.role, job.brief, job.profile, job.kind, job.accountId, job.repo, job.model, job.effort, job.budgetUsd]),
