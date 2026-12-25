@@ -45,7 +45,7 @@ test('the frame is sandboxed; its list of messages goes on, and another window o
   core.controller.receive = (message, ...rest) => { seen.push(message.type); return receive.call(core.controller, message, ...rest); };
   web.click(web.button('Squad'));
   await until(() => frame('Squad'), 'the frame');
-  assert.equal(frame('Squad').getAttribute('sandbox'), 'allow-scripts');
+  assert.equal(frame('Squad').getAttribute('sandbox'), 'allow-scripts allow-forms');
   assert.match(frame('Squad').getAttribute('src'), /^\/view\/squad#theme=dark$/);
   const got = watch('Squad');
   const inside = frame('Squad').contentWindow;

@@ -492,7 +492,7 @@ export class ProjectCore {
 
 ### 7.2 The shell (`src/daemon/web/`)
 
-- `src/daemon/web/ui/ViewFrame.tsx` (new): `<iframe sandbox="allow-scripts" src="/view/<name>">`; on `message` events it takes only those whose `event.source === frame.contentWindow` and whose `data.xdev === 'view'`, checks `data.message.type` against the list below, and sends `{ channel: 'view:<name>', project, message }` on `/ws`. Messages from the daemon on `view:<name>` go to the frame with `frame.contentWindow.postMessage(…, '*')`.
+- `src/daemon/web/ui/ViewFrame.tsx` (new): `<iframe sandbox="allow-scripts allow-forms" src="/view/<name>">` with `form-action 'none'` in its CSP; on `message` events it takes only those whose `event.source === frame.contentWindow` and whose `data.xdev === 'view'`, checks `data.message.type` against the list below, and sends `{ channel: 'view:<name>', project, message }` on `/ws`. Messages from the daemon on `view:<name>` go to the frame with `frame.contentWindow.postMessage(…, '*')`.
 - `src/daemon/web/view-messages.ts` (new): the allowlist of types.
 
 | View | Types the shell passes on |
