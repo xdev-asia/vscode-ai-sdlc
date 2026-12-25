@@ -1,6 +1,6 @@
 # Product owner mode: the code plan
 
-Status: approved by the reviewer on 2026-12-24, with choices 1 and 2 of the table. Choices 13 to 34 were made while the code was written and wait for the review of step 9. Branch: `feat/product-owner-mode`, from `main`; one pull request.
+Status: approved by the reviewer on 2026-12-24, with choices 1 and 2 of the table. Choices 13 to 34 were made while the code was written. Choices 35 to 47, and the change of 16, came from the review of step 9 and the run of step 10. Branch: `feat/product-owner-mode`, from `main`; one pull request.
 
 Source of truth: `docs/specs/2026-12-24-product-owner-mode-design.md` (**the spec**), its acceptance checks 1 to 11. Where the code asks for something the spec does not say, the choice is in the table below. Read from `main` at `834370c`.
 
@@ -34,7 +34,7 @@ Source of truth: `docs/specs/2026-12-24-product-owner-mode-design.md` (**the spe
 | 13 | The form of the setting | A string. Only the yes/no value `true` is read as `all`; the text "true" is not | To accept every spelling |
 | 14 | Changing from one of the two modes to the other | It asks again, with the text of the new one. On the page, **Turn on** opens the list and **Turn off** turns off at once | To switch without a question |
 | 15 | When the requirements wait | While no stage is approved yet, whatever the first stage is called. The chat says "The requirements are ready…" and does not call it a pause | To look for the name "Requirements" |
-| 16 | Answers given with **Send back** | Kept at once as decisions. They count for the same question in the next draft: a blank field takes that answer, else the recommended one | To ask for them again |
+| 16 | Answers given with **Send back** | Kept at once as decisions. They count for the same question in the next draft. An answer that is sent empty takes the recommended one again; only one that is not sent at all keeps the answer from before | To read an empty field as "no change": the person could not take an answer back |
 | 17 | A yes with an open question | Refused in this mode only; the other modes do not read questions | To refuse it in every mode |
 | 18 | Limits | 1,000 characters for an answer and the newest 20 decisions, beside the 2,000 characters of the comment | No limit: a request to Lead has one |
 | 19 | What **Send back** carries | The text as the person edited it. It needs an answer, a comment or an edit, and the earlier draft stays until the new one is there | To send Lead's text and lose the edit |
@@ -53,6 +53,19 @@ Source of truth: `docs/specs/2026-12-24-product-owner-mode-design.md` (**the spe
 | 32 | A finished workflow | The card says "Released" and has **New idea**, which is the Reset of today and asks | To clear it by itself |
 | 33 | A workflow that a client drives | A yes does not take it over. The card says that a client drives it, and its button takes over | To take it over with the yes |
 | 34 | Buttons on the card | No forms: the daemon's page shows the view in a sandboxed frame without `allow-forms`, where Chrome sends no `submit` | To allow forms in the frame, which is not part of this work |
+| 35 | What the person writes with **Send back** | Stays with the workflow in their own words (`said`, the newest 20) and stands beside the decisions in the requests of the next requirements, Design and Plan. In the plan request the two have 3,000 characters together, at most 2,000 each | To trust that the new draft holds it: in the run with the real Claude Code a function name got lost that way |
+| 36 | A **Send back** that gives no new draft | The workflow keeps that it went back, with the comment and the reason (`sentBack`). The card shows both, also after a restart, and the same can be sent again | A line in Chat alone |
+| 37 | Questions in other forms | `Q-1 -`, `**Q-1**`, a heading, a bullet, a checkbox and the like are read, and a text ends at a code fence or a rule. A line that begins with `Q-n` and cannot be read makes the draft wait with a doubt that names it | To drop the line: the yes would pass without the question |
+| 38 | Requirements that were cut at 8,000 characters | Lead is told the limit. A draft that was cut waits with a doubt, since the questions are its last part | To cut in silence, as for the other stages |
+| 39 | A yes from elsewhere (the operations web, MCP) while the requirements have a doubt | Refused: the doubt is on the card, and the yes is given there | To let it pass: that person has not seen the doubt |
+| 40 | A client that plans by itself | `xdev_workflow_stage_context` and **Copy stage brief** give the decisions and the person's words for Plan too | The approved text alone: it holds the recommendation the person overruled |
+| 41 | A teammate's yes, with `xdevAi.squad.team.teammateApprovals` on `apply` | While auto approve is on, in either mode, one to Release asks the person here; in this mode one to the requirements does too. `off` stays as it was, and so does the scope of the setting | To trust the setting: a repository can set it |
+| 42 | What an answer that is no plan costs | Counted in `draftUsd` and for `stepMaxUsd` before Lead is asked again | To count only answers that could be read |
+| 43 | A window that opens again during the extra try | The worker gets the whole task with what the review said, since the session is gone. **Start over** is the task alone | The task alone |
+| 44 | Which draft the fields of the card belong to | Each draft has a number (`drafts`). A new one, or the next stage, starts the fields anew; nothing else does | To compare the text: a second draft can be the same |
+| 45 | Text that is typed and not sent | Kept with the state of the view, the idea too. The daemon's page keeps 4,096 characters: a text that does not fit is not kept as a whole, and the card says which one | To keep hidden views alive, or to keep a part of a text |
+| 46 | A Release draft with a doubt, and a changelog that was not committed | The card says "Your turn · Release" with what Lead asked, or "Released, but not finished" with the error | "The release is ready" and "Released" |
+| 47 | The stages below the card | Their **Approve stage** is hidden while the card approves the same draft | Two buttons, of which one leaves out the answers |
 
 ## Steps
 

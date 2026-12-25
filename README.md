@@ -190,7 +190,7 @@ The **Team** section of the Squad Board shows teammates' tasks in the same colum
 Each request is checked against the owner's current board. By default the owner is asked before it runs. To change this, set `xdevAi.squad.team.teammateApprovals`:
 
 - `ask` (default): ask the owner before running a teammate's request.
-- `apply`: run the request without asking.
+- `apply`: run the request without asking. While `xdevAi.squad.autoApprove` is on, a yes to Release still asks the owner, and in product owner mode so does one to the requirements.
 - `ignore`: leave teammates' requests unanswered.
 
 With `ask`, a waiting request can also be answered away from VS Code. An MCP client with Squad `run` lists the waiting requests with `xdev_squad_team_requests` and answers one with `xdev_squad_team_answer`. Applying or declining always asks you first, in the client or in VS Code. A request answered there is no longer asked about in VS Code. A request the teammate withdraws, or one that no longer fits the board, stops waiting.
@@ -349,7 +349,8 @@ Assign a **Claude Code** terminal account (instead of an API profile) to a role 
 - **One message can run the plan.** By default you approve each plan and start every step (`xdevAi.squad.planApproval`: `manual`, `xdevAi.squad.approver`: `human`). Set `planApproval` to `auto` and `approver` to `ai` in your user settings to have Lead's plan start at once and each passing AI review start the next step, up to a local commit. Blocked steps, requested changes, merging, and pushing still wait for you.
 - **Product owner mode: you settle the requirements, the team does the rest up to a Release draft.** The command **xDev AI: Choose Auto Approve Mode** (or **Turn on auto approve…** on the **Workflow** tab), then **I approve the requirements**, sets `xdevAi.squad.autoApprove` to `afterRequirements`. The top of the Workflow tab then has one card that shows what needs you; **Show the stages** opens the rest.
   - Write your idea and press **Start**. Lead drafts the requirements in plain words, with at most five questions and its recommended answers.
-  - **Approve and start** approves them. A question you leave open takes the recommended answer; one without a recommendation has to be answered first. **Send back** asks for a new draft with your answers and a comment. Design and Plan get the settled answers.
+  - **Approve and start** approves them. A question you leave open takes the recommended answer; one without a recommendation has to be answered first. **Send back** asks for a new draft with your answers and a comment. Design and Plan get the settled answers and your comments in your own words. When no new draft comes, the card says why and you can send the same again.
+  - What you typed and did not send is there again when you open the view the next time. In the page of the daemon a long text, such as an edited document of several thousand characters, may not fit; the card then says so.
   - Design, Plan, Build and Verify then go on by themselves. The card shows the stage, who works, the cost so far and **Stop**.
   - One account is enough: Lead's account may review a step it did itself, in a new session. The run says **AI review (same account)**, and the evidence file counts these reviews. Such a review can miss what a review by another account finds, so agree check commands for the project: without them Verify waits for you.
   - A review that asks for changes gives the step one more try, and a plan that cannot be read is asked for once more. After that it waits for you.
