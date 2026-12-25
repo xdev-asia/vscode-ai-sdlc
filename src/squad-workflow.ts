@@ -141,9 +141,9 @@ ${fromSpec}` : fromSpec).slice(0, workflowBriefLimit);
 }
 
 /** The draft that waits now, with why a person has to read it, if anything says so. */
-function keepDraft(workflow: Workflow, draft: string, doubt?: string): void {
+function keepDraft(chat: SquadChat, workflow: Workflow, draft: string, doubt?: string): void {
   workflow.draft = draft;
-  workflow.drafts = (workflow.drafts ?? 0) + 1;
+  if (chat.options().requirementsWait) workflow.drafts = (workflow.drafts ?? 0) + 1;
   delete workflow.sentBack;
   delete workflow.doubt;
   if (doubt) workflow.doubt = doubt;
@@ -179,7 +179,7 @@ export async function submitStageDraft(chat: SquadChat, id: unknown, step: unkno
     }
     if (workflow.draft) throw new Error('There is already a draft for this stage. Review it in Workflow.');
     chat.workflowIssue = undefined;
-    keepDraft(workflow, output, draftDoubt(chat, workflow, output, false));
+    keepDraft(chat, workflow, output, draftDoubt(chat, workflow, output, false));
     workflow.client = true;
     state.entries.push({ author: 'Squad', text: `SDLC stage draft submitted · ${stage.name}` });
   });
@@ -454,7 +454,7 @@ export async function startStage(chat: SquadChat, id: unknown, step: unknown, si
   const agent = chat.agentFor(stage.role, await chat.directory());
   if (!agent && stage.kind === 'release') {
     await chat.write(state => {
-      keepDraft(chat.currentStage(state, id, step).workflow, releaseDraft(workflow, chat.traceRuns(workflow)));
+      keepDraft(chat, chat.currentStage(state, id, step).workflow, releaseDraft(workflow, chat.traceRuns(workflow)));
     });
     return { finished: Promise.resolve([]) };
   }
@@ -499,7 +499,7 @@ export async function startStage(chat: SquadChat, id: unknown, step: unknown, si
     await chat.write(state => {
       run.signal.throwIfAborted();
       const current = chat.currentStage(state, id, step).workflow;
-      keepDraft(current, draft, draftDoubt(chat, current, draft, whole.length > draft.length, doubt));
+      keepDraft(chat, current, draft, draftDoubt(chat, current, draft, whole.length > draft.length, doubt));
       if (cost > 0) current.draftUsd = (current.draftUsd ?? 0) + cost;
       state.entries.push(chat.reply(stage.role, agent, draft, cost));
     }, run);
@@ -645,7 +645,7 @@ export async function verifyStage(chat: SquadChat, id: unknown, step: unknown, s
         run.signal.throwIfAborted();
         const current = chat.currentStage(state, id, step).workflow;
         current.checks = checks;
-        keepDraft(current, verifyReport(checks));
+        keepDraft(chat, current, verifyReport(checks));
         // The same commands in the same worktrees as xdev_squad_verify: the run is checked by them too. Checks of the
         // run that started after these did, in another window, read newer files and stay.
         for (const [runId, own] of ofRun) {

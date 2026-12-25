@@ -124,7 +124,7 @@ export interface Workflow {
   said?: string[];
   /** The requirements went back and no new draft has come: the comment that went with them, and why there is none, when that is known. */
   sentBack?: { comment?: string; why?: string };
-  /** How many drafts the stages of this workflow have had, so that a page knows a new one from the one it shows. */
+  /** How many drafts the stages of this workflow have had in product owner mode, so that the card knows a new one from the one it shows. */
   drafts?: number;
   /** Lead was asked to plan for this workflow; the next plan it proposes is linked. */
   planning?: boolean;

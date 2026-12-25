@@ -58,7 +58,7 @@ export function runWaits(record: RunRecord): string | undefined {
   const lost = record.trees?.find(tree => tree.files === undefined);
   if (lost) return `The work of ${name} in ${repoName(lost.target)} is not committed.`;
   if (last?.status !== 'done' || last.marked || last.gate?.verdict === 'pass') return;
-  if (last.gate?.failed) return `The review of ${last.role} in ${name} could not be made.`;
+  if (last.gate?.failed) return `The AI review failed for ${last.role} in ${name}.`;
   return last.gate ? `The review of ${last.role} in ${name} asks for changes.` : `${last.role} in ${name} has not been reviewed.`;
 }
 

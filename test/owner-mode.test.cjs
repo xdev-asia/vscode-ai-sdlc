@@ -567,7 +567,7 @@ test('8: a review that failed to run, or gave no verdict, waits at once and is m
     assert.equal(run().steps[0].gate.failed, true);
     assert.equal(run().steps[0].reviews, undefined);
     const said = texts().join('\n');
-    assert.match(said, /paused: The review of Implement in the run .* could not be made/);
+    assert.match(said, /paused: The AI review failed for Implement in the run /);
     assert.doesNotMatch(said, /asks for changes/);
   }
 });
