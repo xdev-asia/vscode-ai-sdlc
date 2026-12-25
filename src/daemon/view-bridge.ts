@@ -6,6 +6,9 @@
  */
 export const viewThemePath = '/media/xdev-view-theme.css';
 
+/** A kept state longer than this many characters of JSON is dropped: it travels in the fragment of the frame's address. The view reads it as `stateLimit`. */
+export const viewStateLimit = 4096;
+
 /** The page hands over the theme and the kept state in the fragment: the views read `getState()` while they load, before any message. */
 export const viewBridge = `(() => {
   const start = new URLSearchParams(location.hash.slice(1));
@@ -17,6 +20,7 @@ export const viewBridge = `(() => {
   const api = Object.freeze({
     postMessage: message => send({ xdev: 'view', message }),
     getState: () => state,
+    stateLimit: ${viewStateLimit},
     setState(value) { state = value; send({ xdev: 'state', state: value }); return value; }
   });
   let taken = false;

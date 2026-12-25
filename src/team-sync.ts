@@ -12,7 +12,8 @@ export type TeammateApprovals = 'ask' | 'apply' | 'ignore';
 export interface TeamSyncHost {
   member(): Promise<TeamMember>;
   source(): KanbanSource;
-  approvals(): TeammateApprovals;
+  /** What a teammate's request does here; with `action`, for that one. */
+  approvals(action?: TeamAction): TeammateApprovals;
   /** Asks the owner about a teammate's request; undefined leaves it for later. */
   ask(action: TeamAction, summary: string): Promise<'apply' | 'decline' | undefined>;
   /** Runs the request on this machine. */
@@ -193,7 +194,7 @@ export class TeamSync {
         result = 'stale';
         note = check.reason;
       } else {
-        const answer = mode === 'apply' ? 'apply' : this.decided.get(action.id);
+        const answer = this.host.approvals(action) === 'apply' ? 'apply' : this.decided.get(action.id);
         if (!answer) {
           if (!this.asking.has(action.id)) {
             this.asking.set(action.id, { action, summary: check.summary });

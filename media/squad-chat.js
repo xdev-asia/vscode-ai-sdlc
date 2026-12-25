@@ -566,13 +566,15 @@ function mountSquadChat(vscode, roles) {
         if (step.tookOver?.length) row.append(element('p', `Took over from ${step.tookOver.join(', ')}, which reached its usage limit.`, 'subtle took-over'));
         // The verify commands the extension ran after the step (xdevAi.squad.stepChecks), as checksLine in squad-types.ts says it.
         if (step.checks) row.append(element('p', checksLine(step.checks), `subtle step-checks ${step.checks.ok ? 'pass' : 'changes'}`));
-        if (step.gate) {
-          const spent = typeof step.gate.costUsd === 'number' ? ` (cost $${step.gate.costUsd.toFixed(2)})` : '';
+        const gateLine = (gate, before = '') => {
+          const spent = typeof gate.costUsd === 'number' ? ` (cost $${gate.costUsd.toFixed(2)})` : '';
           // A gate set by failed checks cost no model call.
-          const by = step.gate.by === 'Checks' ? 'Checks' : `AI review (${step.gate.by})`;
-          row.append(element('p', `${by}${spent}: ${step.gate.verdict === 'pass' ? 'pass' : 'changes requested'}. ${step.gate.reason}`,
-            `gate ${step.gate.verdict}`));
-        }
+          const by = gate.by === 'Checks' ? 'Checks' : gate.sameAccount ? `AI review (same account) by ${gate.by}` : `AI review (${gate.by})`;
+          row.append(element('p', `${before}${by}${spent}: ${gate.verdict === 'pass' ? 'pass' : 'changes requested'}. ${gate.reason}`, `gate ${gate.verdict}`));
+        };
+        if (step.gate) gateLine(step.gate);
+        // Each of these was followed by one more try (product owner mode).
+        for (const gate of step.reviews ?? []) gateLine(gate, 'Before that, ');
         if (index === current) {
           // Why the step stopped comes before what to do about it.
           if (step.summary && (step.status === 'blocked' || step.status === 'failed')) row.append(element('p', clipped(step.summary, 600), 'subtle why'));
@@ -843,6 +845,7 @@ function mountSquadChat(vscode, roles) {
     ].filter(Boolean).join(' · ');
     byId('chat-mode').textContent = mode;
     byId('chat-auto').hidden = !state.autoApprove;
+    byId('chat-auto').querySelector('.on').textContent = state.requirementsWait ? 'Product owner mode is on' : 'Auto approve is on';
   }
 
   function updateControls() {

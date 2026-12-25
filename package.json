@@ -382,7 +382,7 @@
       },
       {
         "command": "xdevAi.squad.toggleAutoApprove",
-        "title": "Turn Auto Approve On or Off",
+        "title": "Choose Auto Approve Mode",
         "category": "xDev AI"
       },
       {
@@ -951,7 +951,7 @@
           "enum": ["ask", "apply", "ignore"],
           "enumDescriptions": [
             "Ask before running a teammate's approval or answer on this machine.",
-            "Run a teammate's approval or answer without asking, once it still fits your board.",
+            "Run a teammate's approval or answer without asking, once it still fits your board. With xdevAi.squad.autoApprove on, a yes to Release, and to the requirements in product owner mode, still asks you.",
             "Leave teammates' requests unanswered."
           ],
           "default": "ask",
@@ -1054,10 +1054,20 @@
           "markdownDescription": "How many runs may have a step working at the same time. Each run has its own worktree and branch, so their workers do not touch each other's files. A plan marked parallel becomes one run per task. Set 1 to run one step at a time. Each working step uses its account's quota."
         },
         "xdevAi.squad.autoApprove": {
-          "type": "boolean",
-          "default": false,
+          "type": "string",
+          "enum": [
+            "off",
+            "afterRequirements",
+            "all"
+          ],
+          "enumDescriptions": [
+            "You approve each stage. Who approves plans and steps is up to xdevAi.squad.planApproval and xdevAi.squad.approver; by default that is you.",
+            "Product owner mode: you approve the requirements and the release. Reviews and checks pass what lies between.",
+            "Only the release waits for you."
+          ],
+          "default": "off",
           "scope": "machine",
-          "markdownDescription": "Work goes on without asking you, up to a Release draft that waits. Lead's plan starts at once, a passing AI review starts the next step, and the Requirements, Design and Verify stages are approved when they are ready; Verify only when every check passes. The MCP tools xdev_workflow_request_approval and xdev_squad_approve_all are answered yes, except for Release and for a merge, and the chat tools xdev_squad_ask and xdev_squad_plan do not ask before a message or a run. A failed check, a blocked step, or a review that asks for changes stops it. Merge, push, deploy, Release and every deletion still ask. While it is on, `#xdevAi.squad.planApproval#` counts as `auto` and `#xdevAi.squad.approver#` as `ai`. The AI review needs an account other than the one that did the step. Use the command **xDev AI: Turn Auto Approve On or Off**. A project cannot turn it on, and no MCP client can."
+          "markdownDescription": "Who approves the work on its way to a Release draft. Lead's plan starts at once, a passing AI review starts the next step, and the Design and Verify stages are approved when they are ready; Verify only when every check passes. With `afterRequirements` (product owner mode) the Requirements stage waits for you, Lead's account may review its own steps in a new session, and a review that asks for changes, or a plan that cannot be read, gets one more try. With `all` the Requirements stage is approved too, and the AI review needs an account other than the one that did the step. The MCP tools xdev_workflow_request_approval and xdev_squad_approve_all are answered yes, except for Release, for a merge, and for the requirements in product owner mode; the chat tools xdev_squad_ask and xdev_squad_plan do not ask before a message or a run. A failed check or a blocked step stops it. Merge, push, deploy, Release and every deletion still ask. While it is on, `#xdevAi.squad.planApproval#` counts as `auto` and `#xdevAi.squad.approver#` as `ai`. Use the command **xDev AI: Choose Auto Approve Mode**. A project cannot turn it on, and no MCP client can."
         },
         "xdevAi.squad.approveAllKinds": {
           "type": "array",
@@ -1859,7 +1869,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && tsc -p tsconfig.web.json && node scripts/bundle-mcp.cjs && node scripts/bundle-web.cjs",
     "test": "npm run build && node --test",
-    "test:host": "npm run build && node e2e/run.cjs && node e2e/run.cjs commands && node e2e/run.cjs busy && node e2e/run.cjs sdlc && node e2e/run.cjs views && node e2e/run.cjs restore && node e2e/run.cjs workspace-key",
+    "test:host": "npm run build && node e2e/run.cjs && node e2e/run.cjs commands && node e2e/run.cjs busy && node e2e/run.cjs sdlc && node e2e/run.cjs views && node e2e/run.cjs owner && node e2e/run.cjs restore && node e2e/run.cjs workspace-key",
     "vscode:prepublish": "npm run build",
     "prepack": "npm run build",
     "test:browser": "npm run build && node e2e/run-web-view.cjs",

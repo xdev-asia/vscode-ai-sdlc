@@ -11,6 +11,8 @@ const { WebSocket } = require('ws');
 const { codeFor } = require('./web-harness.cjs');
 const { withAdmin } = require('../test/ops-site.cjs');
 const { startDaemon } = require('../dist/daemon/main.js');
+const { driveOwnerCard, ownerTasks } = require('./owner-card.cjs');
+const { writeCli } = require('../test/daemon-flow.cjs');
 
 const shots = process.argv.includes('--shots') ? resolve(process.argv[process.argv.indexOf('--shots') + 1]) : undefined;
 
@@ -107,7 +109,7 @@ async function main() {
 
     await cdp.send('Page.navigate', { url: `http://127.0.0.1:${daemon.port}/#code=${await codeFor(daemon.port, readFileSync(join(data, 'daemon.key')))}` }, page);
     await press('Squad');
-    const squad = await frameOf('squad');
+    let squad = await frameOf('squad');
     await until(() => run(`document.getElementById('chat-status')?.textContent && !/Loading/.test(document.getElementById('chat-status').textContent)`, squad), 'the state in the Squad view');
 
     assert.equal(await run('origin', squad), 'null', 'the frame has no origin');
@@ -145,6 +147,7 @@ async function main() {
     const team = id => run(`document.getElementById('team-${id}').textContent`, squad);
     const teamButtons = () => run(`[...document.querySelectorAll('#project-team button')].filter(item => item.offsetParent && !item.disabled).map(item => item.textContent).join(', ')`, squad);
     const dialog = pattern => until(() => run(`${pattern}.test([...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')].at(-1)?.textContent)`), `the dialog ${pattern}`);
+    const pick = pattern => run(`[...document.querySelectorAll('.app-pick-item')].find(item => ${pattern}.test(item.textContent)).click()`);
     const type = value => run(`(() => { const input = [...document.querySelectorAll('[role="dialog"] input')].at(-1); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)}); input.dispatchEvent(new Event('input', { bubbles: true })); return input.type; })()`);
     assert.match(await team('web'), /^Not connected: /);
     assert.equal(await teamButtons(), 'Connect, Choose');
@@ -179,6 +182,9 @@ async function main() {
     // Auto approve: the Workflow tab asks once in the page, then both tabs say that it is on, and turning it off asks nothing.
     await run(`document.getElementById('show-workflow').click()`, squad);
     await run(`document.getElementById('workflow-auto').click()`, squad);
+    await dialog(/Who approves the work/);
+    await shot('auto-list-dark');
+    await pick(/Everything up to Release/);
     await until(() => run(`/Turn on auto approve/.test(document.querySelector('[role="alertdialog"]')?.textContent) && /still ask: merge, push, deploy/.test(document.querySelector('[role="alertdialog"] .app-detail').textContent)`), 'the question of auto approve');
     await shot('auto-dark');
     await press('Turn On');
@@ -189,6 +195,46 @@ async function main() {
     await run(`document.getElementById('chat-auto-off').click()`, squad);
     await until(() => run(`document.getElementById('chat-auto').hidden`, squad), 'the end of auto approve');
     assert.equal(await run(`document.querySelector('[role="alertdialog"]')`), null);
+
+    // Product owner mode: the card from an idea to a Release draft, with a stand-in for Claude Code and one account.
+    await core.host.settings.update('xdevAi.claudeExecutable', writeCli(root, ownerTasks), 'user');
+    await core.host.settings.update('xdevAi.sdlc.verifyCommands', ['git --version'], 'user');
+    await core.host.settings.update('xdevAi.squad.codegraph', false, 'user');
+    writeFileSync(join(project, '.vscode', 'settings.json'), '{}');
+    git('add', '.'); git('commit', '-m', 'no command of the project');
+    await daemon.accounts.add({ provider: 'claude', name: 'One' });
+    await run(`document.getElementById('show-chat').click()`, squad);
+    await until(() => run(`(() => { const button = document.getElementById('chat-assign-all'); if (button.hidden || button.disabled) return false; button.click(); return true; })()`, squad), 'the button that assigns the account');
+    await run(`document.getElementById('show-workflow').click()`, squad);
+    await run(`document.getElementById('workflow-auto').click()`, squad);
+    await dialog(/Who approves the work/);
+    await pick(/I approve the requirements/);
+    await dialog(/Turn on product owner mode/);
+    await shot('owner-question-dark');
+    await press('Turn On');
+    const other = join(root, 'other');
+    mkdirSync(other);
+    await daemon.projects.add({ path: other });
+    // Another project and back loads the frame again.
+    const reopen = async () => {
+      await press('Accounts');
+      await press('Squad');
+      for (const path of [other, project]) {
+        await run('window.seen = true', squad);
+        await until(() => run(`(() => {
+          const select = document.querySelector('[aria-label="Project"]');
+          if (![...select?.options ?? []].some(({ value }) => value === ${JSON.stringify(path)})) return false;
+          Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, ${JSON.stringify(path)});
+          select.dispatchEvent(new Event('change', { bubbles: true }));
+          return true;
+        })()`), 'the list of the projects');
+        squad = await until(async () => {
+          for (const session of frames) if (await run(`location.pathname === '/view/squad' && !window.seen && /^(?!.*Loading)./.test(document.getElementById('chat-status')?.textContent ?? '')`, session).catch(() => false)) return session;
+        }, `the frame of ${path}`);
+      }
+      return expression => run(expression, squad);
+    };
+    await driveOwnerCard({ run: expression => run(expression, squad), shot, folder: root, reopen });
 
     await run(`document.querySelector('[aria-label="Light"], [title="Light"]').click()`);
     await until(() => run(`getComputedStyle(document.body).backgroundColor === 'rgb(246, 247, 249)'`, squad), 'the light theme in the frame');
