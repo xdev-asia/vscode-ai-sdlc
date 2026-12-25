@@ -63,7 +63,7 @@ Source of truth: `docs/specs/2026-12-24-product-owner-mode-design.md` (**the spe
 | 42 | What an answer that is no plan costs | Counted in `draftUsd` and for `stepMaxUsd` before Lead is asked again | To count only answers that could be read |
 | 43 | A window that opens again during the extra try | The worker gets the whole task with what the review said, since the session is gone. **Start over** is the task alone | The task alone |
 | 44 | Which draft the fields of the card belong to | Each draft has a number (`drafts`). A new one, or the next stage, starts the fields anew; nothing else does | To compare the text: a second draft can be the same |
-| 45 | Text that is typed and not sent | Kept with the state of the view, the idea too. The daemon's page keeps 4,096 characters: a text that does not fit is not kept as a whole, and the card says which one | To keep hidden views alive, or to keep a part of a text |
+| 45 | Text that is typed and not sent | Kept with the state of the view, the idea too. The daemon's page keeps 4,096 characters, in its memory until it is reloaded: a text that does not fit is not kept as a whole, and the card says which one | To keep hidden views alive, or to keep a part of a text |
 | 46 | A Release draft with a doubt, and a changelog that was not committed | The card says "Your turn · Release" with what Lead asked, or "Released, but not finished" with the error | "The release is ready" and "Released" |
 | 47 | The stages below the card | Their **Approve stage** is hidden while the card approves the same draft | Two buttons, of which one leaves out the answers |
 
