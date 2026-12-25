@@ -126,3 +126,11 @@ test('6: it is off by default and a machine setting: a project cannot turn it on
     for (const path of [project, file]) assert.equal(settings.get(autoApproveKey, path), 'off', path);
   }
 });
+
+test('off promises no approval of plans and steps that other settings may give away', async () => {
+  const { set, lists } = open();
+  await set(true);
+  for (const text of [schema.enumDescriptions[schema.enum.indexOf('off')], lists[0].find(({ mode }) => mode === 'off').detail]) {
+    assert.match(text, /^You approve each stage\. .*xdevAi\.squad\.planApproval.*xdevAi\.squad\.approver/);
+  }
+});

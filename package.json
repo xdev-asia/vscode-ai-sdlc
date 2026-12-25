@@ -1061,7 +1061,7 @@
             "all"
           ],
           "enumDescriptions": [
-            "You approve each stage, each plan and each step.",
+            "You approve each stage. Who approves plans and steps is up to xdevAi.squad.planApproval and xdevAi.squad.approver; by default that is you.",
             "Product owner mode: you approve the requirements and the release. Reviews and checks pass what lies between.",
             "Only the release waits for you."
           ],

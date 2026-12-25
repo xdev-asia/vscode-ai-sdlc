@@ -12,7 +12,7 @@ type Mode = 'off' | 'afterRequirements' | 'all';
 const modes: readonly (PickItem & { mode: Mode })[] = [
   { mode: 'afterRequirements', label: 'I approve the requirements', description: 'product owner mode', detail: 'You settle what is built, and approve the release. Reviews and checks pass what lies between.' },
   { mode: 'all', label: 'Everything up to Release', description: 'auto approve', detail: 'The requirements are approved too. Only the release waits for you.' },
-  { mode: 'off', label: 'I approve each stage', description: 'off', detail: 'You approve each plan and start each step, as Squad does by default.' }
+  { mode: 'off', label: 'I approve each stage', description: 'off', detail: 'You approve each stage. Who approves plans and steps is up to xdevAi.squad.planApproval and xdevAi.squad.approver; by default that is you.' }
 ];
 
 const questions = { afterRequirements: 'Turn on product owner mode?', all: 'Turn on auto approve?' };
