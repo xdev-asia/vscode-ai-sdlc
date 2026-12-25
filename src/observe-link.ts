@@ -582,6 +582,8 @@ export function createObserve(host: Host, squad: SquadChat, audit: Pick<AuditLog
   async function placedOffers(kinds: readonly ApprovalKind[], to: Routes): Promise<{ offer: ObserveOffer; project: string }[]> {
     const snapshot = squad.snapshot(), { workflow } = snapshot;
     return (await offersNow(kinds, snapshot)).flatMap(offer => {
+      // Its findings are part of the seal: a yes given while they are worked out would be refused once they are in. Approve all waits for them too.
+      if (offer.kind === 'plan' && snapshot.plan?.preflight === 'running') return [];
       const run = offer.run === undefined ? undefined : snapshot.runs.find(item => item.id === offer.run);
       const sent = offer.kind === 'plan' ? to.plan(snapshot.plan) : offer.kind === 'stage' ? workflow !== undefined && workflow.approved.length < to.stages(workflow, snapshot) : false;
       const project = run ? to.run(run) : sent ? to.home : undefined;
@@ -1472,11 +1474,11 @@ What was agreed to when connecting goes for each of them. What was sent before s
     parts.changed?.();
   }
 
-  /** With approvals on, what changes an offer and is not in a glance: the commits of finished runs, the draft, and the plan's tasks. */
+  /** With approvals on, what changes an offer and is not in a glance: the commits of finished runs, the draft, and the plan's tasks and the check of its setup. */
   function offerGlance(): string {
     if (!allowedKinds().length) return '';
     const { runs, workflow, plan } = squad.snapshot();
-    return JSON.stringify([runs.map(run => (run.trees ?? []).map(tree => [tree.commit, tree.merged, tree.pushed?.time, tree.deploy?.time])), workflow?.draft?.length, plan?.jobs.length, allowedKinds(), implementCommands(), squad.defaultBudget?.(),
+    return JSON.stringify([runs.map(run => (run.trees ?? []).map(tree => [tree.commit, tree.merged, tree.pushed?.time, tree.deploy?.time])), workflow?.draft?.length, plan?.jobs.length, plan?.preflight, allowedKinds(), implementCommands(), squad.defaultBudget?.(),
       host.settings.get<unknown>('xdevAi.squad.approveAllKinds')]);
   }
 

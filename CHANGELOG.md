@@ -35,6 +35,7 @@
 
 ### Fixed
 
+- **A plan approved on the operations web right after it was made is no longer refused with “What was approved changed on this computer”.** Its setup check was still running, and the end of the check changed the plan. The plan shows on the web when the check is done, within about a second.
 - **Two windows of one computer with the same repository no longer take each other's runs for removed** on the operations web, nor each other's approvals.
 - **A run shows once on the operations web when its folder gets a git remote, or another one.** It stayed under the old project too, and its cost counted twice.
 - **A change with runs in two projects does not save its baseline twice** on the page **Giá trị**: it shows its time and cost in each, and no saving.
