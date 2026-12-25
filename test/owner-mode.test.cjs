@@ -609,6 +609,8 @@ test('8: a Review step that found something hands it to Implement once; what fol
   const gates = seen.filter(({ kind }) => kind === 'gate');
   assert.match(gates[1].system, /itself a review/);
   assert.doesNotMatch(gates[0].system, /itself a review/);
+  // A review only reads. A real model asked for changes twice because it could not run the tests itself.
+  for (const gate of gates) assert.match(gate.system, /no test or other command of the project can be run in this review, and that is no reason for changes/);
 });
 
 test('8: a step made from a review gets no other try, so a run cannot grow without end', limit, async () => {

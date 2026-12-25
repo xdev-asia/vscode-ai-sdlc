@@ -106,6 +106,7 @@ test('11: something needs the person: one sentence and the one button that goes 
     'a plan that cannot be used': [{ also: request => request.mode === 'plan' ? report({ reply: 'x', tasks: [{ role: 'Boss', brief: 'x' }] }) : undefined }, /plan could not be used: “Boss” is no worker role/, 'plan', 'Ask Lead again'],
     'a blocked step': [{ also: request => request.mode === 'work' ? report(doubt) : undefined }, /^Implement asks: Which database\?$/, 'run', 'Open the run'],
     'a step that failed': [{ also: request => { if (request.mode === 'work') fail(); return undefined; } }, /^Implement failed: No quota$/, 'run', 'Open the run'],
+    'a review with a long reason': [{ also: request => request.mode === 'gate' ? report({ verdict: 'changes', reason: `${'It was read. '.repeat(60)}The 404 is missing.` }) : undefined }, /The 404 is missing\.$/, 'run', 'Open the run'],
     'a review that asks again': [{ also: request => request.mode === 'gate' ? report({ verdict: 'changes', reason: 'No 404' }) : undefined }, /^The review of Implement asks for changes: No 404$/, 'run', 'Open the run'],
     'a check that failed': [{ host: { check: async () => ({ code: 1, output: 'no', ms: 1 }) } }, /^1 of 1 checks failed: npm test\.$/, 'verify', 'Run the checks again'],
     'no check': [{ host: { verifyCommands: () => [] } }, /^No check command is set.*xdevAi\.sdlc\.verifyCommands/, 'verify', 'Run the checks']

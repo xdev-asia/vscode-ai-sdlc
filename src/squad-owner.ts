@@ -144,7 +144,7 @@ function runNeeds(run: RunRecord): Needs | undefined {
   if (step?.status === 'failed') return { text: `${step.role} failed: ${line(step.summary)}`, action: open };
   if (step?.status === 'terminal') return { text: `${step.role} is open in a terminal.`, action: open };
   if (before && !before.marked && before.gate?.verdict !== 'pass' && !handedOver(run, before)) {
-    return { text: before.gate ? before.gate.failed ? line(`${before.role}: ${before.gate.reason}`) : `The review of ${before.role} asks for changes: ${line(before.gate.reason)}` : `${before.role} has not been reviewed.`, action: open };
+    return { text: before.gate ? before.gate.failed ? line(`${before.role}: ${before.gate.reason}`) : `The review of ${before.role} asks for changes: ${line(before.gate.reason, 2_000)}` : `${before.role} has not been reviewed.`, action: open };
   }
   return { text: step ? `The work stopped before ${step.role}.` : 'The run is not finished.', action: step ? { kind: 'step', label: 'Go on', run: run.id } : open };
 }

@@ -1486,7 +1486,9 @@ export async function gateStep(chat: SquadChat, id: string, index: number, run: 
   // A Review step cannot repair what it found, so a verdict on the reviewer's work alone would let the fault through.
   const found = step.role === 'Review' && ownerRun(chat, record)
     ? 'This step is itself a review. Answer changes when it found something that has to be repaired before the release, and say what to repair. ' : '';
-  const criteria = found + 'Pass only if the step did what its brief asked, consistently with the request, without obvious regressions or missing pieces. Otherwise answer changes and say what is missing. Reply in the user\'s language.';
+  // A review reads and runs nothing. Not told so, a real model took that for missing proof and asked for changes, twice, which ends the work.
+  const reads = ownerRun(chat, record) ? 'You only read here: no test or other command of the project can be run in this review, and that is no reason for changes. xDev AI runs the check commands of the project itself after the last step, and the work does not reach the release while one fails. About tests, ask for changes only when a report says that one fails, or when one that the brief asks for is not written or does not test what it says. ' : '';
+  const criteria = found + reads + 'Pass only if the step did what its brief asked, consistently with the request, without obvious regressions or missing pieces. Otherwise answer changes and say what is missing. Reply in the user\'s language.';
   const tree = chat.treeFor(record, step);
   let gate: StepGate;
   /** The Claude Code review that failed, with what it reported of its cost. */

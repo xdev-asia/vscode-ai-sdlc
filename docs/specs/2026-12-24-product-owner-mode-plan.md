@@ -66,6 +66,7 @@ Source of truth: `docs/specs/2026-12-24-product-owner-mode-design.md` (**the spe
 | 45 | Text that is typed and not sent | Kept with the state of the view, the idea too. The daemon's page keeps 4,096 characters, in its memory until it is reloaded: a text that does not fit is not kept as a whole, and the card says which one | To keep hidden views alive, or to keep a part of a text |
 | 46 | A Release draft with a doubt, and a changelog that was not committed | The card says "Your turn · Release" with what Lead asked, or "Released, but not finished" with the error | "The release is ready" and "Released" |
 | 47 | The stages below the card | Their **Approve stage** is hidden while the card approves the same draft | Two buttons, of which one leaves out the answers |
+| 48 | What a review is told in this mode | That it only reads, that a test it cannot run is no reason for changes, and that the checks run after the last step. In two runs with the real Claude Code a review asked for changes for want of a test run it could not do; in one of them twice, and the work stopped | To let a review run the check commands |
 
 ## Steps
 
