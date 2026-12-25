@@ -934,7 +934,7 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
       else if (step.gate) current.reviews = [...(current.reviews ?? []), step.gate];
       // Kept until the step ends done: a stop in this round is continued with these failures.
       current.fixPending = { failed: fix.failed, round: fix.review === undefined ? fix.round : 0, ...(fix.review === undefined ? {} : { review: fix.review }) };
-    } else if (!continuing) delete current.fixPending;
+    } else if (!continuing && current.fixPending?.review === undefined) delete current.fixPending;
     if (raise) {
       // The level stays on the step: a continue after a stop, or a later round, starts from it.
       if (raise.effort) current.effort = raise.effort;
@@ -1088,6 +1088,8 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
           taken_over: takenOver,
           // A takeover has no session to resume, so it gets the failures, with the brief as its context.
           ...(fix && (stopped || newModel) ? fixTask(fix) : {}),
+          // A try after a review that ended with its window: no session is left, and the review still counts. Start over has cleared it.
+          ...(!fix && step.fixPending?.review !== undefined ? { review: step.fixPending.review, review_note: reviewNote } : {}),
           // The step was blocked on a question; this is the answer.
           your_question: step.answer ? step.question : undefined, answer: step.answer, merge: mergeNote || undefined,
           allowed_commands: commands, test_runner: testRunner,
@@ -1133,7 +1135,7 @@ export async function executeStep(chat: SquadChat, id: string, index: number, br
                       : { task: brief, note: 'Continue your earlier session in this worktree.' }),
                   // A fix round that stopped: its failures are still what the step has to fix.
                   checks_failed: continuing && step.fixPending?.failed.length ? step.fixPending.failed : undefined,
-                  review: continuing ? step.fixPending?.review : undefined,
+                  review: step.fixPending?.review,
                   merge: mergeNote || undefined,
                   allowed_commands: commands, test_runner: testRunner, environment_variables: environment,
                   changed_files: changed.length ? changed : undefined

@@ -253,8 +253,9 @@ export async function assignPool(chat: SquadChat, jobs: Job[], pool: TerminalPro
   return { jobs: assigned, cursor: options.accountPool === 'roundRobin' ? (cursor + next) % pool.length : undefined };
 }
 
-/** Keeps what was wrong with the plan the Plan stage asked for, in product owner mode: Lead is told, and the person when it does not help. */
-export function planFault(chat: SquadChat, state: Thread, fault: string): void {
+/** Keeps what was wrong with the plan the Plan stage asked for, in product owner mode: Lead is told, and the person when it does not help. `cost`: of an answer that is counted nowhere else. */
+export function planFault(chat: SquadChat, state: Thread, fault: string, cost = 0): void {
+  if (cost > 0 && state.workflow?.planning) state.workflow.draftUsd = (state.workflow.draftUsd ?? 0) + cost;
   if (chat.options().requirementsWait && state.workflow?.planning) state.workflow.planReply = { fault };
 }
 

@@ -353,7 +353,7 @@ test('5: a plan request with everything at its longest is still sent, with every
 const oneQuestion = questions.slice(0, questions.indexOf('\nQ-2'));
 /** The mode with a draft that waits, whose one question has a recommended answer. */
 async function waiting(options = {}) {
-  const api = await open({ answer: request => options.also?.(request) ?? asking([], oneQuestion)(request), ...options });
+  const api = await open({ answer: (request, its) => options.also?.(request, its) ?? asking([], oneQuestion)(request), ...options });
   await api.draft();
   return { ...api, yes: async (its = {}) => { await api.chat.approveStage(api.workflow().id, 0, api.workflow().draft, undefined, its); await api.quiet(); } };
 }
@@ -466,6 +466,29 @@ test('7: another account reviews when Lead has one, and nothing is marked; witho
   assert.ok(two.chat.snapshot().runs[0].steps.every(step => step.gate.verdict === 'pass' && !('sameAccount' in step.gate)));
   assert.equal(JSON.parse(two.chat.evidenceFile().json).reviews, undefined);
   assert.doesNotMatch(two.chat.evidenceFile().markdown, /AI reviews/);
+  // Lead loses its account while the step works.
+  let api;
+  const none = api = await waiting({ also: request => { if (request.mode === 'work') void api.squad.save('Lead', { account: '', brief: '', status: 'Ready', blocker: '' }); return undefined; } });
+  await none.yes();
+  const [run] = none.chat.snapshot().runs;
+  assert.deepEqual([none.stage(), run.steps.map(step => [step.status, step.gate])], ['Build', [['done', undefined], ['pending', undefined]]]);
+  assert.match(none.texts().join('\n'), /No independent AI reviewer for Implement/);
+  assert.match(none.chat.snapshot().owner.text, /Implement has not been reviewed/);
+});
+
+test('6: a yes that comes while the stages still end their round is not lost', limit, async () => {
+  const api = await open({ answer: asking([], oneQuestion) }), write = api.chat.write.bind(api.chat);
+  let said = false;
+  // The chat is told that the requirements are ready, and the person is as fast as that line.
+  api.chat.write = async (change, run) => {
+    await write(change, run);
+    if (said || !/^The requirements are ready/.test(api.texts().at(-1))) return;
+    said = true;
+    await api.chat.approveStage(api.workflow().id, 0, api.workflow().draft);
+  };
+  await api.draft();
+  assert.ok(said);
+  assert.equal(api.stage(), 'Release', api.texts().join('\n'));
 });
 
 test('7: a run that the person approved with an AI approver of their own, and the mode all, keep the rule of two accounts', limit, async () => {
@@ -491,8 +514,8 @@ async function reviewed(verdicts, { tasks, host, settings, before } = {}) {
   let count = 0;
   const api = await waiting({
     ...(tasks ? { tasks } : {}), ...(host ? { host } : {}), ...(settings ? { settings } : {}),
-    also: request => {
-      const own = before?.(request);
+    also: (request, its) => {
+      const own = before?.(request, its);
       if (own) return own;
       if (request.mode === 'work') {
         seen.push({ kind: 'work', role: request.role, resume: request.resume, prompt: JSON.parse(request.prompt) });
@@ -538,11 +561,14 @@ test('8: a second "changes" waits for the person', limit, async () => {
 
 test('8: a review that failed to run, or gave no verdict, waits at once and is marked', limit, async () => {
   for (const failure of [new Error('No quota'), null]) {
-    const { work, run, stage } = await reviewed([failure], { tasks: only });
+    const { work, run, stage, texts } = await reviewed([failure], { tasks: only });
     assert.equal(work().length, 1);
     assert.notEqual(stage(), 'Release');
     assert.equal(run().steps[0].gate.failed, true);
     assert.equal(run().steps[0].reviews, undefined);
+    const said = texts().join('\n');
+    assert.match(said, /paused: The review of Implement in the run .* could not be made/);
+    assert.doesNotMatch(said, /asks for changes/);
   }
 });
 
@@ -557,6 +583,11 @@ test('8: the try stays under stepMaxUsd, needs the session of the step, and ends
   let api;
   const off = await reviewed(['Missing'], { tasks: only, before: request => { if (request.mode === 'gate') api.autoApprove = 'off'; return undefined; }, settings: api = { autoApprove: 'afterRequirements' } });
   assert.equal(off.work().length, 1);
+  // What a Review step found becomes a step with a budget of its own, under the same cap.
+  const handed = await reviewed(['', 'The 404 has no test'], { tasks: [...only, { role: 'Review', brief: 'REQ-1: review it' }], host: host({ stepMaxUsd: 0.5 }) });
+  assert.deepEqual(handed.run().steps.map(step => step.role), ['Implement', 'Review']);
+  assert.match(handed.texts().join('\n'), /Review: the review asks for changes\. .*stepMaxUsd/);
+  assert.notEqual(handed.stage(), 'Release');
 });
 
 test('8: the other modes have no such try', limit, async () => {
@@ -605,13 +636,37 @@ test('8: a try that stopped is continued with what the review said', limit, asyn
   assert.deepEqual([run().steps[0].status, run().steps[0].fixPending], ['done', undefined]);
 });
 
+test('8: a window that opens again in the middle of the try tells the worker what the review said, with the whole task', limit, async () => {
+  let kept;
+  const api = await reviewed(['Missing', ''], { tasks: only, before: (request, its) => { if (request.mode === 'work' && request.resume) kept = structuredClone(its.storage.get('squadChat.v1')); return undefined; } });
+  kept.inFlight = { ...kept.inFlight, beat: 0 };
+  await api.storage.update('squadChat.v1', kept);
+  const chat = api.reopened(), { id } = chat.snapshot().runs[0], count = api.work().length;
+  await (await chat.runStep(id)).finished;
+  await api.quiet(chat);
+  const { prompt, resume } = api.work()[count];
+  assert.equal(resume, undefined);
+  assert.equal(prompt.task, only[0].brief);
+  assert.equal(prompt.review, 'Missing');
+  assert.match(prompt.review_note, /review asks for changes/i);
+  const [step] = chat.snapshot().runs[0].steps;
+  assert.deepEqual([step.status, step.fixPending, step.reviews.length], ['done', undefined, 1]);
+  // Start over is the task alone.
+  await api.storage.update('squadChat.v1', structuredClone(kept));
+  const fresh = api.reopened(), before = api.work().length;
+  await (await fresh.runStep(id, undefined, undefined, undefined, true)).finished;
+  await api.quiet(fresh);
+  assert.equal(api.work()[before].prompt.review, undefined);
+});
+
 /** Lead's answers to the Plan stage in turn; the last one is given again. */
 async function planned(answers, options = {}) {
   const asked = [];
   const api = await waiting({ ...options, also: request => {
     if (request.mode !== 'plan') return undefined;
     asked.push(JSON.parse(request.prompt).request);
-    return report(answers[Math.min(asked.length, answers.length) - 1]);
+    const answer = answers[Math.min(asked.length, answers.length) - 1];
+    return typeof answer === 'string' ? answer : report(answer);
   } });
   await api.yes();
   return { ...api, asked };
@@ -638,6 +693,37 @@ test('9: after the second one the reason is shown, and the work waits', limit, a
     assert.match(texts().join('\n'), why);
     assert.match(workflow().planReply.fault, why);
   }
+});
+
+test('9: the second request stays under stepMaxUsd, with the cost of an answer that was no plan at all, and ends with the switch and with Stop', limit, async () => {
+  const host = cap => ({ options: () => ({ ...require('../dist/squad-types.js').approvalSettings(() => 'afterRequirements'), maxParallel: 2, stepMaxUsd: cap }), settings: () => ({ budgetUsd: 1, allowedCommands: ['npm test'], timeoutMs: 60_000 }) });
+  const broken = report({ reply: 'No tasks here' }, { total_cost_usd: 1 });
+  for (const [answer, cost] of [[report(twice, { total_cost_usd: 1 }), 1], [broken, 1]]) {
+    const capped = await planned([answer], { host: host(1.5) });
+    assert.equal(capped.asked.length, 1, capped.texts().join('\n'));
+    assert.match(capped.texts().join('\n'), /Lead is not asked again: one more answer could pass xdevAi\.squad\.stepMaxUsd \(\$1\.50\)/);
+    assert.equal(Number(capped.workflow().draftUsd.toFixed(2)), 0.1 + 0.1 + cost, 'the requirements, the design and the answer');
+    const roomy = await planned([answer, good], { host: host(2) });
+    assert.deepEqual([roomy.asked.length, roomy.stage()], [2, 'Release']);
+  }
+  // The answer has come, and the switch or Stop is quicker than the second request; the person had asked for the plan with Go on.
+  for (const [name, end] of Object.entries({ off: api => { api.settings.autoApprove = 'off'; }, all: api => { api.settings.autoApprove = 'all'; }, stop: api => api.chat.cancel() })) {
+    let count = 0, done = false;
+    const api = await waiting({ also: request => { if (request.mode !== 'plan') return undefined; if (!count++) throw new Error('No quota'); return report(twice); } });
+    await api.yes();
+    assert.deepEqual([api.stage(), count], ['Plan', 1]);
+    const write = api.chat.write.bind(api.chat);
+    api.chat.write = async (change, run) => { await write(change, run); if (!done && api.workflow().planReply?.fault) { done = true; end(api); } };
+    await api.draft();
+    assert.deepEqual([done, count, api.stage()], [true, 2, 'Plan'], name);
+  }
+});
+
+test('9: the plan that comes after a fault takes the fault with it', limit, async () => {
+  const api = await planned([twice, good], { host: { options: () => ({ ...require('../dist/squad-types.js').approvalSettings(() => 'afterRequirements'), planApproval: 'manual', maxParallel: 2 }) } });
+  assert.deepEqual([api.stage(), api.asked.length, api.workflow().planReply], ['Plan', 2, undefined]);
+  await api.chat.discard(api.chat.snapshot().plan.id);
+  assert.match(api.chat.snapshot().owner.text, /^Lead has not made the plan yet/);
 });
 
 test('9: an answer of Lead without tasks is a question and waits; the other modes ask once and say what they said', limit, async () => {

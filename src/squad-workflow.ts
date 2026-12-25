@@ -749,6 +749,7 @@ export function linkPlan(state: Thread): void {
   const workflow = state.workflow;
   if (!state.plan || !workflow?.planning || workflowStage(workflow)?.kind !== 'plan') return;
   workflow.planning = undefined;
+  delete workflow.planReply;
   workflow.planId = state.plan.id;
   state.entries.push({ author: 'Squad', text: 'This plan is for the SDLC workflow. Approving it completes the Plan stage and starts Build.' });
 }

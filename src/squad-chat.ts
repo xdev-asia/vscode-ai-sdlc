@@ -367,7 +367,7 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
           try {
             report = parsePlanOutput(stdout);
           } catch (error) {
-            if (error instanceof PlanUnreadable) await this.write(state => planFault(this, state, error.message), run);
+            if (error instanceof PlanUnreadable) await this.write(state => planFault(this, state, error.message, error.costUsd), run);
             throw error;
           }
           const plan = parsePlan(JSON.stringify(report), workers, repositories);
