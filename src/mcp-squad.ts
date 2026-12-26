@@ -53,7 +53,7 @@ ${item.entry}`, item);
       effectiveAllowedCommands: squad.workerCommands(step)?.allowed,
       // The commit message the Implement worker wrote; finishing the run commits with it and xdevAi.squad.commitTrailers.
       commitMessage: step.commitMessage,
-      files: step.files?.slice(0, 80), review: step.gate && { verdict: step.gate.verdict, reason: step.gate.reason, by: step.gate.by, ...(step.gate.costUsd !== undefined ? { costUsd: step.gate.costUsd } : {}) },
+      files: step.files?.slice(0, 80), review: step.gate && { verdict: step.gate.verdict, reason: step.gate.reason, by: step.gate.by, ...(step.gate.sameAccount ? { sameAccount: true } : {}), ...(step.gate.costUsd !== undefined ? { costUsd: step.gate.costUsd } : {}) },
       costUsd: step.costUsd, tokens: step.tokens, seconds: step.ms === undefined ? undefined : Math.round(step.ms / 1_000), attempts: step.attempts
     }),
     // The tokens by kind, added up over the step's runs, without an attempt that stopped at a usage limit; in the brief view too,

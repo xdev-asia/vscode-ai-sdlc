@@ -191,7 +191,10 @@ window.addEventListener('message', ({ data }) => {
   }
   if (data.type === 'selectTab') showTab(data.tab);
   if (data.type === 'workspaceSettled') workspaceUi.settle(data);
-  if (data.type === 'chatSettled') chatUi.settle(data);
+  if (data.type === 'chatSettled') {
+    chatUi.settle(data);
+    workspaceUi.settle(data, true);
+  }
   if (data.type === 'settled' && pending) {
     const { type, role: target } = pending;
     pending = undefined;

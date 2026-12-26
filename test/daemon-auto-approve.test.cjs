@@ -9,11 +9,12 @@ test('with the switch on, a workflow goes from the first draft to a waiting Rele
   const { api, data, path, git, visit } = await openFlow(t, { settings: { 'xdevAi.sdlc.verifyCommands': ['node check.cjs'] }, files: { 'check.cjs': "require('node:fs').accessSync('NEW.md');\n" } });
   await api('/api/accounts/add', { provider: 'claude', name: 'Two' });
   const page = await visit();
-  const { tab, say, state, yes, refused, run } = page;
+  const { tab, say, state, yes, choose, refused, run } = page;
   const [one, two] = await until(() => state().accounts.length === 2 && state().accounts.map(({ id }) => id), 'the accounts');
   say({ type: 'assignAll', account: one });
   await until(() => state().seats.Implement?.account === one, 'the seats');
   say({ type: 'workspace', action: 'autoApprove', on: true });
+  await choose(/^Everything up to Release$/);
   const asked = await yes(/^Turn on auto approve\?$/);
   assert.match(asked.payload.detail, /use the account of Lead.*their steps wait for you/, 'one account for every role');
   assert.deepEqual(asked.payload.buttons, ['Turn On']);

@@ -19,7 +19,7 @@ import type { PreflightFinding } from './squad-preflight';
 import type { TranscriptItem } from './squad-transcript';
 import { namedFirst } from './squad-codegraph';
 import {
-  cannotClose, editsFiles, escalationModes, parsePlanOutput, parseWorkerOutput, sameFolder, workerEffort, workerModel, type DroppedCommand, type WorkerActivity, type WorkerMode, type WorkerRequest
+  cannotClose, editsFiles, escalationModes, parsePlanOutput, PlanUnreadable, parseWorkerOutput, sameFolder, workerEffort, workerModel, type DroppedCommand, type WorkerActivity, type WorkerMode, type WorkerRequest
 } from './squad-worker';
 import type { FileChange, PushResult } from './squad-worktree';
 import { terminalProfileId, terminalProviders, type TerminalProfile, type TerminalProvider } from './terminal-profiles';
@@ -35,13 +35,14 @@ import {
   type ServicesConfig
 } from './squad-types';
 import { dataNote, knowledgeChanged, knowledgeUnchecked, knowledgeWithheld, readOnlyGitNote, roleInstructions, textOnly, workerText } from './squad-prompts';
+import { ownerCard } from './squad-owner';
 import {
-  approveStage, commentOnIssue, currentStage, draftStage, evidenceFileOf, keepEvidence, linkedRuns, onDidRelease, planStage, resetWorkflow, stageBy, stageRequest, startStage,
-  startWorkflow, startWorkflowFromSpec, submitStageDraft, traceRuns, verifyStage, withIssue, workflowReportOf
+  answerLead, approveStage, commentOnIssue, currentStage, draftStage, evidenceFileOf, keepEvidence, linkedRuns, onDidRelease, planStage, resetWorkflow, sendBack, stageBy, stageRequest, startStage,
+  type EarlierDraft, startIdea, startWorkflow, startWorkflowFromSpec, submitStageDraft, traceRuns, verifyStage, withIssue, workflowReportOf
 } from './squad-workflow';
 import {
   approve, assignPool, checkJobs, checkSetup, discard, holderState, parsePlan, poolCandidates, poolProfiles, recordPlan, requirePlan, setupFor, setupOf, startSetup,
-  submitPlan, untilStopped, watchSetup, forgetSetup
+  planFault, submitPlan, untilStopped, watchSetup, forgetSetup
 } from './squad-plan';
 import {
   activeRun, afterStep, briefFrom, checksFor, checkStep, closeRun, commitMessage, completeStep, currentStep, executeStep, finish, gateStep, noteProblem, requireNotChecking,
@@ -147,6 +148,10 @@ export class SquadChat {
     const plan = this.pendingPlan();
     const remote = this.remoteRun(inFlight);
     const options = this.options();
+    const chatBusy = this.working.has('') || Boolean(remote), busyRuns = this.busyRuns();
+    const workflowIssue = this.workflowIssue?.id === workflow?.id && this.workflowIssue?.step === workflow?.approved.length ? this.workflowIssue?.text : undefined;
+    const status = this.statusLine() ?? (remote ? `Another window is running: ${remote.status ?? 'a Squad step'}`
+      : inFlight ? 'The previous run was interrupted. Send a new message to continue.' : '');
     return {
       entries,
       chats: [
@@ -158,6 +163,7 @@ export class SquadChat {
       planApproval: options.planApproval,
       approver: options.approver,
       autoApprove: options.autoApprove,
+      requirementsWait: options.requirementsWait,
       accountPool: options.accountPool,
       onLimit: options.onLimit,
       /** How often a stopped step may continue its session; the view offers Continue below it. */
@@ -167,8 +173,9 @@ export class SquadChat {
       workflow,
       /** The stages of the current workflow: the version 2 stages, or the text stages of an older workflow. */
       workflowStages: stagesOf(workflow),
-      workflowIssue: this.workflowIssue?.id === workflow?.id && this.workflowIssue?.step === workflow?.approved.length
-        ? this.workflowIssue?.text : undefined,
+      workflowIssue,
+      /** The card at the top of the Workflow tab, in product owner mode only. */
+      owner: ownerCard(this, { chatBusy, busyRuns, status: this.active || remote ? status : '', issue: workflowIssue }),
       plan: plan && { id: plan.id, jobs: plan.jobs, repos: plan.repos, parallel: plan.parallel, preflight: this.setupOf(plan.id, false), budgetDefaultUsd: this.defaultBudget(),
         // The most a step may spend before a fix round or a continue starts (xdevAi.squad.stepMaxUsd), when set.
         ...(options.stepMaxUsd > 0 ? { stepMaxUsd: options.stepMaxUsd } : {}),
@@ -180,9 +187,9 @@ export class SquadChat {
       /** Anything at all is in flight, here or in another window. */
       busy: Boolean(this.active) || Boolean(remote),
       /** A chat request, a plan approval, or a workflow draft is in flight; steps of runs are not counted. */
-      chatBusy: this.working.has('') || Boolean(remote),
+      chatBusy,
       /** Runs with a step working now. Other runs can be started, finished, or reviewed meanwhile. */
-      busyRuns: this.busyRuns(),
+      busyRuns,
       /** Runs whose verify commands run now, in this window. */
       checkingRuns: [...this.verifying.keys()],
       /** Each piece of work in flight, with its live activity. */
@@ -191,8 +198,7 @@ export class SquadChat {
       remote: Boolean(remote),
       live: this.active?.live,
       metrics: squadMetrics(history ?? []),
-      status: this.statusLine() ?? (remote ? `Another window is running: ${remote.status ?? 'a Squad step'}`
-        : inFlight ? 'The previous run was interrupted. Send a new message to continue.' : '')
+      status
     };
   }
 
@@ -357,7 +363,13 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
         }
         run.signal.throwIfAborted();
         if (role === 'Lead') {
-          const report = parsePlanOutput(stdout);
+          let report: ReturnType<typeof parsePlanOutput>;
+          try {
+            report = parsePlanOutput(stdout);
+          } catch (error) {
+            if (error instanceof PlanUnreadable) await this.write(state => planFault(this, state, error.message, error.costUsd), run);
+            throw error;
+          }
           const plan = parsePlan(JSON.stringify(report), workers, repositories);
           const next: LeadSession | undefined = keepLead && report.sessionId ? {
             sessionId: report.sessionId, profileId: agent.id, revision: agent.revision, turns: (resumed?.turns ?? 0) + 1, context: contextKey,
@@ -814,6 +826,7 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
       planApproval: options.planApproval === 'auto' ? 'auto' : 'manual',
       approver: approvers.find(candidate => candidate === options.approver) ?? 'human',
       autoApprove: options.autoApprove === true,
+      requirementsWait: options.autoApprove === true && options.requirementsWait === true,
       accountPool: poolModes.find(candidate => candidate === options.accountPool) ?? 'role',
       poolAccounts: Array.isArray(options.poolAccounts) ? options.poolAccounts.filter(item => typeof item === 'string') : [],
       onLimit: options.onLimit === 'switch' ? 'switch' : 'stop',
@@ -1086,7 +1099,7 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
   runTree(id: unknown, repo?: unknown): { record: RunRecord & { trees: RunTree[] }; tree: RunTree } { return runTree(this, id, repo); }
   changes(id: unknown): Promise<(FileChange & { repo: string })[]> { return changes(this, id); }
   discardFile(id: unknown, file: unknown, repo?: unknown): Promise<void> { return discardFile(this, id, file, repo); }
-  requestChanges(id: unknown, textInput: unknown, repo?: unknown, accountInput?: unknown): Promise<void> { return requestChanges(this, id, textInput, repo, accountInput); }
+  requestChanges(id: unknown, textInput: unknown, repo?: unknown, accountInput?: unknown, from?: { role: string; active: ActiveRun }): Promise<void> { return requestChanges(this, id, textInput, repo, accountInput, from); }
   /** @internal */ gateBy(origin: GateOrigin, folder: string | undefined, names?: Map<string, Promise<string | undefined>>): Promise<Pick<RunGate, 'by' | 'from' | 'client' | 'auto' | 'via'>> { return gateBy(this, origin, folder, names); }
   /** @internal */ repoFolder(id: string, repo: string): string | undefined { return repoFolder(this, id, repo); }
   recordPush(id: string, repo: string, result: PushResult, origin?: GateOrigin): Promise<void> { return recordPush(this, id, repo, result, origin); }
@@ -1099,14 +1112,17 @@ Return only a JSON object with a "reply" string and a "tasks" array. Each task h
   // The SDLC workflow: squad-workflow.ts.
   /** @internal */ stageBy(by: string | undefined, from: GateFrom, via?: StageRecord['via']): Promise<Pick<StageRecord, 'person' | 'from' | 'via'>> { return stageBy(this, by, from, via); }
   startWorkflow(input: unknown, issueInput?: unknown, options?: { client?: boolean }): Promise<void> { return startWorkflow(this, input, issueInput, options); }
+  startIdea(input: unknown, issueInput?: unknown): Promise<StartedRun> { return startIdea(this, input, issueInput); }
   startWorkflowFromSpec(source: SpecSource | string, input?: unknown, options?: { client?: boolean }): Promise<void> { return startWorkflowFromSpec(this, source, input, options); }
   submitStageDraft(id: unknown, step: unknown, input: unknown): Promise<void> { return submitStageDraft(this, id, step, input); }
-  approveStage(id: unknown, step: unknown, input: unknown, approval?: { draft: string; signal: AbortSignal }, options?: { override?: boolean; by?: string; from?: GateFrom; via?: StageRecord['via']; auto?: boolean }): Promise<void> { return approveStage(this, id, step, input, approval, options); }
+  approveStage(id: unknown, step: unknown, input: unknown, approval?: { draft: string; signal: AbortSignal }, options?: { override?: boolean; by?: string; from?: GateFrom; via?: StageRecord['via']; auto?: boolean; answers?: unknown; goOn?: boolean }): Promise<void> { return approveStage(this, id, step, input, approval, options); }
   /** @internal */ commentOnIssue(workflowId: string, kind: 'release' | 'mergeRequest', body: string): Promise<void> { return commentOnIssue(this, workflowId, kind, body); }
   resetWorkflow(id: unknown): Promise<void> { return resetWorkflow(this, id); }
-  stageRequest(id: unknown, step: unknown): { instruction: string; brief: string; approved: { stage: string; result: string }[]; skills: Pick<Skill, 'name' | 'instructions'>[]; memory?: string[]; requirements?: { id: string; text: string }[]; runs?: TraceRun[]; checks?: VerifyCheck[] } { return stageRequest(this, id, step); }
-  draftStage(id: unknown, step: unknown, signal?: AbortSignal, options?: { client?: boolean }): Promise<StartedRun> { return draftStage(this, id, step, signal, options); }
-  /** @internal */ startStage(id: unknown, step: unknown, signal?: AbortSignal): Promise<StartedRun> { return startStage(this, id, step, signal); }
+  answerLead(id: unknown, step: unknown, answer: unknown): Promise<StartedRun> { return answerLead(this, id, step, answer); }
+  sendBack(id: unknown, step: unknown, said?: { draft?: unknown; answers?: unknown; comment?: unknown }): Promise<StartedRun> { return sendBack(this, id, step, said); }
+  stageRequest(id: unknown, step: unknown, earlier?: EarlierDraft): { instruction: string; brief: string; approved: { stage: string; result: string }[]; decisions?: { question: string; answer: string }[]; personSaid?: string[]; earlier?: EarlierDraft; skills: Pick<Skill, 'name' | 'instructions'>[]; memory?: string[]; requirements?: { id: string; text: string }[]; runs?: TraceRun[]; checks?: VerifyCheck[] } { return stageRequest(this, id, step, earlier); }
+  draftStage(id: unknown, step: unknown, signal?: AbortSignal, options?: { client?: boolean; earlier?: EarlierDraft }): Promise<StartedRun> { return draftStage(this, id, step, signal, options); }
+  /** @internal */ startStage(id: unknown, step: unknown, signal?: AbortSignal, earlier?: EarlierDraft): Promise<StartedRun> { return startStage(this, id, step, signal, earlier); }
   planStage(id: unknown, step: unknown, signal?: AbortSignal): Promise<StartedRun> { return planStage(this, id, step, signal); }
   verifyStage(id: unknown, step: unknown, signal?: AbortSignal): Promise<StartedRun> { return verifyStage(this, id, step, signal); }
   onDidRelease(listener: (workflowId: string) => void): { dispose(): void } { return onDidRelease(this, listener); }

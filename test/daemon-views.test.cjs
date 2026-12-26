@@ -5,6 +5,7 @@ const { JSDOM } = require('jsdom');
 const { squadPage } = require('../dist/squad-html.js');
 const { kanbanPage } = require('../dist/kanban.js');
 const { viewPage } = require('../dist/daemon/views.js');
+const { viewStateLimit } = require('../dist/daemon/view-bridge.js');
 const { open } = require('./daemon-page.cjs');
 
 const scripts = { squad: ['squad-chat.js', 'squad-workspace.js', 'squad.js'], board: ['kanban.js'] };
@@ -49,6 +50,7 @@ test('the bridge gives the API once, with the state and the theme of the address
   assert.equal(api.getState().view, 'mcp');
   assert.deepEqual(api.setState({ view: 'chat' }), { view: 'chat' });
   assert.equal(api.getState().view, 'chat');
+  assert.equal(api.stateLimit, viewStateLimit, 'the view knows what the page keeps');
   assert.throws(() => window.acquireVsCodeApi(), /already been acquired/);
   window.close();
   for (const hash of ['', '#state=%7Bbroken&theme=other']) {

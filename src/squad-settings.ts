@@ -177,7 +177,7 @@ export function squadSettings(host: SettingsHost) {
   }
 
   /** `xdevAi.squad.autoApprove`, else `xdevAi.squad.planApproval` and `xdevAi.squad.approver`; unset or unknown values leave every decision to the user. */
-  function approval(): Pick<SquadOptions, 'planApproval' | 'approver' | 'autoApprove'> {
+  function approval(): Pick<SquadOptions, 'planApproval' | 'approver' | 'autoApprove' | 'requirementsWait'> {
     return approvalSettings(key => host.settings.get(`xdevAi.squad.${key}`));
   }
 

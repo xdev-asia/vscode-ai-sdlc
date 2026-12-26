@@ -135,6 +135,8 @@ export interface SquadOptions {
   approver: Approver;
   /** The stages of a workflow and the two MCP approvals go on without a person (xdevAi.squad.autoApprove). It brings `planApproval` 'auto' and the approver 'ai'. */
   autoApprove?: boolean;
+  /** Product owner mode (xdevAi.squad.autoApprove `afterRequirements`): `autoApprove`, but a person approves the Requirements stage. */
+  requirementsWait?: boolean;
   /** 'role' uses each role's account; the others spread worker steps over the account pool. */
   accountPool: PoolMode;
   /** Account names or ids in the pool; empty uses every Claude Code account. A Codex account is in the pool only when named. */
@@ -228,6 +230,8 @@ export interface StepFix {
   /** Which fix round of the step this is, from 1. */
   round: number;
   failed: { command: string; exit_code: number | null; output_tail: string }[];
+  /** What a review asks for, instead of failed checks: the one more try of product owner mode. */
+  review?: string;
 }
 
 /** One raise of a retry (xdevAi.squad.escalateOnRetry), recorded on the step: effort or model `from` one value `to` another. */
@@ -270,10 +274,14 @@ export const parallelLimit = 8;
 
 /**
  * Reads the settings that let a run go on without the user. Automation is opt-in: a value that is
- * unset or unknown means the user approves each plan and starts each step. `autoApprove` decides the other two.
+ * unset or unknown means the user approves each plan and starts each step. `autoApprove` decides the other two; `true` is what
+ * builds before its three values wrote, and counts as `all`.
  */
-export function approvalSettings(read: (key: 'planApproval' | 'approver' | 'autoApprove') => unknown): Pick<SquadOptions, 'planApproval' | 'approver' | 'autoApprove'> {
-  if (read('autoApprove') === true) return { planApproval: 'auto', approver: 'ai', autoApprove: true };
+export function approvalSettings(read: (key: 'planApproval' | 'approver' | 'autoApprove') => unknown): Pick<SquadOptions, 'planApproval' | 'approver' | 'autoApprove' | 'requirementsWait'> {
+  const mode = read('autoApprove');
+  if (mode === true || mode === 'all' || mode === 'afterRequirements') {
+    return { planApproval: 'auto', approver: 'ai', autoApprove: true, ...(mode === 'afterRequirements' ? { requirementsWait: true } : {}) };
+  }
   const approver = read('approver');
   return {
     planApproval: read('planApproval') === 'auto' ? 'auto' : 'manual',
@@ -281,12 +289,19 @@ export function approvalSettings(read: (key: 'planApproval' | 'approver' | 'auto
   };
 }
 
+/** How the summary of a step begins that a Stop ended. */
+export const stoppedText = 'Step stopped.';
+
 export type GateVerdict = 'pass' | 'changes';
 
 export interface StepGate {
   verdict: GateVerdict;
   reason: string;
   by: string;
+  /** The account that did the step reviewed it, in a new session (product owner mode). */
+  sameAccount?: boolean;
+  /** No review came of it: the reviewer failed, gave no verdict, or could not see all of the changes. It says nothing about the work. */
+  failed?: boolean;
   /** What this review cost, in USD, when a Claude Code reviewer reported it. */
   costUsd?: number;
   /** The tokens of this review, when the reviewer reported all four counts. */
@@ -300,6 +315,8 @@ export interface RunStep extends Job {
   summary?: string;
   files?: string[];
   gate?: StepGate;
+  /** The reviews before the last one that asked for changes, each followed by one more try (product owner mode). */
+  reviews?: StepGate[];
   /** Total time spent running the step, in milliseconds. */
   ms?: number;
   attempts?: number;
@@ -334,7 +351,7 @@ export interface RunStep extends Job {
   /** The verify commands after the step's last run (xdevAi.squad.stepChecks); cleared when the step runs again. */
   checks?: StepChecks;
   /** The failures a fix round that stopped (timeout, budget, crash) was working on, and its round: a continue of the step gets them again. */
-  fixPending?: { failed: StepFix['failed']; round: number };
+  fixPending?: { failed: StepFix['failed']; round: number; review?: string };
   /** Untracked files the step left in its worktree that its worker did not report and that were not there before it (at most 50). */
   unreported?: string[];
   /** Fix rounds the step had: runs that resumed its session with only the failed checks. They count in `attempts` too. */

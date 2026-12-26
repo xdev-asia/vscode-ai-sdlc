@@ -10,6 +10,7 @@ import { roles, SquadStore, type Role } from './squad';
 import { guardDelivery, repoName, type DeliveryGuard } from './run-check';
 import { cannotStopText } from './command-agreement';
 import { workspaceCommands } from './command-agreement-read';
+import { personHere } from './squad-auto';
 import { disposableRun, runName, settledAt, SquadChat, webBy, type DeliveryPlan, type GateOrigin, type RunRecord, type RunTree, type SquadDelivery, type SquadStorage, type SkillSyncResult, type SquadMcpServers, type TerminalKnowledge } from './squad-chat';
 import type { UsageStatus } from './usage-status';
 import { allEnvFiles } from './squad-env';
@@ -1522,9 +1523,10 @@ export class SquadController implements MessageView, BoardView, HostView {
         const snapshot = this.teamChat.snapshot();
         return { runs: snapshot.runs, plan: snapshot.plan, busyRuns: snapshot.busyRuns, workflow: snapshot.workflow };
       },
-      approvals: () => {
+      approvals: action => {
         const mode = this.host.settings.get<string>('xdevAi.squad.team.teammateApprovals');
-        return (['ask', 'apply', 'ignore'] as const).find(value => value === mode) ?? 'ask' satisfies TeammateApprovals;
+        const set: TeammateApprovals = (['ask', 'apply', 'ignore'] as const).find(value => value === mode) ?? 'ask';
+        return set === 'apply' && action?.kind === 'approveStage' && personHere(this.teamChat) ? 'ask' : set;
       },
       ask: async (_action, summary) => {
         const apply = 'Apply';
