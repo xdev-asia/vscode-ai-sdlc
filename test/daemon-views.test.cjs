@@ -16,7 +16,7 @@ test('/view/squad and /view/board are sandboxed, and the bridge and the theme co
     const response = await fetch(`http://127.0.0.1:${daemon.port}/view/${name}`);
     const html = await response.text();
     const csp = response.headers.get('content-security-policy');
-    assert.match(csp, /^sandbox allow-scripts; default-src 'none';/);
+    assert.match(csp, /^sandbox allow-scripts allow-forms; default-src 'none'; form-action 'none';/);
     const nonce = /'nonce-([^']+)'/.exec(csp)[1];
     assert.equal(html.match(/<script/g).length, files.length + 1);
     assert.equal(html.split(`<script nonce="${nonce}"`).length, files.length + 2, 'every script has the nonce of the header');

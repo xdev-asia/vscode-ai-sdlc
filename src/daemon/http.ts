@@ -107,9 +107,12 @@ export function shellCsp(port: number, ptyPort?: number): string {
   return `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ${connect}; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 }
 
-/** The CSP of a view frame, as part 3.4 gives it: sandboxed, opaque origin, scripts by nonce and from /media/. */
+/**
+ * The CSP of a view frame, as part 3.4 gives it: sandboxed, opaque origin, scripts by nonce and from /media/. Without `allow-forms`
+ * a browser fires no submit event, and the buttons of the views' forms do nothing; `form-action 'none'` keeps a form from sending anything.
+ */
 export function viewCsp(port: number, nonce: string): string {
-  return `sandbox allow-scripts; default-src 'none'; script-src 'nonce-${nonce}' http://127.0.0.1:${port}/media/; style-src http://127.0.0.1:${port}/media/`;
+  return `sandbox allow-scripts allow-forms; default-src 'none'; form-action 'none'; script-src 'nonce-${nonce}' http://127.0.0.1:${port}/media/; style-src http://127.0.0.1:${port}/media/`;
 }
 
 const mediaTypes: Record<string, string> = {

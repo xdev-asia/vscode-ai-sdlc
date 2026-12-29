@@ -462,9 +462,9 @@ describe('CSP and headers (minor: CSP as the spec says)', () => {
     const csp = one.headers['content-security-policy'];
     const nonce = /'nonce-([^']+)'/.exec(csp)[1];
     assert.equal(csp, viewCsp(server.port, nonce));
-    assert.equal(csp, `sandbox allow-scripts; default-src 'none'; script-src 'nonce-${nonce}' http://127.0.0.1:${server.port}/media/; style-src http://127.0.0.1:${server.port}/media/`);
+    assert.equal(csp, `sandbox allow-scripts allow-forms; default-src 'none'; form-action 'none'; script-src 'nonce-${nonce}' http://127.0.0.1:${server.port}/media/; style-src http://127.0.0.1:${server.port}/media/`);
     assert.notEqual(csp, two.headers['content-security-policy']);
-    assert.doesNotMatch(csp, /allow-same-origin|allow-popups|allow-forms|allow-top-navigation/);
+    assert.doesNotMatch(csp, /allow-same-origin|allow-popups|allow-top-navigation/);
   });
 
   test('the shell CSP lets the page reach the pty host port when one is known', () => {

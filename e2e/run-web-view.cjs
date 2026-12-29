@@ -84,7 +84,9 @@ async function main() {
       if (method === 'Runtime.exceptionThrown') problems.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
       // This daemon runs without a pty host, so its Terminals page gets a 503; and the page has no favicon.
       const known = /\/(favicon\.ico|api\/terminals)$/.test(params?.entry?.url ?? '');
-      if (method === 'Log.entryAdded' && params.entry.level === 'error' && !known) problems.push(`${params.entry.text} ${params.entry.url ?? ''}`);
+      // The form that is submitted on purpose below, to see that it is refused.
+      const refused = /form-action 'none'/.test(params?.entry?.text ?? '');
+      if (method === 'Log.entryAdded' && params.entry.level === 'error' && !known && !refused) problems.push(`${params.entry.text} ${params.entry.url ?? ''}`);
       if (method === 'Target.attachedToTarget' && params.targetInfo.type === 'iframe') { frames.push(params.sessionId); void watch(params.sessionId); }
     });
     const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
@@ -116,6 +118,24 @@ async function main() {
     assert.equal(await run('document.documentElement.dataset.theme', squad), 'dark');
     assert.equal(await run('getComputedStyle(document.body).backgroundColor', squad), 'rgb(21, 22, 26)', 'the theme sheet is used');
     await shot('squad-dark');
+
+    // A browser fires no submit event in a sandbox without allow-forms: then Send and every other form of the view do nothing.
+    // Each form is submitted as its button does it, and none may send anything to an address by itself.
+    const forms = await run(`(() => {
+      const fired = [], all = [...document.forms];
+      const take = event => { event.preventDefault(); event.stopImmediatePropagation(); fired.push(event.target.id); };
+      window.addEventListener('submit', take, true);
+      for (const form of all) { form.noValidate = true; form.requestSubmit(); }
+      window.removeEventListener('submit', take, true);
+      for (const form of all) form.noValidate = false;
+      return { all: all.map(form => form.id), fired };
+    })()`, squad);
+    assert.ok(forms.all.includes('chat-composer'), JSON.stringify(forms));
+    assert.deepEqual(forms.fired, forms.all, 'every form of the view is submitted');
+    assert.equal(await run(`new Promise(done => {
+      document.addEventListener('securitypolicyviolation', event => done(event.effectiveDirective), { once: true });
+      const form = document.body.appendChild(document.createElement('form')); form.action = '/view/board'; form.submit(); form.remove(); setTimeout(() => done('sent'), 2000);
+    })`, squad), 'form-action', 'a form sends nothing by itself');
 
     // A tab of the view, and a button whose action opens a dialog of the page.
     await run(`document.getElementById('show-mcp').click()`, squad);

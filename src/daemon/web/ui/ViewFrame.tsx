@@ -91,7 +91,7 @@ export function ViewFrame({ view, project, shown, theme }: { view: FrameView; pr
   return (
     <>
       {error ? <Banner tone="danger" title={`The ${titles[view]} of this project did not open`}>{error}</Banner> : null}
-      <iframe ref={frame} className="app-view" title={titles[view]} sandbox="allow-scripts" src={address} />
+      <iframe ref={frame} className="app-view" title={titles[view]} sandbox="allow-scripts allow-forms" src={address} />
     </>
   );
 }

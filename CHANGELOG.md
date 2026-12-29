@@ -36,6 +36,7 @@
 
 ### Fixed
 
+- **The forms of Squad work in the page of the standalone daemon.** **Send** in the chat, the start and the approval of a workflow, the role's settings, the hand-off, skills, notes, and the MCP port did nothing there: the browser held them back. A form still cannot send anything to an address.
 - **A plan approved on the operations web right after it was made is no longer refused with “What was approved changed on this computer”.** Its setup check was still running, and the end of the check changed the plan. The plan shows on the web when the check is done, within about a second.
 - **Two windows of one computer with the same repository no longer take each other's runs for removed** on the operations web, nor each other's approvals.
 - **A run shows once on the operations web when its folder gets a git remote, or another one.** It stayed under the old project too, and its cost counted twice.
