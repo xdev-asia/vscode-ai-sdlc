@@ -72,7 +72,7 @@ async function open({ settings = { autoApprove: true }, answer = () => undefined
   const auto = () => audited.filter(entry => entry.action === 'auto_approve').map(entry => entry.details);
   /** The same project in a window that opens now. */
   const reopened = () => new SquadChat(storage, accounts, squad, () => {}, host);
-  const api = { chat, reopened, storage, settings, requests, checks, changelogs, commits, audited, auto, workflow, stage, texts, quiet, draft };
+  const api = { chat, squad, reopened, storage, settings, requests, checks, changelogs, commits, audited, auto, workflow, stage, texts, quiet, draft };
   await chat.startWorkflow('Add a health endpoint');
   return api;
 }

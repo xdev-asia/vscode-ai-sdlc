@@ -1,14 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Banner, Button, EmptyState, PageHeader, Select } from '@xdev-asia/ui';
 import type { ProjectsAnswer } from '../api-types';
+import { viewStateLimit } from '../../view-bridge';
 import { answerType, passes, type FrameView } from '../view-messages';
 import { Loaded, useApi, useLoad } from './common';
 import { useLink } from './link';
 
 /** What `setState` of a view kept, for the next time its frame loads (a tab of the Squad view, a role). */
 const kept = new Map<string, string>();
-/** A state longer than this is not kept: it travels in the fragment of the frame's address. */
-const stateLimit = 4096;
 
 const lost = 'The connection to xDev AI was lost before this ended. It may still have been done: look at it before you try again.';
 
@@ -61,7 +60,7 @@ export function ViewFrame({ view, project, shown, theme }: { view: FrameView; pr
       if (!frame.current || event.source !== frame.current.contentWindow || !event.data) return;
       if (event.data.xdev === 'state') {
         const state = JSON.stringify(event.data.state ?? null);
-        if (state.length <= stateLimit) kept.set(key, state);
+        if (state.length <= viewStateLimit) kept.set(key, state);
         return;
       }
       const message = event.data.message;

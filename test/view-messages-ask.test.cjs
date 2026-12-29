@@ -28,8 +28,8 @@ const table = {
   },
   workspace: {
     asks: ['override', 'reset', 'saveSkill', 'removeSkill', 'syncFolder', 'syncProfiles', 'removeMemory', 'removeArtifact', 'addArtifact', 'autoApprove'],
-    inside: ['start', 'approve', 'draft', 'plan', 'verify', 'addMemory', 'pinMemory', 'editMemory', 'moveMemory', 'setTool'],
-    free: ['report', 'stop', 'copy', 'dismissGone', 'openArtifact', 'openArtifactLink', 'manageMcp', 'nativeTools', 'nativeSkills']
+    inside: ['start', 'approve', 'sendBack', 'answerLead', 'draft', 'plan', 'verify', 'addMemory', 'pinMemory', 'editMemory', 'moveMemory', 'setTool'],
+    free: ['report', 'evidence', 'stop', 'copy', 'dismissGone', 'openArtifact', 'openArtifactLink', 'manageMcp', 'nativeTools', 'nativeSkills']
   },
   mcp: { asks: ['setup', 'set', 'rotate'], inside: [], free: ['start', 'stop', 'restart', 'copy', 'audit'] },
   project: { asks: ['saveSetting', 'applyPreset', 'addMcp', 'removeMcp', 'cleanStorage', 'reviewCommands', 'withdrawCommands', 'disconnectWeb'], inside: [], free: ['editSettings', 'openMcpFile', 'checkStorage',
@@ -116,7 +116,7 @@ const cases = {
   workspace: {
     override: { message: { id: 'w1', step: 0 }, does: 'approveStage' },
     // Turning it off asks nothing: squad-auto-switch.test.cjs.
-    autoApprove: { message: { on: true }, does: 'settings.update' },
+    autoApprove: { message: { on: true }, yes: { pick: items => items[0], notify: agree }, does: 'settings.update' },
     reset: { message: { id: 'w1' }, does: 'resetWorkflow' },
     saveSkill: { message: { name: 'Review', description: 'How to review', instructions: 'Look.', enabled: true }, does: 'syncProfiles', refusal: /The skill was not saved/ },
     removeSkill: { message: {}, before: async ({ controller }) => { await controller.teamChat.customizations.saveSkill({ name: 'Old', description: 'Old skill', instructions: 'x', enabled: true }); return { id: controller.teamChat.customizations.read().skills[0].id }; }, does: 'syncProfiles' },

@@ -89,6 +89,14 @@ One daemon per person holds Squad, the terminals and MCP; the web page, the desk
 - W4: the VS Code extension as a window onto the daemon.
 - W5: the daemon starts with the computer, on Linux first. Asked for by the reviewer on 2026-12-23. Spec: `docs/specs/2026-12-23-service-install-design.md`.
 
+## Phase P: The person as product owner (approved 2026-12-24)
+
+Asked for by the reviewer on 2026-12-23: they give the idea and settle it, and the agents carry it out as one team. Each line gets its own spec, in this order.
+
+- P1: product owner mode. The person approves the requirements and the release; reviews and checks pass the gates between. Spec: `docs/specs/2026-12-24-product-owner-mode-design.md`, approved 2026-12-24; plan: `docs/specs/2026-12-24-product-owner-mode-plan.md`.
+- P2: approve from a Telegram Mini App, on top of V4 and V5.
+- P3: the knowledge repository shown as a wiki with OpenWiki.
+
 A request that is not on this page gets a line here, approved by the reviewer, before its spec.
 
 ## Built or specified outside the phases (recorded 2026-12-22)

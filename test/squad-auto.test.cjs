@@ -7,12 +7,14 @@ const { documentOf, open, report } = require('./auto-flow.cjs');
 
 const limit = { timeout: 30_000 };
 
-test('approvalSettings: the switch brings automatic plans and the AI approver, and only true turns it on', () => {
+test('approvalSettings: the switch brings automatic plans and the AI approver, and only its two values and the true of before turn it on', () => {
   const read = values => approvalSettings(key => values[key]);
   assert.deepEqual(read({}), { planApproval: 'manual', approver: 'human' });
   assert.deepEqual(read({ autoApprove: true, planApproval: 'manual', approver: 'human' }), { autoApprove: true, planApproval: 'auto', approver: 'ai' });
   assert.deepEqual(read({ planApproval: 'auto', approver: 'ai+human' }), { planApproval: 'auto', approver: 'ai+human' });
-  for (const value of ['true', 1, {}, null]) assert.equal(read({ autoApprove: value }).autoApprove, undefined, JSON.stringify(value));
+  assert.deepEqual(read({ autoApprove: 'all' }), read({ autoApprove: true }));
+  assert.deepEqual(read({ autoApprove: 'afterRequirements', approver: 'human' }), { autoApprove: true, requirementsWait: true, planApproval: 'auto', approver: 'ai' });
+  for (const value of ['off', false, 'true', 'All', 1, {}, null]) assert.equal(read({ autoApprove: value }).autoApprove, undefined, JSON.stringify(value));
 });
 
 test('1: with the switch off a draft waits, and so does every stage after it', limit, async () => {

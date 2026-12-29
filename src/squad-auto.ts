@@ -17,14 +17,16 @@ interface Goes {
 interface Going {
   /** The stages that go on now in this window. */
   work?: Promise<void>;
-  /** Build ended while the stages were going on, after they last read the workflow. */
+  /** Build ended, or the person approved the requirements, while the stages were going on, after they last read the workflow. */
   again?: { id: string; goes: Goes };
+  /** How many pieces of work are about to begin or have just ended here, see `inOneGo`. */
+  soon: number;
   /** The drafts that ended in this window and wait, by workflow and stage. The stages go on from no other draft. */
   readonly drafts: Set<string>;
 }
 const goings = new WeakMap<SquadChat, Going>();
 function of(chat: SquadChat): Going {
-  const found = goings.get(chat) ?? { drafts: new Set<string>() };
+  const found = goings.get(chat) ?? { soon: 0, drafts: new Set<string>() };
   goings.set(chat, found);
   return found;
 }
@@ -56,6 +58,7 @@ export function runWaits(record: RunRecord): string | undefined {
   const lost = record.trees?.find(tree => tree.files === undefined);
   if (lost) return `The work of ${name} in ${repoName(lost.target)} is not committed.`;
   if (last?.status !== 'done' || last.marked || last.gate?.verdict === 'pass') return;
+  if (last.gate?.failed) return `The AI review failed for ${last.role} in ${name}.`;
   return last.gate ? `The review of ${last.role} in ${name} asks for changes.` : `${last.role} in ${name} has not been reviewed.`;
 }
 
@@ -71,10 +74,23 @@ function checksWait(chat: SquadChat, workflow: Workflow): string | undefined {
   }
 }
 
-/** Why the setting is not the yes to the draft that waits, and a person is asked; undefined when it is. */
-export function whyPerson(chat: SquadChat, workflow: Workflow): string | undefined {
+/** The first stage says what is built. In product owner mode (xdevAi.squad.autoApprove `afterRequirements`) a person settles it. */
+export const ownerSettles = (chat: SquadChat, workflow: Workflow, owner = chat.options().requirementsWait): boolean => owner === true && !workflow.approved.length;
+
+/**
+ * With the switch on, the stages it leaves to a person are left to the one here: a teammate's yes to them is asked for, also when
+ * `xdevAi.squad.team.teammateApprovals` says `apply`, which a repository may set for everyone who opens it.
+ */
+export function personHere(chat: SquadChat): boolean {
+  const { workflow } = chat.read(), stage = workflowStage(workflow);
+  return chat.options().autoApprove === true && Boolean(workflow && stage) && (isRelease(stage!) || ownerSettles(chat, workflow!));
+}
+
+/** Why the setting is not the yes to the draft that waits, and a person is asked; undefined when it is. `owner`: product owner mode is on. */
+export function whyPerson(chat: SquadChat, workflow: Workflow, owner = chat.options().requirementsWait): string | undefined {
   const stage = workflowStage(workflow);
   if (stage && isRelease(stage)) return 'A person approves the Release stage.';
+  if (ownerSettles(chat, workflow, owner)) return `${workflow.doubt ? `${workflow.doubt} ` : ''}You approve the requirements.`;
   return workflow.doubt ?? (stage?.kind === 'verify' && passed(workflow) ? checksWait(chat, workflow) : undefined);
 }
 
@@ -122,6 +138,32 @@ export async function buildDone(chat: SquadChat, id: string, stop: AbortSignal):
   else goOn(chat, id, goes);
 }
 
+/** A person said yes in product owner mode, and the team works from here. `goes` is of the moment before the yes was kept. */
+export function goOnAfterYes(chat: SquadChat, id: string, goes: Goes): void {
+  const going = of(chat);
+  if (!goes() || chat.read().workflow?.client) return;
+  if (going.work) going.again = { id, goes };
+  else goOn(chat, id, goes);
+}
+
+/**
+ * Does `work`, which saves something and then begins what follows. Between the two nothing works yet, and what a page reads in that
+ * moment is not the person's turn.
+ */
+export async function inOneGo<T>(chat: SquadChat, work: () => Promise<T>): Promise<T> {
+  const going = of(chat);
+  going.soon++;
+  try {
+    return await work();
+  } finally {
+    going.soon--;
+    chat.changed();
+  }
+}
+
+/** The stages go on now in this window, also in the moment between two of them. */
+export const goesOn = (chat: SquadChat): boolean => Boolean(of(chat).work) || of(chat).soon > 0;
+
 /** Resolves when the stages that go on now have stopped. For the tests. */
 export async function settled(chat: SquadChat): Promise<void> {
   while (of(chat).work) await of(chat).work;
@@ -133,6 +175,7 @@ function goOn(chat: SquadChat, id: string, goes: Goes, ready?: number): void {
   // Who pressed Stop needs no reason why it stopped.
   going.work = stages(chat, id, ready, goes).catch(error => goes.stop.aborted ? undefined : pause(chat, error)).finally(() => {
     going.work = undefined;
+    chat.changed();
     const { again } = going;
     going.again = undefined;
     if (again) goOn(chat, again.id, again.goes);
@@ -143,7 +186,8 @@ function goOn(chat: SquadChat, id: string, goes: Goes, ready?: number): void {
 async function stages(chat: SquadChat, id: string, ready: number | undefined, goes: Goes): Promise<void> {
   for (;;) {
     await chat.idle();
-    of(chat).again = undefined;
+    // A round for a draft can end without a look at what follows, so what waits for that look is kept.
+    if (ready === undefined) of(chat).again = undefined;
     const { workflow, plan } = chat.read(), stage = workflowStage(workflow);
     if (!goes() || !workflow || !stage || workflow.id !== id) return;
     const step = workflow.approved.length;
@@ -169,6 +213,11 @@ async function approveReady(chat: SquadChat, id: string, step: number, goes: Goe
   if (!goes() || !of(chat).drafts.has(keyOf(id, step)) || !workflow?.draft || !stage || workflow.id !== id || workflow.approved.length !== step || isRelease(stage)) return false;
   if (stage.kind === 'verify' && !passed(workflow)) return false;
   const why = whyPerson(chat, workflow);
+  // In product owner mode this is where the person comes in, and no pause.
+  if (why && ownerSettles(chat, workflow) && !workflow.doubt) {
+    await chat.write(state => { state.entries.push({ author: 'Squad', text: 'The requirements are ready. Read them in Workflow, answer the questions, and approve them to start the work.' }); });
+    return false;
+  }
   if (why) {
     await pause(chat, new Error(why));
     return false;
@@ -180,13 +229,17 @@ async function approveReady(chat: SquadChat, id: string, step: number, goes: Goe
 const passed = ({ checks }: Workflow) => Boolean(checks?.length) && checks!.every(check => check.ok);
 
 async function pause(chat: SquadChat, error: unknown): Promise<void> {
-  const text = `Auto approve paused: ${error instanceof Error ? error.message : 'unknown error'} Continue in Workflow.`;
+  const why = error instanceof Error ? error.message : 'unknown error', text = `Auto approve paused: ${why} Continue in Workflow.`;
   await chat.write(state => { state.entries.push({ author: 'Squad', text }); }).catch(() => undefined);
+  // The stage that waits says why too. One with a draft or a plan has that to show.
+  const { workflow } = chat.read();
+  if (workflow && !workflow.draft && !workflow.planId) chat.workflowIssue = { id: workflow.id, step: workflow.approved.length, text: why };
 }
 
 /** The run a stage started, with what auto approve does when it ends. */
 export function thenReady(chat: SquadChat, started: StartedRun, id: string, step: number, client: boolean, goes: Goes): StartedRun {
-  return { finished: started.finished.then(async entries => {
+  return { finished: inOneGo(chat, async () => {
+    const entries = await started.finished;
     await stageReady(chat, id, step, client, goes);
     return entries;
   }) };

@@ -172,7 +172,7 @@ export async function receiveViewMessage(view: MessageView, input: unknown): Pro
         return;
       }
       case 'discard': return view.teamChat.discard(message.id);
-      case 'stop': return view.teamChat.cancel(typeof message.id === 'string' && message.id ? message.id : undefined);
+      case 'stop': return stopWork(view.teamChat, typeof message.id === 'string' && message.id ? message.id : undefined);
       case 'autoApproveOff': return setAutoApprove(view.host, view.teamChat, false);
       case 'newChat': return view.teamChat.newChat();
       case 'openChat': return view.teamChat.openChat(message.id);
@@ -365,13 +365,28 @@ export async function moveMemoryNotes(squad: SquadChat, ui: Pick<HostUi, 'notify
   return result;
 }
 
+/** Stops the work of this window; work in another one is stopped there, and the person who pressed is told. */
+function stopWork(squad: SquadChat, id?: string): void {
+  if (squad.snapshot().remote) throw new Error('This work is in another window. Press Stop there.');
+  squad.cancel(id);
+}
+
 async function updateWorkflowOrCustomizations(view: MessageView, message: Record<string, unknown>): Promise<void> {
   const squad = view.teamChat;
   const { ui, commands } = view.host;
   const { id, step } = message;
   switch (message.action) {
-    case 'start': return squad.startWorkflow(message.brief, message.issue);
-    case 'approve': return squad.approveStage(id, step, message.output);
+    case 'start':
+      if (squad.snapshot().requirementsWait) await squad.startIdea(message.brief, message.issue);
+      else await squad.startWorkflow(message.brief, message.issue);
+      return;
+    case 'approve': return squad.approveStage(id, step, message.output, undefined, { answers: message.answers, goOn: message.goOn === true });
+    case 'answerLead':
+      await squad.answerLead(id, step, message.answer);
+      return;
+    case 'sendBack':
+      await squad.sendBack(id, step, { draft: message.output, answers: message.answers, comment: message.comment });
+      return;
     case 'override': {
       const checks = squad.snapshot().workflow?.checks ?? [];
       const failed = checks.filter(check => !check.ok).length;
@@ -387,13 +402,16 @@ async function updateWorkflowOrCustomizations(view: MessageView, message: Record
       await squad.draftStage(id, step);
       return;
     case 'report': return view.openWorkflowReport();
-    case 'stop': return squad.cancel();
+    case 'evidence': return ui.showText(squad.evidenceFile().markdown, { language: 'markdown', title: 'Evidence file', preview: false });
+    case 'stop': return stopWork(squad);
     case 'autoApprove': return setAutoApprove(view.host, squad, message.on === true);
     case 'copy': {
       await squad.memory.reload();
-      const { instruction, brief, approved, skills } = squad.stageRequest(id, step);
+      const { instruction, brief, approved, decisions = [], personSaid = [], skills } = squad.stageRequest(id, step);
       const text = [instruction, `Project brief\n${brief}`,
         ...approved.map(result => `${result.stage} · approved\n${result.result}`),
+        ...(decisions.length ? [`Settled with the user\n${decisions.map(({ question, answer }) => `- ${question} → ${answer}`).join('\n')}`] : []),
+        ...(personSaid.length ? [`What the person wrote, in their own words\n${personSaid.map(text => `- ${text}`).join('\n')}`] : []),
         ...skills.map(skill => `${skill.name}\n${skill.instructions}`)].join('\n\n');
       return ui.copy(text);
     }

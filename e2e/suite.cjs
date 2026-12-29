@@ -44,25 +44,28 @@ exports.run = async () => {
 
   await mainStep('auto approve: the workspace settings cannot turn it on; the command asks, saves it for this computer, and turns it off without a question', async () => {
     const config = () => vscode.workspace.getConfiguration('xdevAi.squad');
-    const { showWarningMessage } = vscode.window;
+    const { showWarningMessage, showQuickPick } = vscode.window;
     const asked = [];
+    let mode = 'all';
+    vscode.window.showQuickPick = async items => (await items).find(item => item.mode === mode);
     let answer;
     vscode.window.showWarningMessage = async (message, options, ...buttons) => { asked.push(`${message}\n${options?.detail ?? ''}`); return answer && buttons[0]; };
     const file = join(vscode.workspace.workspaceFolders[0].uri.fsPath, '.vscode', 'settings.json');
     const before = existsSync(file) ? readFileSync(file, 'utf8') : undefined;
     try {
-      const refused = await config().update('autoApprove', true, vscode.ConfigurationTarget.Workspace).then(() => '', error => error.message);
-      if (!refused || config().get('autoApprove') !== false) throw new Error(`a workspace value was taken: ${refused || 'written'}, ${config().get('autoApprove')}`);
+      const refused = await config().update('autoApprove', 'all', vscode.ConfigurationTarget.Workspace).then(() => '', error => error.message);
+      if (!refused || config().get('autoApprove') !== 'off') throw new Error(`a workspace value was taken: ${refused || 'written'}, ${config().get('autoApprove')}`);
       await vscode.commands.executeCommand('xdevAi.squad.toggleAutoApprove');
-      if (asked.length !== 1 || !/^Turn on auto approve\?\n/.test(asked[0]) || config().get('autoApprove') !== false) throw new Error(`a no: ${asked.length} questions, ${config().get('autoApprove')}`);
+      if (asked.length !== 1 || !/^Turn on auto approve\?\n/.test(asked[0]) || config().get('autoApprove') !== 'off') throw new Error(`a no: ${asked.length} questions, ${config().get('autoApprove')}`);
       answer = true;
       await vscode.commands.executeCommand('xdevAi.squad.toggleAutoApprove');
       const { globalValue, workspaceValue } = config().inspect('autoApprove');
-      if (config().get('autoApprove') !== true || globalValue !== true || workspaceValue !== undefined) throw new Error(`a yes: ${JSON.stringify({ globalValue, workspaceValue })}`);
+      if (config().get('autoApprove') !== 'all' || globalValue !== 'all' || workspaceValue !== undefined) throw new Error(`a yes: ${JSON.stringify({ globalValue, workspaceValue })}`);
+      mode = 'off';
       await vscode.commands.executeCommand('xdevAi.squad.toggleAutoApprove');
-      if (asked.length !== 2 || config().get('autoApprove') !== false) throw new Error(`turned off: ${asked.length} questions, ${config().get('autoApprove')}`);
+      if (asked.length !== 2 || config().get('autoApprove') !== 'off') throw new Error(`turned off: ${asked.length} questions, ${config().get('autoApprove')}`);
     } finally {
-      vscode.window.showWarningMessage = showWarningMessage;
+      Object.assign(vscode.window, { showWarningMessage, showQuickPick });
       await config().update('autoApprove', undefined, vscode.ConfigurationTarget.Global);
     }
     if ((existsSync(file) ? readFileSync(file, 'utf8') : undefined) !== before) throw new Error('the settings of the project changed');

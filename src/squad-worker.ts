@@ -1068,12 +1068,19 @@ export function parseWorkerOutput(stdout: string, role?: Role): WorkerResult {
   };
 }
 
+/** Lead ended well, and its answer is no plan. It cost what it cost. */
+export class PlanUnreadable extends Error {
+  constructor(message: string, readonly costUsd: number) { super(message); }
+}
+
 export function parsePlanOutput(stdout: string): PlanReport & { costUsd: number; tokens: number; usedTokens?: number; usage?: TokenCounts } {
   const message = readResult(stdout);
   const error = failure(message);
   if (error) throw error;
   const plan = (message.structured_output ?? {}) as Record<string, unknown>;
-  if (typeof plan.reply !== 'string' || !Array.isArray(plan.tasks)) throw new Error('Lead did not return a structured plan.');
+  if (typeof plan.reply !== 'string' || !Array.isArray(plan.tasks)) {
+    throw new PlanUnreadable('Lead did not return a structured plan.', typeof message.total_cost_usd === 'number' ? message.total_cost_usd : 0);
+  }
   return {
     reply: plan.reply,
     ...(plan.parallel === true ? { parallel: true } : {}),

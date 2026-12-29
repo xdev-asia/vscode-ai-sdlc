@@ -21,6 +21,16 @@ function open({ answers, chat = {}, view = {}, mcp, ...options } = {}) {
 }
 const run = { id: 'r1', request: 'Add a page', status: 'active', trees: [{ target: 'api', branch: 'xdev/squad/r1', pushed: true }, { target: 'web', branch: 'xdev/squad/r1' }] };
 
+test('Stop says so when the work is in another window, where it has to be pressed', async () => {
+  for (const type of ['workspace', 'squadChat']) {
+    const other = open({ chat: { snapshot: () => ({ remote: true, workflow: undefined }) } });
+    await assert.rejects(async () => other.send({ type, action: 'stop' }), /in another window.*Press Stop there/, type);
+    const here = open({ chat: { snapshot: () => ({ remote: false, workflow: undefined }) } });
+    await here.send({ type, action: 'stop' });
+    assert.ok(here.did.some(([name]) => name === 'cancel'), type);
+  }
+});
+
 test('deleting a chat happens only on Delete', async () => {
   for (const [answer, calls] of [[undefined, []], ['Delete', [['deleteChat', 'c1']]]]) {
     const { host, did, send } = open({ answers: { notify: answer } });
